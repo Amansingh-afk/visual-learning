@@ -1,0 +1,777 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ticket booking · System design</title>
+<meta name="description" content="Design a movie or event ticket booking system, answered as you would say it in a 45-minute system design interview: seat holds with conditional updates, expiry, a virtual waiting room for on-sales, payment and confirmation, and the trade-offs.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Ticket booking</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · HLD question 12 of 16</p>
+  <h1>Design a ticket booking system</h1>
+  <p class="big-idea">Small data, savage contention: the design is about <em>a seat hold that is one atomic conditional write with an expiry</em>, and <em>a waiting room that turns 10 million clicks into a rate the database can take</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: mid to senior</span><span>Uses: <a href="databases.html">transactions</a>, <a href="distributed-transactions.html">idempotency</a>, <a href="reliability.html">rate limiting</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a ticket booking system for movies and live events. Users pick seats on a map, hold them while they pay, and get tickets. Some concerts sell out in minutes.</p>
+    <p class="sd-q-meta">The "sell out in minutes" line is the real question: it's about contention, not scale.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Can you prevent double-booking with the database's own guarantees (conditional update, constraints), not a "check then write"?</li>
+      <li>Do you handle the time between choosing seats and paying: holds, expiry, and payments that succeed after a hold expired?</li>
+      <li>Can you protect the system from a flash crowd fairly: waiting room, admission rate, bots?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before I draw anything, let me clarify the flow and where the pressure is.</p>
+      <ul class="req">
+        <li><b>F1</b> Browse events and see a live seat map with prices.</li>
+        <li><b>F2</b> Select specific seats and <strong>hold</strong> them for a short time while paying.</li>
+        <li><b>F3</b> Pay and receive tickets; release seats on cancel, timeout or failed payment.</li>
+        <li><b>F4</b> High-demand on-sales: a queue that admits buyers fairly.</li>
+        <li class="out"><b>—</b> Out of scope: resale marketplace, dynamic pricing, refunds workflow, search and recommendations.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> Correctness: <span class="hl">a seat is sold at most once</span>, and nobody is charged without getting a seat.</li>
+        <li><b>N2</b> Normal load around <strong>10 M tickets a day</strong>; the peak is a single stadium on-sale: <strong>80,000 seats, 10 M people</strong> in the first minute.</li>
+        <li><b>N3</b> The seat map may be a second or two stale; the hold must be exact.</li>
+        <li><b>N4</b> Fairness: people who arrive before the sale opens have an equal chance; bots don't win.</li>
+        <li><b>N5</b> Availability during an on-sale matters more than latency: a slow queue is fine, a crashed site is not.</li>
+      </ul>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+  <ul>
+    <li><b>Why say this</b>N1 and N2 together define the problem: strict correctness on a tiny, extremely hot dataset.</li>
+    <li><b>Draw now</b>Requirements, and "80,000 seats vs 10 M people" in large writing.</li>
+    <li><b>Seniority signal</b>Separating "the map can be stale" from "the hold must be exact".</li>
+    <li><b>Common mistake</b>Designing for big data. All the seats on Earth fit in one database; contention is the issue.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Two regimes: normal days, and an on-sale.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Assumptions: 3 tickets per order. Admitted users take about 3 minutes to check out and 60% complete. The seat map is polled every 2 s per shopper. About 3 hold attempts per successful order because of contention. 1 M events a year with 2,000 seats on average, ≈ 100 B per seat row.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Normal ticket rate</td><td>10 M ÷ 86,400 s</td><td>≈ 116 /s</td></tr>
+            <tr><td>On-sale arrivals</td><td>10 M ÷ 60 s</td><td>≈ 167,000 /s</td></tr>
+            <tr><td>Orders to sell out</td><td>80,000 ÷ 3</td><td>≈ 26,700</td></tr>
+            <tr><td>Admit 5,000 /min</td><td>26,667 ÷ (5,000 × 0.6)</td><td>sold out in ≈ 9 min</td></tr>
+            <tr><td>Shoppers inside at once</td><td>5,000 /min × 3 min</td><td>15,000</td></tr>
+            <tr><td>Seat-map reads</td><td>15,000 ÷ 2 s</td><td>7,500 /s</td></tr>
+            <tr class="total"><td>Hold writes</td><td>26,667 × 3 ÷ 533 s</td><td>≈ 150 /s</td></tr>
+            <tr><td>Seat inventory per year</td><td>10<sup>6</sup> × 2,000 × 100 B</td><td>≈ 200 GB</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>This is the important result: with a waiting room in front, the database sees about <strong>150 writes a second</strong> for the hot event. That's easy for one Postgres primary. Without the waiting room it would see 167,000 requests a second <strong>all on the same 80,000 rows</strong>, and no database survives that. So the waiting room is not a nice-to-have; it's the thing that makes the rest simple.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+  <ul>
+    <li><b>Why say this</b>The contrast 167,000/s vs 150/s justifies the waiting room with numbers.</li>
+    <li><b>Draw now</b>Two columns: "arrive 167k/s" → funnel → "write 150/s".</li>
+    <li><b>Seniority signal</b>Sizing the admission rate from checkout capacity, not from the arrival rate.</li>
+    <li><b>Common mistake</b>Scaling the booking service to 167k/s and sharding the seats of one event across nodes.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The API contract</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Hold and pay are <strong>two separate calls</strong>, because a person needs minutes in between. The hold is all-or-nothing: you get every seat you asked for, or none and a 409 listing which ones went.</p>
+<figure class="sd-code" data-lang="http">
+  <figcaption>REST API: seat map, hold, order, release</figcaption>
+  <pre><code>GET /v1/events/7/seatmap                            // CDN-cached for 1-2 s; versioned
+HTTP/1.1 200 OK
+Cache-Control: public, max-age=1
+{ "version": 18213, "sections": [ { "id": "A", "available": ["A3", "A4", "A9"], "price_tier": "gold" } ] }
+
+POST /v1/events/7/holds                             // needs an admission token during an on-sale
+Authorization: Bearer &lt;user token&gt;
+X-Admission: u481|7|1764300900|9c1e…
+Idempotency-Key: 0f6a…
+{ "seats": ["A3", "A4"] }
+HTTP/1.1 201 Created
+{ "hold_id": "h_51d", "expires_at": "2026-11-28T10:10:00Z" }
+HTTP/1.1 409 Conflict                               // at least one seat is gone: nothing was held
+{ "unavailable": ["A4"] }
+
+POST /v1/orders                                     // pay for a hold
+Idempotency-Key: 8c2e…                              // retried click = same order, one charge
+{ "hold_id": "h_51d", "payment_method_id": "pm_77" }
+HTTP/1.1 201 Created
+{ "order_id": "o_93k", "status": "CONFIRMED", "tickets": [ { "seat": "A3", "barcode": "…" } ] }
+
+DELETE /v1/holds/h_51d                              // user gives up: seats return at once</code></pre>
+</figure>
+      <p>The seat map is public and cached at the CDN for a second, with a version number so the client can ignore older responses. Holds need an <strong>admission token</strong> during an on-sale; orders need an <strong>idempotency key</strong> so a double click or a retry after a timeout charges once.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+  <ul>
+    <li><b>Why say this</b>Splitting hold from pay is the core of the API; all-or-nothing holds match how people buy (adjacent seats).</li>
+    <li><b>Draw now</b>Four endpoints. Mark hold as "conditional", order as "idempotent".</li>
+    <li><b>Seniority signal</b>Returning which seats were unavailable, so the UI can suggest alternatives.</li>
+    <li><b>Common mistake</b>A single "book" call that charges the card before the seats are secured.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Schema and the choice of store</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I want transactions and conditional updates, so a relational database: <strong>Postgres</strong>, partitioned by <code>event_id</code>. One event's inventory always lives on one primary, so a multi-seat hold is a single-node transaction. Different events spread across shards.</p>
+<figure class="sd-code" data-lang="sql">
+  <figcaption>Schema: events, seat inventory, orders and an outbox (Postgres)</figcaption>
+  <pre><code>CREATE TABLE events (
+  event_id     BIGINT PRIMARY KEY,
+  venue_id     BIGINT      NOT NULL,
+  starts_at    TIMESTAMP   NOT NULL,
+  on_sale_at   TIMESTAMP   NOT NULL,
+  max_per_user SMALLINT    NOT NULL DEFAULT 6
+);
+
+CREATE TABLE seats (                      -- one row per seat per event: the inventory
+  event_id     BIGINT      NOT NULL,
+  seat_id      VARCHAR(12) NOT NULL,      -- "A-12-7": section, row, number
+  price_tier   VARCHAR(12) NOT NULL,
+  status       VARCHAR(10) NOT NULL,      -- AVAILABLE | HELD | SOLD
+  hold_id      UUID,
+  hold_expires TIMESTAMP,
+  order_id     UUID,
+  PRIMARY KEY (event_id, seat_id)         -- partition by event_id
+);
+CREATE INDEX seats_by_hold ON seats (hold_id) WHERE hold_id IS NOT NULL;
+
+CREATE TABLE orders (
+  order_id        UUID PRIMARY KEY,
+  user_id         BIGINT      NOT NULL,
+  event_id        BIGINT      NOT NULL,
+  hold_id         UUID        NOT NULL UNIQUE,     -- one order per hold
+  idempotency_key UUID        NOT NULL,
+  amount_minor    BIGINT      NOT NULL,
+  status          VARCHAR(12) NOT NULL,            -- PENDING | CONFIRMED | FAILED | REFUNDED
+  UNIQUE (user_id, idempotency_key)
+);
+
+CREATE TABLE outbox (                     -- written in the same transaction as the SOLD update
+  id         BIGSERIAL PRIMARY KEY,
+  topic      VARCHAR(64) NOT NULL,        -- 'order.confirmed'
+  payload    JSONB       NOT NULL,
+  created_at TIMESTAMP   NOT NULL DEFAULT now()
+);</code></pre>
+</figure>
+      <p>A seat row holds its own state: AVAILABLE, HELD with a <code>hold_expires</code>, or SOLD with an <code>order_id</code>. The <strong>outbox</strong> table is written in the same transaction that marks seats SOLD, so the "order confirmed" event can never be lost or sent for a sale that rolled back.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+  <ul>
+    <li><b>Why say this</b>Keeping one event on one primary avoids distributed transactions entirely.</li>
+    <li><b>Draw now</b>The seats table with the three-state status column.</li>
+    <li><b>Seniority signal</b>The outbox pattern for the confirmation event.</li>
+    <li><b>Common mistake</b>Holds only in Redis with the sale in SQL: two sources of truth that drift.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>I'll draw it from the user inwards. The read path (seat map) and write path (hold, pay) split right after the edge.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Ticket booking: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 380" role="img" aria-label="Fans load event pages and the seat map from a CDN, which reads a seat-map cache kept up to date from the inventory database by change data capture. To buy, fans join a waiting room backed by a Redis queue, which admits them with a signed token to the booking service. The booking service holds seats with a conditional update in the Postgres inventory database, charges through a payment service and an external payment provider, and marks seats sold; an outbox in the database feeds Kafka, which triggers ticket issuance and email.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 184)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Fans</text><text class="sd-ts" x="52" y="40">web · app</text></g>
+        <g class="sd-lb" transform="translate(160 64)"><rect width="128" height="48" rx="6"/><text class="sd-t" x="64" y="21">CDN</text><text class="sd-ts" x="64" y="37">pages · seat map</text></g>
+        <path class="sd-arrow" d="M68 184 V88 H160"/>
+        <text class="sd-elabel start" x="76" y="140">browse</text>
+      </g>
+      <g data-step="2">
+        <g class="sd-svc" transform="translate(160 184)"><rect width="128" height="52" rx="6"/><text class="sd-t" x="64" y="23">Waiting room</text><text class="sd-ts" x="64" y="40">queue · tokens</text></g>
+        <g class="sd-cache" transform="translate(160 300)"><rect width="128" height="48" rx="6"/><text class="sd-t" x="64" y="21">Queue store</text><text class="sd-ts" x="64" y="37">Redis sorted set</text></g>
+        <path class="sd-arrow" d="M120 210 H160"/>
+        <path class="sd-arrow" d="M224 236 V300"/>
+        <g class="sd-num" transform="translate(140 196)"><circle r="9"/><text>1</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc focal" transform="translate(352 184)"><rect width="136" height="52" rx="6"/><text class="sd-t" x="68" y="23">Booking service</text><text class="sd-ts" x="68" y="40">holds · orders</text></g>
+        <g class="sd-store" transform="translate(552 168)"><path d="M0 12 V84 A68 12 0 0 0 136 84 V12"/><ellipse cx="68" cy="12" rx="68" ry="12"/><text class="sd-t" x="68" y="50">Inventory DB</text><text class="sd-ts" x="68" y="66">Postgres · by event</text></g>
+        <g class="sd-cache" transform="translate(552 64)"><rect width="136" height="48" rx="6"/><text class="sd-t" x="68" y="21">Seat-map cache</text><text class="sd-ts" x="68" y="37">Redis · 1 s fresh</text></g>
+        <path class="sd-arrow focal" d="M288 210 H352"/>
+        <text class="sd-elabel mid" x="320" y="202">token</text>
+        <path class="sd-arrow focal" d="M488 210 H552"/>
+        <text class="sd-elabel mid" x="520" y="202">hold</text>
+        <path class="sd-arrow async" d="M620 168 V112"/>
+        <text class="sd-elabel start" x="628" y="144">CDC</text>
+        <path class="sd-arrow" d="M288 88 H552"/>
+        <text class="sd-elabel mid" x="420" y="80">seat map</text>
+        <g class="sd-num" transform="translate(320 224)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(520 224)"><circle r="9"/><text>3</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-svc" transform="translate(352 312)"><rect width="136" height="52" rx="6"/><text class="sd-t" x="68" y="23">Payment service</text><text class="sd-ts" x="68" y="40">idempotency keys</text></g>
+        <g class="sd-ext" transform="translate(552 312)"><rect width="136" height="52" rx="6"/><text class="sd-t" x="68" y="23">Payment provider</text><text class="sd-ts" x="68" y="40">authorise · capture</text></g>
+        <path class="sd-arrow" d="M420 236 V312"/>
+        <path class="sd-arrow" d="M488 338 H552"/>
+        <g class="sd-num" transform="translate(432 274)"><circle r="9"/><text>4</text></g>
+        <g class="sd-num" transform="translate(520 326)"><circle r="9"/><text>5</text></g>
+      </g>
+      <g data-step="5">
+        <g class="sd-queue" transform="translate(744 188)"><rect width="120" height="44" rx="6"/><line x1="94" y1="8" x2="94" y2="36"/><line x1="102" y1="8" x2="102" y2="36"/><line x1="110" y1="8" x2="110" y2="36"/><text class="sd-t" x="46" y="20">Kafka</text><text class="sd-ts" x="46" y="35">order.confirmed</text></g>
+        <g class="sd-svc" transform="translate(744 300)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Tickets · email</text><text class="sd-ts" x="60" y="40">barcodes · PDF</text></g>
+        <path class="sd-arrow async" d="M688 210 H744"/>
+        <text class="sd-elabel mid" x="716" y="202">outbox</text>
+        <path class="sd-arrow async" d="M804 232 V300"/>
+        <g class="sd-num" transform="translate(716 224)"><circle r="9"/><text>6</text></g>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Browse at the edge"><b>Browse at the edge.</b> Event pages and the seat map come from the CDN. Browsing never touches the booking path, so a flood of lookers can't hurt buyers.</li>
+      <li data-title="Waiting room"><b>Waiting room.</b> (1) For a hot event, buyers join a queue held in a Redis sorted set. The waiting room admits a fixed number per minute and gives each admitted buyer a signed, short-lived token.</li>
+      <li data-title="Hold"><b>Hold.</b> (2) The booking service checks the token. (3) It holds the seats with one conditional UPDATE in the event's Postgres partition. Change data capture (Debezium) streams seat changes to the seat-map cache, which the CDN reads.</li>
+      <li data-title="Pay"><b>Pay.</b> (4) The buyer pays for the hold. (5) The payment service authorises the card at the provider with an idempotency key. Then booking marks the seats SOLD only if the hold is still valid.</li>
+      <li data-title="Confirm"><b>Confirm.</b> (6) The SOLD update and an outbox row commit together; a relay publishes the outbox to Kafka, and consumers issue barcodes, send email and update analytics.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / CDC</li><li><i class="focal"></i>hold path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Here is the hold-and-pay flow in time order, because the dangerous moment is between steps 4 and 8.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+  <ul>
+    <li><b>Why say this</b>Two diagrams: boxes for structure, a sequence for the race in time.</li>
+    <li><b>Draw now</b>Boxes left to right, numbered 1-6. Then the sequence if time allows.</li>
+    <li><b>Seniority signal</b>Keeping browse traffic on the CDN and off the booking path.</li>
+    <li><b>Common mistake</b>Putting the waiting room after the booking service, where the load has already arrived.</li>
+  </ul>
+</aside>
+  </div>
+
+  <figure class="sd-fig" id="seq" aria-labelledby="seq-title">
+    <p class="sd-fig-title" id="seq-title">Sequence: hold, pay, confirm</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Sequence diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 720 424" role="img" aria-label="Sequence: the client asks the booking service to hold two seats; the service runs a conditional update on the inventory database, which updates two rows, and returns a hold id valid for 10 minutes. Later the client places an order with the hold id; the booking service authorises the payment at the provider, then marks the seats sold only if the hold is still valid, committing an outbox row in the same transaction; it captures the payment and returns tickets. If zero rows update, the authorisation is voided.">
+      <g class="sd-client" transform="translate(16 8)"><rect width="108" height="34" rx="6"/><text class="sd-t" x="54" y="22">Client</text></g>
+      <g class="sd-svc focal" transform="translate(196 8)"><rect width="108" height="34" rx="6"/><text class="sd-t" x="54" y="22">Booking svc</text></g>
+      <g class="sd-store" transform="translate(376 4)"><path d="M0 8 V34 A54 8 0 0 0 108 34 V8"/><ellipse cx="54" cy="8" rx="54" ry="8"/><text class="sd-t" x="54" y="31">Inventory DB</text></g>
+      <g class="sd-ext" transform="translate(556 8)"><rect width="108" height="34" rx="6"/><text class="sd-t" x="54" y="22">Payments</text></g>
+      <line class="sd-lifeline" x1="70" y1="44" x2="70" y2="416"/>
+      <line class="sd-lifeline" x1="250" y1="44" x2="250" y2="416"/>
+      <line class="sd-lifeline" x1="430" y1="46" x2="430" y2="416"/>
+      <line class="sd-lifeline" x1="610" y1="44" x2="610" y2="416"/>
+      <rect class="sd-act" x="245" y="70" width="10" height="90"/>
+      <rect class="sd-act" x="245" y="208" width="10" height="178"/>
+      <path class="sd-arrow" d="M70 76 H245"/><text class="sd-elabel mid" x="158" y="70">POST /holds A3, A4</text>
+      <path class="sd-arrow focal" d="M255 104 H430"/><text class="sd-elabel mid" x="342" y="98">conditional UPDATE</text>
+      <path class="sd-arrow reply" d="M430 128 H255"/><text class="sd-elabel mid" x="342" y="122">2 rows</text>
+      <path class="sd-arrow reply" d="M245 152 H70"/><text class="sd-elabel mid" x="158" y="146">201 hold_id, 10 min</text>
+      <g class="sd-note" transform="translate(16 170)"><rect width="196" height="22" rx="3"/><text x="8" y="15">user types card details…</text></g>
+      <path class="sd-arrow" d="M70 214 H245"/><text class="sd-elabel mid" x="158" y="208">POST /orders (idem key)</text>
+      <path class="sd-arrow" d="M255 242 H610"/><text class="sd-elabel mid" x="432" y="236">authorise (idem key)</text>
+      <path class="sd-arrow reply" d="M610 266 H255"/><text class="sd-elabel mid" x="432" y="260">authorised</text>
+      <path class="sd-arrow focal" d="M255 296 H430"/><text class="sd-elabel mid" x="342" y="290">SOLD if hold valid</text>
+      <path class="sd-arrow reply" d="M430 320 H255"/><text class="sd-elabel mid" x="336" y="314">2 rows + outbox</text>
+      <path class="sd-arrow async" d="M255 346 H610"/><text class="sd-elabel mid" x="432" y="340">capture</text>
+      <path class="sd-arrow reply" d="M245 376 H70"/><text class="sd-elabel mid" x="158" y="370">201 tickets</text>
+      <g class="sd-note" transform="translate(452 386)"><rect width="236" height="22" rx="3"/><text x="8" y="15">0 rows at step 8: void, release, 409</text></g>
+      <g class="sd-num" transform="translate(84 76)"><circle r="8"/><text>1</text></g>
+      <g class="sd-num" transform="translate(268 104)"><circle r="8"/><text>2</text></g>
+      <g class="sd-num" transform="translate(416 128)"><circle r="8"/><text>3</text></g>
+      <g class="sd-num" transform="translate(232 152)"><circle r="8"/><text>4</text></g>
+      <g class="sd-num" transform="translate(84 214)"><circle r="8"/><text>5</text></g>
+      <g class="sd-num" transform="translate(268 242)"><circle r="8"/><text>6</text></g>
+      <g class="sd-num" transform="translate(596 266)"><circle r="8"/><text>7</text></g>
+      <g class="sd-num" transform="translate(268 296)"><circle r="8"/><text>8</text></g>
+      <g class="sd-num" transform="translate(416 320)"><circle r="8"/><text>9</text></g>
+      <g class="sd-num" transform="translate(232 376)"><circle r="8"/><text>10</text></g>
+    </svg>
+    </div>
+    <figcaption>Authorise before marking SOLD, capture after. If the hold expired between 4 and 8, the conditional update returns 0 rows and the authorisation is voided, so nobody pays for a seat they didn't get.</figcaption>
+  </figure>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The three hard parts are <strong>the hold itself</strong>, <strong>the waiting room</strong>, and <strong>the gap between hold and payment</strong>. Starting with the hold.</p>
+      <h3>Deep dive A: holding seats without double-booking</h3>
+      <p>The classic bug is <em>check, then write</em>: read the seat as AVAILABLE, then update it. Two buyers both read AVAILABLE and both write. There are three correct ways:</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 25-26</span></p>
+  <ul>
+    <li><b>Why say this</b>Naming the check-then-write race shows you know why naive code fails.</li>
+    <li><b>Seniority signal</b>Knowing several correct options and choosing by contention level.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Ways to hold seats correctly. The accent row is the choice.</caption>
+      <thead><tr><th scope="col">Approach</th><th scope="col">How</th><th scope="col">Under contention</th><th scope="col">Notes</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Pessimistic lock</th><td><code>SELECT … FOR UPDATE</code>, then update</td><td><span class="mark meh">Queues up</span> behind row locks</td><td>Correct; locks held across a round trip; risk of deadlock with multi-seat holds unless you lock in seat order</td></tr>
+        <tr class="pick"><th scope="row">Conditional update</th><td><code>UPDATE … WHERE status='AVAILABLE'</code>, check row count</td><td><span class="mark good">One statement</span>, short locks</td><td>Atomic per statement; all-or-nothing via row count inside one transaction</td></tr>
+        <tr><th scope="row">Optimistic version</th><td>Read version, <code>UPDATE … WHERE version = :v</code></td><td><span class="mark bad">Many retries</span> on hot seats</td><td>Great when conflicts are rare; poor for an on-sale</td></tr>
+        <tr><th scope="row">Redis lock only</th><td><code>SET seat NX PX 600000</code></td><td><span class="mark good">Fast</span></td><td>A second source of truth; the sale still needs the database. Fine as a front filter, not as the record</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <p>I'll take the <strong>conditional update</strong>. The database does the check and the write in one atomic step. An expired hold counts as free in the same <code>WHERE</code>, so I don't need a job to release holds before someone else can take the seat: <strong>expiry is lazy</strong>. A sweeper still runs every few seconds to flip expired holds back to AVAILABLE, but only so the seat map looks right.</p>
+      <p>One trap with multi-seat holds: two buyers holding overlapping sets, say seats 12 and 13 and seats 13 and 12, can lock rows in opposite orders and deadlock. So the hold locks rows in <code>seat_id</code> order first (<code>SELECT … WHERE seat_id IN (…) ORDER BY seat_id FOR UPDATE SKIP LOCKED</code>, then the conditional UPDATE), and on a Postgres deadlock error (40P01) the service simply retries once.</p>
+<figure class="sd-code" data-lang="python" data-collapse="40">
+  <figcaption>seat_holds.py · runnable: <code>python3 seat_holds.py</code> (SQLite stand-in for Postgres; 40 threads race for pairs of seats)</figcaption>
+  <pre><code>"""Seat holds with conditional updates (no SELECT ... then UPDATE race), expiry, and confirm."""
+from __future__ import annotations
+
+import random
+import sqlite3
+import tempfile
+import threading
+import uuid
+from pathlib import Path
+
+HOLD_S = 600          # a hold lasts 10 minutes, enough to pay
+
+SCHEMA = """
+CREATE TABLE seats (
+  event_id     INTEGER NOT NULL,
+  seat_id      TEXT    NOT NULL,
+  status       TEXT    NOT NULL DEFAULT 'AVAILABLE',   -- AVAILABLE | HELD | SOLD
+  hold_id      TEXT,
+  hold_expires REAL,
+  order_id     TEXT,
+  PRIMARY KEY (event_id, seat_id)
+);
+"""
+
+
+class SeatsTaken(Exception):
+    pass
+
+
+class Inventory:
+    def __init__(self, path: str) -&gt; None:
+        self.path = path
+
+    def _conn(self) -&gt; sqlite3.Connection:
+        c = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        c.execute("PRAGMA journal_mode=WAL")
+        return c
+
+    def setup(self, event_id: int, seats: list[str]) -&gt; None:
+        with self._conn() as c:
+            c.executescript(SCHEMA)
+            c.executemany("INSERT INTO seats (event_id, seat_id) VALUES (?, ?)", [(event_id, s) for s in seats])
+
+    def hold(self, event_id: int, seats: list[str], now: float) -&gt; str:
+        """All-or-nothing: every seat must be free (or its hold expired), in ONE statement."""
+        hold_id = uuid.uuid4().hex
+        marks = ",".join("?" * len(seats))
+        c = self._conn()
+        try:
+            c.execute("BEGIN IMMEDIATE")
+            cur = c.execute(
+                f"""UPDATE seats SET status = 'HELD', hold_id = ?, hold_expires = ?
+                     WHERE event_id = ? AND seat_id IN ({marks})
+                       AND (status = 'AVAILABLE' OR (status = 'HELD' AND hold_expires &lt;= ?))""",
+                (hold_id, now + HOLD_S, event_id, *seats, now))
+            if cur.rowcount != len(seats):
+                c.execute("ROLLBACK")             # someone holds at least one of them
+                raise SeatsTaken(seats)
+            c.execute("COMMIT")
+            return hold_id
+        finally:
+            c.close()
+
+    def confirm(self, hold_id: str, order_id: str, now: float) -&gt; int:
+        """Called after the payment is authorised. Fails if the hold expired meanwhile."""
+        c = self._conn()
+        try:
+            cur = c.execute(
+                """UPDATE seats SET status = 'SOLD', order_id = ?, hold_id = NULL, hold_expires = NULL
+                    WHERE hold_id = ? AND status = 'HELD' AND hold_expires &gt; ?""",
+                (order_id, hold_id, now))
+            return cur.rowcount                    # 0 -&gt; void the payment authorisation
+        finally:
+            c.close()
+
+    def release(self, hold_id: str) -&gt; None:
+        c = self._conn()
+        try:
+            c.execute("UPDATE seats SET status = 'AVAILABLE', hold_id = NULL, hold_expires = NULL "
+                      "WHERE hold_id = ? AND status = 'HELD'", (hold_id,))
+        finally:
+            c.close()
+
+    def counts(self, event_id: int) -&gt; dict[str, int]:
+        c = self._conn()
+        try:
+            rows = c.execute("SELECT status, COUNT(*) FROM seats WHERE event_id = ? GROUP BY status", (event_id,))
+            return dict(rows.fetchall())
+        finally:
+            c.close()
+
+
+if __name__ == "__main__":
+    db = str(Path(tempfile.mkdtemp()) / "inventory.db")
+    inv = Inventory(db)
+    seats = [f"A{i}" for i in range(1, 21)]
+    inv.setup(7, seats)
+
+    h = inv.hold(7, ["A1", "A2"], now=0)
+    try:
+        inv.hold(7, ["A2", "A3"], now=10)
+        raise AssertionError("A2 is held")
+    except SeatsTaken:
+        pass
+    assert inv.hold(7, ["A2", "A3"], now=HOLD_S + 1), "expired hold can be taken over"
+    assert inv.confirm(h, "o-late", now=HOLD_S + 2) == 0, "late payment must not get the seats"
+
+    # 40 buyers race for adjacent pairs in a 20-seat block. No seat may be sold twice.
+    owners: dict[str, str] = {}
+    lock = threading.Lock()
+
+    def buyer(i: int) -&gt; None:
+        rnd = random.Random(i)
+        k = rnd.randrange(3, 19)
+        pair = [f"A{k}", f"A{k + 1}"]
+        try:
+            hold = inv.hold(7, pair, now=HOLD_S + 5)
+        except SeatsTaken:
+            return
+        if inv.confirm(hold, f"o{i}", now=HOLD_S + 6) == 2:
+            with lock:
+                for s in pair:
+                    assert s not in owners, f"{s} double-sold"
+                    owners[s] = f"o{i}"
+
+    ts = [threading.Thread(target=buyer, args=(i,)) for i in range(40)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    sold = inv.counts(7).get("SOLD", 0)
+    assert sold == len(owners), (sold, len(owners))
+    print(f"ok: {sold} seats sold to {len(set(owners.values()))} orders, none twice;", inv.counts(7))</code></pre>
+</figure>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 26-31</span></p>
+  <ul>
+    <li><b>Why say this</b>Lazy expiry in the WHERE clause is the elegant detail: correctness doesn't depend on a background job.</li>
+    <li><b>Draw now</b>The UPDATE statement, with "rowcount == number of seats?" underneath.</li>
+    <li><b>Seniority signal</b>All-or-nothing multi-seat holds in one transaction; sweeper only for display.</li>
+    <li><b>Common mistake</b>Relying on a cron job to release holds: when it lags, seats look taken but nobody holds them.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: the waiting room</h3>
+      <p>The waiting room is a separate, very cheap service at the edge. Everyone who arrives before the sale opens gets a <strong>random position</strong>, so refreshing at 9:59:59 doesn't beat arriving at 9:50. After opening, it's first come, first served. Positions live in a Redis sorted set; the client polls its position every 10-20 seconds from a static page, which the CDN can absorb.</p>
+      <p>Every minute the room admits the next batch, sized to what checkout can actually take: here 5,000 a minute. Each admitted buyer gets an <strong>HMAC-signed token</strong> with the user, event and expiry. It is signed so a buyer can't forge a token or skip the queue, and so the booking service can verify it locally, with no call back to the waiting room; it rejects holds without one.</p>
+<figure class="sd-code" data-lang="python" data-collapse="30">
+  <figcaption>waiting_room.py · runnable: <code>python3 waiting_room.py</code></figcaption>
+  <pre><code>"""Virtual waiting room: fair positions, admission at a fixed rate, signed admission tokens."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import random
+from dataclasses import dataclass, field
+
+SECRET = b"rotate-me"            # demo only; real key lives in a secret store
+
+
+def sign(user_id: str, event_id: int, not_after: int) -&gt; str:
+    msg = f"{user_id}|{event_id}|{not_after}".encode()
+    mac = hmac.new(SECRET, msg, hashlib.sha256).hexdigest()[:32]
+    return f"{user_id}|{event_id}|{not_after}|{mac}"
+
+
+def verify(token: str, event_id: int, now: int) -&gt; bool:
+    """Checked by the booking service on every call: no token, no hold."""
+    try:
+        user_id, ev, not_after, _ = token.split("|")
+    except ValueError:
+        return False
+    good = hmac.compare_digest(token, sign(user_id, int(ev), int(not_after)))
+    return good and int(ev) == event_id and now &lt;= int(not_after)
+
+
+@dataclass
+class WaitingRoom:
+    event_id: int
+    opens_at: int
+    admit_per_min: int                       # tuned to what checkout + payments can absorb
+    token_ttl_s: int = 900
+    queue: list[str] = field(default_factory=list)
+    _early: list[str] = field(default_factory=list)
+    _admitted: int = 0
+
+    def join(self, user_id: str, now: int) -&gt; None:
+        if now &lt; self.opens_at:
+            self._early.append(user_id)      # everyone before opening is equal...
+        else:
+            self.queue.append(user_id)       # ...after opening it's first come, first served
+
+    def open(self, seed: int) -&gt; None:
+        random.Random(seed).shuffle(self._early)   # random order: refreshing early doesn't help
+        self.queue = self._early + self.queue
+        self._early = []
+
+    def position(self, user_id: str) -&gt; int:
+        return self.queue.index(user_id) - self._admitted + 1
+
+    def tick(self, now: int) -&gt; list[str]:
+        """Run once a minute: admit the next batch and hand out signed tokens."""
+        batch = self.queue[self._admitted:self._admitted + self.admit_per_min]
+        self._admitted += len(batch)
+        return [sign(u, self.event_id, now + self.token_ttl_s) for u in batch]
+
+
+if __name__ == "__main__":
+    room = WaitingRoom(event_id=7, opens_at=1000, admit_per_min=5000)
+    for i in range(12_000):
+        room.join(f"u{i}", now=900)              # all arrive before the sale opens
+    room.join("late", now=1001)
+    room.open(seed=42)
+    assert room.position("late") == 12_001, "late arrivals queue behind everyone early"
+    first = room.tick(now=1000)
+    assert len(first) == 5000 and all(verify(t, 7, 1000) for t in first)
+    assert not verify(first[0], 7, 1000 + 901), "tokens expire"
+    assert not verify(first[0].replace("|7|", "|8|"), 8, 1000), "tokens are per event"
+    forged = first[0][:-1] + ("0" if first[0][-1] != "0" else "1")
+    assert not verify(forged, 7, 1000)
+    room.tick(now=1060)
+    print("ok: 2 batches admitted; 'late' is now at position", room.position("late"))</code></pre>
+</figure>
+      <p>Bots: per-account limits (6 tickets an event), a challenge before joining the queue, and verified-fan pre-registration for the biggest events. The admission rate is a single knob the operator can turn during the sale.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 31-35</span></p>
+  <ul>
+    <li><b>Why say this</b>Fairness and the admission knob show product thinking; the signed token shows how the room enforces itself.</li>
+    <li><b>Draw now</b>A funnel: 10 M → waiting room → 5,000 /min → booking.</li>
+    <li><b>Seniority signal</b>Random order for early arrivals; local token verification.</li>
+    <li><b>Common mistake</b>"Add a rate limiter" with no fairness, so the fastest scripts win.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: the gap between hold and payment</h3>
+      <p>Payment is a call to an external provider that can be slow, fail, or time out with an unknown result. Three rules:</p>
+      <ol>
+        <li><strong>Authorise, then mark SOLD, then capture.</strong> An authorisation reserves money without taking it. If the SOLD update finds the hold expired, I <strong>void</strong> the authorisation; the buyer is never charged for a seat they didn't get.</li>
+        <li><strong>Idempotency everywhere.</strong> The order has a unique key from the client, and I pass a derived key to the provider. A retry after a timeout returns the first result instead of charging again.</li>
+        <li><strong>Unknown outcomes get reconciled.</strong> If the provider call times out, the order stays PENDING and the hold is extended a little. A job asks the provider for the result by idempotency key and finishes the order, or voids it.</li>
+      </ol>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+  <ul>
+    <li><b>Why say this</b>"Authorise, mark sold, capture" closes the expired-hold hole cleanly.</li>
+    <li><b>Seniority signal</b>Treating a timeout as "unknown", not as "failed".</li>
+    <li><b>Common mistake</b>Charging first and then discovering the seats are gone, which needs refunds and support tickets.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>What breaks, worst first.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Inventory primary fails mid on-sale</th><td>Holds and sales stop for that event</td><td>Synchronous standby, automatic failover in seconds; the waiting room pauses admission instead of letting a queue of errors build</td></tr>
+            <tr><th scope="row">Payment provider slow</th><td>Holds expire during payment</td><td>Extend holds for PENDING orders; second provider for failover; reconcile unknown outcomes</td></tr>
+            <tr><th scope="row">Seat map stale</th><td>Users pick seats already taken</td><td>409 with alternatives; map refreshes every second; acceptable by N3</td></tr>
+            <tr><th scope="row">Bots flood the queue</th><td>Real fans lose</td><td>Challenge on join, per-account and per-card limits, pre-registration</td></tr>
+            <tr><th scope="row">Hot event on a shared shard</th><td>Other events slow down</td><td>Move scheduled big on-sales to their own partition ahead of time</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs: a <strong>10-minute hold</strong> protects buyers but locks inventory away from others; shorter holds sell out faster but frustrate slow payers. <strong>One primary per event</strong> keeps transactions simple and caps a single event at what one node can write, which, at 150 writes a second, is far more than needed. <strong>Queue fairness</strong> costs some latency for everyone.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+  <ul>
+    <li><b>Why say this</b>The hold-length trade-off is a business decision; name both sides.</li>
+    <li><b>Seniority signal</b>Pausing admission as the backpressure lever during a failure.</li>
+    <li><b>Common mistake</b>No plan for the payment provider being the slow part.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up: browsing and the seat map are served from the CDN, refreshed from the database by CDC. Hot on-sales go through a waiting room that gives fair positions and admits 5,000 buyers a minute with signed tokens, which turns 167,000 requests a second into about 150 writes. A hold is one conditional UPDATE in the event's Postgres partition, with lazy expiry. Payment is authorise, mark sold only if the hold is still valid, then capture, all idempotent, with an outbox for the confirmation event.</p>
+      <p>Next: best-available seat selection for buyers who don't pick, general-admission tickets as counters instead of seat rows, and a resale marketplace.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+  <ul>
+    <li><b>Why say this</b>Hit the three correctness points: conditional hold, waiting room, authorise-then-sold.</li>
+    <li><b>Common mistake</b>Ending on the waiting room and forgetting to restate how double-booking is prevented.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How would you handle general admission with no seat numbers?</summary><div class="ans"><p>Then inventory is a counter per ticket type. A hold is <code>UPDATE ticket_types SET held = held + :n WHERE id = :t AND sold + held + :n &lt;= capacity</code>, plus a hold row with an expiry. For a very hot counter I'd split it into, say, 10 sub-counters and spread holds across them.</p></div></details>
+    <details><summary>Why not keep holds only in Redis?</summary><div class="ans"><p>Redis <code>SET NX PX</code> is a fine fast filter, but the sale must be durable and consistent with the order, so it has to end in the database anyway. Two sources of truth drift during failover. With 150 writes a second, the database alone is fast enough.</p></div></details>
+    <details><summary>How do you push seat-map updates instead of polling?</summary><div class="ans"><p>CDC from the seats table into Kafka, a service that keeps the latest map per event, and server-sent events to clients inside the room. With 15,000 shoppers, polling a 1-second CDN cache is simpler and nearly as fresh, so I'd start there.</p></div></details>
+    <details><summary>How do you suggest the best available seats?</summary><div class="ans"><p>Precompute seat quality scores per venue. For a request of N together, scan rows in score order for N adjacent AVAILABLE seats from a cached map, then try to hold them; on 409, try the next block. The hold is still the only correctness check.</p></div></details>
+    <details><summary>What happens if the user closes the tab after holding?</summary><div class="ans"><p>Nothing breaks: the hold expires after 10 minutes and the seats are free again by the WHERE clause. The sweeper makes them visible on the map within seconds. A DELETE on the hold releases them at once if the user cancels.</p></div></details>
+    <details><summary>How do you scale to many simultaneous big on-sales?</summary><div class="ans"><p>Each event is independent, so I schedule known big on-sales onto separate partitions and give each its own waiting-room queue. Booking services are stateless and scale out; the per-event write rate stays around 150 a second by design.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We check if the seat is free and then book it."</p><p class="yes">"One conditional UPDATE … WHERE status = 'AVAILABLE' or the hold expired, then check the row count: the database does check and write atomically."</p></li>
+    <li><p class="no">"We use a distributed lock on the seat."</p><p class="yes">"One event lives on one Postgres primary, so the row itself is the lock; no distributed lock service needed."</p></li>
+    <li><p class="no">"We release holds with a cron job."</p><p class="yes">"Expiry is lazy: an expired hold counts as free in the WHERE clause; the sweeper only refreshes the seat map."</p></li>
+    <li><p class="no">"We scale the servers for the traffic spike."</p><p class="yes">"A waiting room admits 5,000 buyers a minute with signed tokens, turning 167,000 requests a second into about 150 writes."</p></li>
+    <li><p class="no">"We charge the card and then confirm the seats."</p><p class="yes">"Authorise, mark SOLD only if the hold is still valid, then capture; if the hold expired, void the authorisation."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>The data is tiny; the problem is 10 million people chasing 80,000 seats in the first minute.</li>
+      <li>A waiting room gives early arrivals random positions and admits 5,000 a minute with HMAC-signed tokens, so the database sees about 150 writes a second.</li>
+      <li>A hold is one conditional UPDATE in the event's Postgres partition, all-or-nothing by row count, with lazy expiry in the WHERE clause.</li>
+      <li>Payment is authorise, mark SOLD only if the hold is still valid, then capture, with idempotency keys and reconciliation for timeouts.</li>
+      <li>The seat map is a 1-second cache fed by CDC and served from the CDN; the SOLD update and an outbox row commit together.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="ride-hailing.html"><small>← Previous</small><span class="title">Design a ride-hailing service</span></a>
+  <a class="next" href="payment.html"><small>Next →</small><span class="title">Design a payment system</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

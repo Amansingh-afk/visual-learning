@@ -1,0 +1,703 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nearby places · System design</title>
+<meta name="description" content="Design a nearby places (proximity) service, answered as you would say it in a 45-minute system design interview: geohash and quadtree indexes, choosing cell precision, an in-memory replicated search tier, caching, and how edits reach the index.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Nearby places</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · HLD question 15 of 16</p>
+  <h1>Design a nearby places service</h1>
+  <p class="big-idea">Read-heavy and almost static: turn 2-D "near me" into <em>a few 1-D range scans over geohash prefixes</em>, and keep the whole 11 GB index <em>in memory on every search node</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: mid to senior</span><span>Uses: <a href="caching.html">caching</a>, <a href="replication.html">replication</a>, <a href="databases.html">indexes</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a service that returns businesses near a user, such as restaurants within 2 km, filtered by category and sorted by distance or rating.</p>
+    <p class="sd-q-meta">Asked as "design Yelp" or "nearby friends". Here the places don't move, which changes everything compared with ride-hailing.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know geospatial indexes (geohash, quadtree, S2/H3, R-tree), how they work and their edge cases?</li>
+      <li>Can you see from the numbers that the index is small and rarely written, so replicate it rather than shard it?</li>
+      <li>Do you handle the details: cell boundaries, choosing precision from the radius, dense versus sparse areas?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before I draw anything, one question that decides the design: <strong>do the points move?</strong> For businesses, no. So the index changes slowly and I can optimise purely for reads. <span class="stage">Interviewer: "Correct, static businesses."</span></p>
+      <ul class="req">
+        <li><b>F1</b> Search: given a location and a radius (up to 20 km), return places, filtered by category and "open now", sorted by distance or rating, paginated.</li>
+        <li><b>F2</b> View place details.</li>
+        <li><b>F3</b> Business owners add and edit places.</li>
+        <li class="out"><b>—</b> Out of scope: reviews and photos pipelines, personalised ranking, moving users ("nearby friends"), map tiles.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> Scale: <strong>200 million places</strong>, <strong>100 million daily users</strong> doing about 5 searches each.</li>
+        <li><b>N2</b> Search latency p99 under <strong>100 ms</strong>.</li>
+        <li><b>N3</b> <span class="hl">Edits may take minutes to show in search</span>; nobody minds.</li>
+        <li><b>N4</b> Availability 99.99% for search, across several regions.</li>
+      </ul>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+  <ul>
+    <li><b>Why say this</b>"Do the points move?" splits this question from ride-hailing in one sentence.</li>
+    <li><b>Draw now</b>Requirements; underline N3, it licenses everything that follows.</li>
+    <li><b>Seniority signal</b>Asking about write patterns before choosing the index.</li>
+    <li><b>Common mistake</b>Designing for moving points (or for none at all) without asking.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Quick numbers on reads, writes and index size.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Assumptions: peak = 3 × average. ≈ 1 KB per full place record. An index entry (geohash, id, category, rating, flags, a 168-bit weekly-hours bitmap and a timezone id) ≈ 56 B. About 1 M place edits a day. One search node serves ≈ 2,000 searches a second.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Searches, average</td><td>100 M × 5 ÷ 86,400 s</td><td>≈ 5,800 /s</td></tr>
+            <tr><td>Searches, peak</td><td>5,787 × 3</td><td>≈ 17,400 /s</td></tr>
+            <tr><td>Edits</td><td>1 M ÷ 86,400 s</td><td>≈ 12 /s</td></tr>
+            <tr><td>Place records</td><td>200 M × 1 KB</td><td>200 GB</td></tr>
+            <tr class="total"><td>Search index</td><td>200 M × 56 B</td><td>≈ 11 GB</td></tr>
+            <tr><td>Search nodes, peak</td><td>17,361 ÷ 2,000</td><td>≈ 9, run 15+ across regions</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Reads outnumber writes about 500 to 1, and the whole search index is <strong>11 GB</strong>. That fits in RAM on one ordinary machine. So I won't shard the index at all: <strong>every search node holds a full copy</strong> and they scale out by replication. Sharding would add scatter-gather and hot spots (a city centre) for no benefit at this size.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+  <ul>
+    <li><b>Why say this</b>"11 GB, so replicate, don't shard" is the key decision, and the number earns it.</li>
+    <li><b>Draw now</b>The table; write "replicate, not shard" beside 11 GB.</li>
+    <li><b>Seniority signal</b>Keeping the full record (200 GB) and the search index (11 GB) apart.</li>
+    <li><b>Common mistake</b>Sharding by region by reflex, then struggling with searches that cross region borders.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The API contract</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>One search endpoint does almost all the traffic. It returns enough per result (name, distance, rating) to draw the list without a second call.</p>
+<figure class="sd-code" data-lang="http">
+  <figcaption>Search, details, and owner writes</figcaption>
+  <pre><code>GET /v1/places/search?lat=40.4168&amp;lng=-3.7038&amp;radius_m=2000&amp;category=cafe&amp;open_now=true&amp;limit=20&amp;cursor=…
+HTTP/1.1 200 OK
+Cache-Control: private, max-age=60
+{ "results": [
+    { "place_id": 81723, "name": "Example Coffee", "lat": 40.4171, "lng": -3.7012,
+      "distance_m": 221, "rating": 4.6, "price": 2, "open_now": true }
+  ],
+  "next_cursor": "eyJvIjoyMH0" }
+
+GET /v1/places/81723                                // details: hours, photos, phone; cached
+POST /v1/places                                     // owner adds a place (moderated)
+PATCH /v1/places/81723                              // owner edits; visible in search within minutes
+{ "hours": { "mon": "08:00-18:00" }, "lat": 40.4172, "lng": -3.7011 }</code></pre>
+</figure>
+      <p>Pagination is a <strong>cursor</strong>, not a page number, so results don't shift when a new place appears mid-scroll. The client rounds its location to about 100 m before calling, which protects privacy a little and makes caching work much better.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+  <ul>
+    <li><b>Why say this</b>Rounding the location for cacheability is a small detail with a big hit-rate effect.</li>
+    <li><b>Draw now</b>GET /search with lat, lng, radius, category, cursor.</li>
+    <li><b>Seniority signal</b>Returning list fields inline to avoid an N+1 of detail calls.</li>
+    <li><b>Common mistake</b>Offset pagination over a result set that is sorted by distance from a moving user.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Schema and the choice of store</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The system of record is <strong>Postgres</strong>: 200 GB, 12 writes a second, read replicas. I store a derived <strong>geohash</strong> column with a B-tree index. The trick of a geohash is that a cell is a <strong>prefix</strong>, so "all places in this cell" is one range scan on an ordinary index.</p>
+<figure class="sd-code" data-lang="sql">
+  <figcaption>Places table, geohash index, and the cell query</figcaption>
+  <pre><code>CREATE TABLE places (                       -- system of record: Postgres, primary + read replicas
+  place_id     BIGINT        PRIMARY KEY,
+  name         TEXT          NOT NULL,
+  category     VARCHAR(32)   NOT NULL,
+  lat          DOUBLE PRECISION NOT NULL,
+  lng          DOUBLE PRECISION NOT NULL,
+  geohash      VARCHAR(9) COLLATE "C" NOT NULL,  -- derived; ~5 m cells; byte order, not locale
+  rating       NUMERIC(2,1),
+  review_count INT           NOT NULL DEFAULT 0,
+  hours        JSONB,
+  updated_at   TIMESTAMP     NOT NULL
+);
+CREATE INDEX places_geohash ON places (geohash);        -- prefix range = a cell
+-- COLLATE "C" matters: under a locale collation (en_US.UTF-8) a B-tree cannot serve a
+-- LIKE 'ezjmg%' prefix. Writing each cell as a range is safe either way.
+
+-- "cafes near me" in plain SQL: 9 prefix ranges, then the exact distance check.
+-- A cell = [prefix, next prefix): 'ezjmg' .. 'ezjmh' in the geohash base32 alphabet.
+SELECT place_id, name, lat, lng
+  FROM places
+ WHERE ((geohash &gt;= 'ezjmg' AND geohash &lt; 'ezjmh')
+     OR (geohash &gt;= 'ezjmu' AND geohash &lt; 'ezjmv') OR …)      -- the 3x3 cells at precision 5
+   AND category = 'cafe';
+-- Alternative: PostGIS  ST_DWithin(geog, ST_MakePoint(-3.7038, 40.4168)::geography, 2000)
+-- with a GiST (R-tree) index. Both work at this write rate; the search tier uses an in-memory copy.</code></pre>
+</figure>
+      <p>PostGIS with a GiST (R-tree) index would also answer radius queries directly, and I'd happily use it for the admin side. But the search tier doesn't query Postgres at all: it holds its own in-memory index, built from this table.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+  <ul>
+    <li><b>Why say this</b>Showing the geohash-as-prefix idea in SQL proves you understand why it works.</li>
+    <li><b>Draw now</b>places table; "geohash prefix = cell = range scan".</li>
+    <li><b>Seniority signal</b>Mentioning PostGIS/R-tree as the alternative and why the hot path doesn't need it.</li>
+    <li><b>Common mistake</b><code>WHERE lat BETWEEN … AND lng BETWEEN …</code> on two separate B-tree indexes.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>The read path and the write path barely touch: search reads only its in-memory index, and edits reach that index through a change stream.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Nearby places: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 400" role="img" aria-label="Users call an API gateway. Searches go to stateless search services that each hold the full geo index in memory and check a result cache keyed by geohash cell and filters. Detail requests and owner edits go to a place service backed by Postgres with read replicas. Changes flow by change data capture into Kafka, and an index builder produces snapshots and deltas that the search services load.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 176)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">User app</text><text class="sd-ts" x="52" y="40">lat, lng, radius</text></g>
+        <g class="sd-lb" transform="translate(160 176)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">API gateway</text><text class="sd-ts" x="60" y="40">LB · rate limits</text></g>
+        <path class="sd-arrow" d="M120 202 H160"/>
+        <g class="sd-num" transform="translate(140 190)"><circle r="9"/><text>1</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-svc focal" transform="translate(336 96)"><rect width="144" height="52" rx="6"/><text class="sd-t" x="72" y="23">Search service</text><text class="sd-ts" x="72" y="40">full index in RAM</text></g>
+        <g class="sd-cache" transform="translate(552 96)"><rect width="136" height="52" rx="6"/><text class="sd-t" x="68" y="23">Result cache</text><text class="sd-ts" x="68" y="40">cell + filters · 60 s</text></g>
+        <path class="sd-arrow focal" d="M280 192 H308 V122 H336"/>
+        <text class="sd-elabel start" x="314" y="182">search</text>
+        <path class="sd-arrow" d="M480 122 H552"/>
+        <g class="sd-num" transform="translate(296 150)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(516 136)"><circle r="9"/><text>3</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc" transform="translate(336 272)"><rect width="144" height="52" rx="6"/><text class="sd-t" x="72" y="23">Place service</text><text class="sd-ts" x="72" y="40">details · edits</text></g>
+        <g class="sd-store" transform="translate(552 256)"><path d="M0 12 V84 A68 12 0 0 0 136 84 V12"/><ellipse cx="68" cy="12" rx="68" ry="12"/><text class="sd-t" x="68" y="50">Places DB</text><text class="sd-ts" x="68" y="66">Postgres + replicas</text></g>
+        <g class="sd-client" transform="translate(16 304)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Owner app</text><text class="sd-ts" x="52" y="40">add · edit</text></g>
+        <path class="sd-arrow" d="M120 330 H220 V228"/>
+        <path class="sd-arrow" d="M280 212 H308 V298 H336"/>
+        <text class="sd-elabel start" x="314" y="256">details, edits</text>
+        <path class="sd-arrow" d="M480 298 H552"/>
+        <g class="sd-num" transform="translate(296 270)"><circle r="9"/><text>4</text></g>
+        <g class="sd-num" transform="translate(516 312)"><circle r="9"/><text>5</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-queue" transform="translate(744 276)"><rect width="120" height="44" rx="6"/><line x1="94" y1="8" x2="94" y2="36"/><line x1="102" y1="8" x2="102" y2="36"/><line x1="110" y1="8" x2="110" y2="36"/><text class="sd-t" x="46" y="20">Kafka</text><text class="sd-ts" x="46" y="35">place changes</text></g>
+        <g class="sd-svc" transform="translate(744 96)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Index builder</text><text class="sd-ts" x="60" y="40">snapshot + deltas</text></g>
+        <path class="sd-arrow async" d="M688 298 H744"/>
+        <text class="sd-elabel mid" x="716" y="290">CDC</text>
+        <path class="sd-arrow async" d="M804 276 V148"/>
+        <path class="sd-arrow async" d="M804 96 V40 H408 V96"/>
+        <text class="sd-elabel mid" x="606" y="34">load snapshot, then apply deltas</text>
+      </g>
+      <g data-step="5">
+        <g class="sd-zone" transform="translate(328 20)"><rect width="372" height="144" rx="8"/><text x="10" y="16">× 15 replicas, 3 regions</text></g>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Entry"><b>Entry.</b> (1) The app sends a search with a rounded location to the gateway, which routes searches and detail calls to different services.</li>
+      <li data-title="Search path"><b>Search path.</b> (2) A search node computes the 3 × 3 geohash cells for the radius and scans them in its in-memory index, then filters, ranks and cuts to a page. (3) It checks a result cache first, keyed by (cell, category, filters).</li>
+      <li data-title="Details and edits"><b>Details and edits.</b> (4) Detail views and owner edits go to the place service. (5) It reads from replicas (and a cache) and writes to the Postgres primary.</li>
+      <li data-title="Index refresh"><b>Index refresh.</b> Change data capture streams every committed edit to Kafka. The index builder writes a full snapshot every few hours and a delta stream in between; search nodes load the snapshot at start and apply deltas continuously.</li>
+      <li data-title="Replicate, don't shard"><b>Replicate, don't shard.</b> Every search node holds the full 11 GB index. Add nodes for throughput and regions for latency; any node can answer any query.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / CDC</li><li><i class="focal"></i>search path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>A search costs about nine range scans in memory plus a distance check on a few hundred candidates, well under a millisecond of CPU, so the 100 ms budget is mostly network. Edits take a few seconds through CDC and Kafka, well inside N3.</p>
+      <p>A new search node starts by downloading the latest snapshot from object storage (11 GB, under a minute on a fast link), then replays deltas from the Kafka offset stored in the snapshot. That's the same mechanism used for recovery, so it's exercised every deploy.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+  <ul>
+    <li><b>Why say this</b>Snapshot plus deltas with a stored offset is how real in-memory indexes stay fresh and restart fast.</li>
+    <li><b>Draw now</b>Read path on top, write path below, CDC loop on the right. Number 1-5.</li>
+    <li><b>Seniority signal</b>Making node bootstrap and recovery the same code path.</li>
+    <li><b>Common mistake</b>Search nodes querying Postgres on every request, or a Redis cluster for an 11 GB static dataset.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The hard parts are <strong>the geo index itself</strong>, <strong>uneven density</strong>, and <strong>ranking with caching</strong>. The index first.</p>
+      <h3>Deep dive A: choosing the geo index</h3>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 25-26</span></p>
+  <ul>
+    <li><b>Why say this</b>Compare the options in a table before picking; interviewers often want to hear all four named.</li>
+    <li><b>Seniority signal</b>Knowing each option's failure mode, not just its name.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Geospatial index options. The accent row is the choice for this design.</caption>
+      <thead><tr><th scope="col">Index</th><th scope="col">Idea</th><th scope="col">Strength</th><th scope="col">Weakness</th></tr></thead>
+      <tbody>
+        <tr class="pick"><th scope="row">Geohash</th><td>Interleave lat/lng bits into a base-32 string; prefix = cell</td><td><span class="mark good">Any sorted store works</span>: B-tree, sorted set, sorted array</td><td>Neighbours can have different prefixes at cell edges; cells stretch near the poles</td></tr>
+        <tr><th scope="row">Quadtree</th><td>Split a square into four when it holds more than K points</td><td><span class="mark good">Adapts to density</span></td><td>An in-memory tree to build and rebuild; awkward to store in a database</td></tr>
+        <tr><th scope="row">S2 / H3</th><td>Hierarchical cells on a sphere (squares on a cube, or hexagons)</td><td><span class="mark good">Uniform cells</span>, good covering of circles</td><td>Library dependency; more concepts to explain</td></tr>
+        <tr><th scope="row">R-tree (PostGIS)</th><td>Bounding boxes in a balanced tree</td><td><span class="mark good">Exact radius queries</span> in the database</td><td>Database-bound; harder to replicate into a custom in-memory tier</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <p>I'll take <strong>geohash</strong>, because it reduces a 2-D search to a handful of 1-D range scans that work in any sorted structure. The details that make it correct:</p>
+      <ul>
+        <li><strong>Edge problem.</strong> Two points a metre apart can sit in different cells with different prefixes. So I never search just my cell: I search my cell <strong>plus its 8 neighbours</strong>.</li>
+        <li><strong>Precision from the radius.</strong> I pick the longest geohash whose cell is at least as big as the radius in both directions, so the 3 × 3 block always covers the circle. At precision 5 a cell is about 4.9 km square; at precision 6 it's about 1.2 km by 0.6 km. A 2 km search uses precision 5.</li>
+        <li><strong>Exact filter last.</strong> Cells are squares, the query is a circle, so I compute the real haversine distance for each candidate and drop the corners.</li>
+      </ul>
+      <p class="stage">The search to write: one range scan per cell, then haversine (great-circle distance) to drop the corners. (about 18 lines: scan 9 cells, then filter by exact distance.)</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard: <code>nearby_core.py</code> · runnable</figcaption>
+        <pre><code>import bisect
+import math
+
+
+def search(index, cells, lat, lng, radius_m, limit=20):
+    """index: sorted list of (geohash, place_id, lat, lng). cells: the 3x3 geohash prefixes."""
+    found = []
+    for cell in cells:                                   # each cell is one range scan
+        i = bisect.bisect_left(index, (cell,))
+        while i &lt; len(index) and index[i][0].startswith(cell):
+            _, pid, plat, plng = index[i]
+            d = haversine_m(lat, lng, plat, plng)        # great-circle distance
+            if d &lt;= radius_m:
+                found.append((d, pid))
+            i += 1
+    return [pid for _, pid in sorted(found)[:limit]]
+
+
+def haversine_m(lat1, lng1, lat2, lng2):
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lng2 - lng1) / 2) ** 2
+    return 2 * 6_371_000 * math.asin(math.sqrt(a))
+
+
+if __name__ == "__main__":
+    idx = sorted([("ezjmgu1", 1, 40.4168, -3.7038), ("ezjmgu2", 2, 40.4200, -3.7000),
+                  ("ezjmuzz", 3, 40.5000, -3.6000), ("u4pruyd", 4, 57.6, 10.4)])
+    assert search(idx, ["ezjmg", "ezjmu"], 40.4168, -3.7038, 2_000) == [1, 2]</code></pre>
+      </figure>
+<figure class="sd-code" data-lang="python" data-collapse="40">
+  <figcaption>geohash_search.py · runnable: <code>python3 geohash_search.py</code> (checks the result equals brute force for 0.5, 2 and 5 km)</figcaption>
+  <pre><code>"""Geohash encode/decode, the 3x3 neighbourhood, and a radius search checked against brute force."""
+from __future__ import annotations
+
+import bisect
+import math
+import random
+from dataclasses import dataclass
+
+BASE32 = "0123456789bcdefghjkmnpqrstuvwxyz"
+EARTH_KM = 6371.0
+
+
+def encode(lat: float, lng: float, precision: int) -&gt; str:
+    """Interleave longitude and latitude bits (lng first), 5 bits per base-32 character."""
+    lat_lo, lat_hi, lng_lo, lng_hi = -90.0, 90.0, -180.0, 180.0
+    out, bits, ch, even = [], 0, 0, True
+    while len(out) &lt; precision:
+        if even:
+            mid = (lng_lo + lng_hi) / 2
+            ch = ch &lt;&lt; 1 | (lng &gt;= mid)
+            lng_lo, lng_hi = (mid, lng_hi) if lng &gt;= mid else (lng_lo, mid)
+        else:
+            mid = (lat_lo + lat_hi) / 2
+            ch = ch &lt;&lt; 1 | (lat &gt;= mid)
+            lat_lo, lat_hi = (mid, lat_hi) if lat &gt;= mid else (lat_lo, mid)
+        even, bits = not even, bits + 1
+        if bits == 5:
+            out.append(BASE32[ch])
+            bits, ch = 0, 0
+    return "".join(out)
+
+
+def cell_size_deg(precision: int) -&gt; tuple[float, float]:
+    """(height, width) of a cell in degrees."""
+    n = 5 * precision
+    return 180.0 / 2 ** (n // 2), 360.0 / 2 ** (n - n // 2)
+
+
+def neighbours(lat: float, lng: float, precision: int) -&gt; set[str]:
+    """The cell containing the point plus its 8 neighbours (by stepping one cell in each direction)."""
+    dh, dw = cell_size_deg(precision)
+    return {encode(max(-90.0, min(90.0, lat + i * dh)), (lng + j * dw + 180) % 360 - 180, precision)
+            for i in (-1, 0, 1) for j in (-1, 0, 1)}
+
+
+def precision_for(radius_km: float, lat: float) -&gt; int:
+    """Longest geohash whose cell is at least radius_km in both directions, so 3x3 cells cover the circle."""
+    for p in range(9, 0, -1):
+        dh, dw = cell_size_deg(p)
+        h_km = dh * 111.32
+        w_km = dw * 111.32 * math.cos(math.radians(lat))
+        if min(h_km, w_km) &gt;= radius_km:
+            return p
+    return 1
+
+
+def haversine_km(a: tuple[float, float], b: tuple[float, float]) -&gt; float:
+    p1, p2 = math.radians(a[0]), math.radians(b[0])
+    dp, dl = p2 - p1, math.radians(b[1] - a[1])
+    h = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * EARTH_KM * math.asin(math.sqrt(h))
+
+
+@dataclass(frozen=True)
+class Place:
+    place_id: int
+    lat: float
+    lng: float
+
+
+class GeoIndex:
+    """Sorted array of (geohash-9, id): a prefix is a contiguous range, found by binary search.
+    Same idea as an index on a geohash column in SQL, or a sorted set in Redis."""
+
+    def __init__(self, places: list[Place]) -&gt; None:
+        self.places = {p.place_id: p for p in places}
+        self.keys = sorted((encode(p.lat, p.lng, 9), p.place_id) for p in places)
+
+    def _prefix(self, prefix: str) -&gt; list[int]:
+        lo = bisect.bisect_left(self.keys, (prefix, -1))
+        hi = bisect.bisect_left(self.keys, (prefix + "~", -1))     # "~" sorts after every base-32 char
+        return [pid for _, pid in self.keys[lo:hi]]
+
+    def search(self, lat: float, lng: float, radius_km: float, limit: int = 20) -&gt; list[tuple[float, int]]:
+        p = precision_for(radius_km, lat)
+        cand = [pid for cell in neighbours(lat, lng, p) for pid in self._prefix(cell)]
+        hits = [(haversine_km((lat, lng), (self.places[i].lat, self.places[i].lng)), i) for i in cand]
+        return sorted(h for h in hits if h[0] &lt;= radius_km)[:limit]
+
+
+if __name__ == "__main__":
+    assert encode(57.64911, 10.40744, 11) == "u4pruydqqvj"          # the well-known reference point
+    rnd = random.Random(5)
+    centre = (40.4168, -3.7038)
+    pts = [Place(i, centre[0] + rnd.uniform(-0.3, 0.3), centre[1] + rnd.uniform(-0.3, 0.3)) for i in range(20_000)]
+    idx = GeoIndex(pts)
+
+    for radius in (0.5, 2.0, 5.0):
+        got = idx.search(*centre, radius, limit=10_000)
+        brute = sorted((haversine_km(centre, (p.lat, p.lng)), p.place_id) for p in pts
+                       if haversine_km(centre, (p.lat, p.lng)) &lt;= radius)
+        assert got == brute, f"mismatch at {radius} km"
+        print(f"radius {radius} km: precision {precision_for(radius, centre[0])}, {len(got)} places")
+    print("ok: geohash search equals brute force")</code></pre>
+</figure>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 26-31</span></p>
+  <ul>
+    <li><b>Why say this</b>The three bullets are exactly the follow-ups people fail: edges, precision, the circle.</li>
+    <li><b>Draw now</b>A 3 × 3 grid of cells with a circle inside, the corners shaded "filtered out".</li>
+    <li><b>Seniority signal</b>Choosing precision from the radius, with the cell sizes known.</li>
+    <li><b>Common mistake</b>Searching only the user's own cell, or comparing geohash strings as if prefix length meant distance.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: dense cities and empty deserts</h3>
+      <p>Fixed cells have a density problem: a 4.9 km cell in central Tokyo may hold 50,000 places, while one in a desert holds none. Two fixes:</p>
+      <ul>
+        <li><strong>Adaptive radius.</strong> If the 3 × 3 block yields too few results, step down one precision level (each cell covers 32 times the area) and search again; if far too many, step up. The client sees "nearest 20" either way.</li>
+        <li><strong>Quadtree</strong> instead of fixed cells: split any box holding more than, say, 100 places. Dense areas get small leaves automatically. It's a good fit for an in-memory index built offline by the index builder, and it's what I'd switch to if density skew hurt latency.</li>
+      </ul>
+<figure class="sd-code" data-lang="python" data-collapse="30">
+  <figcaption>quadtree.py · runnable: <code>python3 quadtree.py</code> (a dense city and sparse countryside in one tree)</figcaption>
+  <pre><code>"""Adaptive quadtree: split a box into four when it holds more than CAPACITY places.
+Dense cities get small leaves, empty countryside stays one big leaf."""
+from __future__ import annotations
+
+import math
+import random
+from dataclasses import dataclass, field
+
+CAPACITY = 100
+
+
+@dataclass
+class Node:
+    lat0: float
+    lng0: float
+    lat1: float
+    lng1: float
+    points: list[tuple[float, float, int]] = field(default_factory=list)
+    kids: list["Node"] = field(default_factory=list)
+
+    def insert(self, p: tuple[float, float, int]) -&gt; None:
+        if self.kids:
+            self._child(p).insert(p)
+            return
+        self.points.append(p)
+        if len(self.points) &gt; CAPACITY and self.lat1 - self.lat0 &gt; 1e-6:
+            mlat, mlng = (self.lat0 + self.lat1) / 2, (self.lng0 + self.lng1) / 2
+            self.kids = [Node(self.lat0, self.lng0, mlat, mlng), Node(self.lat0, mlng, mlat, self.lng1),
+                         Node(mlat, self.lng0, self.lat1, mlng), Node(mlat, mlng, self.lat1, self.lng1)]
+            for q in self.points:
+                self._child(q).insert(q)
+            self.points = []
+
+    def _child(self, p: tuple[float, float, int]) -&gt; "Node":
+        mlat, mlng = (self.lat0 + self.lat1) / 2, (self.lng0 + self.lng1) / 2
+        return self.kids[(2 if p[0] &gt;= mlat else 0) + (1 if p[1] &gt;= mlng else 0)]
+
+    def query(self, lat0: float, lng0: float, lat1: float, lng1: float, out: list) -&gt; list:
+        """All points inside a bounding box; prunes whole subtrees that don't overlap."""
+        if lat1 &lt; self.lat0 or lat0 &gt; self.lat1 or lng1 &lt; self.lng0 or lng0 &gt; self.lng1:
+            return out
+        out += [p for p in self.points if lat0 &lt;= p[0] &lt;= lat1 and lng0 &lt;= p[1] &lt;= lng1]
+        for k in self.kids:
+            k.query(lat0, lng0, lat1, lng1, out)
+        return out
+
+    def leaves(self) -&gt; int:
+        return 1 if not self.kids else sum(k.leaves() for k in self.kids)
+
+
+def bbox(lat: float, lng: float, radius_km: float) -&gt; tuple[float, float, float, float]:
+    dlat = radius_km / 111.32
+    dlng = radius_km / (111.32 * math.cos(math.radians(lat)))
+    return lat - dlat, lng - dlng, lat + dlat, lng + dlng
+
+
+if __name__ == "__main__":
+    rnd = random.Random(9)
+    root = Node(-90, -180, 90, 180)
+    city = [(40.4 + rnd.gauss(0, 0.02), -3.7 + rnd.gauss(0, 0.02), i) for i in range(5_000)]
+    rural = [(rnd.uniform(-60, 70), rnd.uniform(-180, 180), 10_000 + i) for i in range(1_000)]
+    for p in city + rural:
+        root.insert(p)
+    box = bbox(40.4, -3.7, 1.0)
+    found = root.query(*box, [])
+    brute = [p for p in city + rural if box[0] &lt;= p[0] &lt;= box[2] and box[1] &lt;= p[1] &lt;= box[3]]
+    assert sorted(found) == sorted(brute)
+    print(f"ok: {root.leaves()} leaves for 6,000 places; {len(found)} in the 1 km box around the centre")</code></pre>
+</figure>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 31-35</span></p>
+  <ul>
+    <li><b>Why say this</b>Density skew is the natural follow-up to geohash; answering before being asked scores well.</li>
+    <li><b>Seniority signal</b>Treating the quadtree as a build-offline, load-into-memory structure.</li>
+    <li><b>Common mistake</b>Claiming quadtrees are "better" without saying they're harder to update and to store.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: ranking and caching</h3>
+      <p>Sorting purely by distance gives poor results; users want good places near them. I'd score with a simple blend such as <code>rating_weight × bayesian_rating − distance_weight × distance_km</code>, using a Bayesian average, <code>(C × m + sum of ratings) ÷ (C + n)</code>, where m is the average rating across all places and C is a prior weight such as 20 reviews, so a place with one 5-star review doesn't beat one with 2,000 reviews at 4.6. Filters like category and "open now" are applied on the index entries, which carry category, rating and an hours bitmap.</p>
+      <p>Caching: identical queries are common (same cell, same category at lunchtime). The result cache key is <code>(geohash-6 of the rounded location, radius bucket, category, filters)</code> with a 60-second TTL. With the client rounding locations to about 100 m, hit rates of 50% or more are realistic in cities, which halves the search fleet.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+  <ul>
+    <li><b>Why say this</b>Ranking and caching turn a correct index into a usable product.</li>
+    <li><b>Seniority signal</b>Bayesian averaging; cache keys built from rounded locations.</li>
+    <li><b>Common mistake</b>Caching by exact lat/lng, which gives a near-zero hit rate.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Failures, worst first.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Search node dies</th><td>Less capacity</td><td>Every node is a full replica; the load balancer drops it; a new one loads the snapshot in about a minute</td></tr>
+            <tr><th scope="row">Kafka or index builder down</th><td>Edits stop reaching search</td><td>Search keeps serving the last state (N3 allows minutes); alert on delta lag</td></tr>
+            <tr><th scope="row">Bad snapshot (bug)</th><td>Wrong or empty results everywhere</td><td>Validate counts and sample queries before publishing; roll out snapshots to a canary node first</td></tr>
+            <tr><th scope="row">Postgres primary down</th><td>Edits fail</td><td>Failover to a replica; search unaffected</td></tr>
+            <tr><th scope="row">Viral spot or event</th><td>Many identical searches</td><td>Result cache absorbs them; nodes are stateless and scale out</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs: <strong>replication over sharding</strong>, which multiplies memory (11 GB × 15 nodes, cheap) but removes scatter-gather. <strong>Freshness of minutes</strong> for edits in exchange for a read path that never touches the database. <strong>Geohash over S2/H3</strong> for simplicity, accepting square cells that distort with latitude, handled by computing precision at the query's latitude.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+  <ul>
+    <li><b>Why say this</b>The bad-snapshot case is the realistic big outage for replicated indexes.</li>
+    <li><b>Seniority signal</b>Canary rollout of data, not just code.</li>
+    <li><b>Common mistake</b>Assuming replication protects against bad data. It copies the bad data everywhere.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up: about 17,000 searches a second against an 11 GB index that changes 12 times a second. Each search node holds the full index in memory as sorted geohashes, searches the 3 × 3 cells at a precision chosen from the radius, filters by exact distance and ranks with a Bayesian rating blend, behind a 60-second result cache. Postgres is the system of record; edits flow by CDC and Kafka into snapshots and deltas that nodes load.</p>
+      <p>Next: personalised ranking, search along a route, and "nearby friends", which has moving points and needs the ride-hailing style index.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+  <ul>
+    <li><b>Why say this</b>Repeat the decision that defines the design: replicate a small index everywhere.</li>
+    <li><b>Common mistake</b>Forgetting the edge-of-cell detail in the summary; it's the most-tested fact.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why not just use Redis GEOSEARCH?</summary><div class="ans"><p>It's a good option: Redis stores points as 52-bit geohash scores in a sorted set and does radius search for you. For 200 million places it's a few tens of GB per copy and still single-threaded per shard, and filters like category need extra structures. I prefer a custom in-memory index in the search service, but for a smaller product Redis GEO is the fastest route.</p></div></details>
+    <details><summary>How would "nearby friends" differ?</summary><div class="ans"><p>Friends move, so the index takes constant writes and must be sharded and short-lived, like ride-hailing: positions in memory with a TTL, updates every 30 seconds, and only for friends who opted in. You'd also push updates to subscribers instead of polling.</p></div></details>
+    <details><summary>What if the radius is 50 km?</summary><div class="ans"><p>Precision drops to 3 or 4, so the 3 × 3 block covers a large area with many candidates. I'd cap results by ranking within each cell, or return a "zoom in" hint. Large radii are rare in practice and can go to a slower path.</p></div></details>
+    <details><summary>How do you handle the antimeridian and poles?</summary><div class="ans"><p>Neighbour cells wrap longitude modulo 360, so a search near 180° finds cells on both sides. Near the poles, cells get very narrow, so precision is computed with the width at that latitude; almost no businesses are there anyway.</p></div></details>
+    <details><summary>How do you rank "open now"?</summary><div class="ans"><p>Each index entry has a 168-bit weekly-hours bitmap in local time plus a timezone id. "Open now" is one bit test after converting the current time to the place's zone. Holiday exceptions come from the full record on the details page.</p></div></details>
+    <details><summary>Why not shard by region?</summary><div class="ans"><p>Because the index is small enough to copy whole, and sharding by region creates border problems (a search near a border needs two shards) and hot spots in big cities. If the index grew 10 times, I'd shard by S2 or geohash prefix and route each query to the few shards covering its cells.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We query the database with latitude and longitude ranges."</p><p class="yes">"A geohash turns the 2-D search into 9 prefix range scans: my cell plus its 8 neighbours, then an exact haversine filter."</p></li>
+    <li><p class="no">"We shard the data by city."</p><p class="yes">"The index is 11 GB, so every search node holds a full copy; we scale by adding replicas, with no scatter-gather."</p></li>
+    <li><p class="no">"We use geohash with precision 6."</p><p class="yes">"Precision depends on the radius: the longest geohash whose cell is at least the radius wide, so precision 5 (about 4.9 km) for a 2 km search."</p></li>
+    <li><p class="no">"We update the index when a business changes."</p><p class="yes">"Edits go to Postgres; CDC to Kafka feeds snapshots plus deltas, so search sees them within seconds to minutes without touching the database."</p></li>
+    <li><p class="no">"Sort by distance."</p><p class="yes">"Rank by a blend of Bayesian-averaged rating and distance, filtered by category and an opening-hours bitmap."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>About 17,000 searches a second at peak against 200 million static places; writes are only 12 a second.</li>
+      <li>The search index is 11 GB, so every stateless search node holds a full in-memory copy: replicate, don't shard.</li>
+      <li>A search scans the geohash cell and its 8 neighbours at a precision chosen from the radius, then filters by exact haversine distance.</li>
+      <li>Results are ranked by Bayesian rating and distance, and cached for 60 seconds by rounded cell, radius and filters.</li>
+      <li>Postgres is the record; edits reach search in seconds through CDC, Kafka, and snapshots plus deltas.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="web-crawler.html"><small>← Previous</small><span class="title">Design a web crawler</span></a>
+  <a class="next" href="collab-editor.html"><small>Next →</small><span class="title">Design a collaborative document editor</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

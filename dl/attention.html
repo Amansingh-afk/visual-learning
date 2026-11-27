@@ -1,0 +1,860 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attention · Visual DL notes</title>
+<meta name="description" content="Attention explained step by step: the seq2seq bottleneck, queries, keys and values, scaled dot-product attention with a fully worked 3-token example, and why we divide by the square root of d.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+.work { margin-top: 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--paper); font-size: 0.95rem; color: var(--ink-2); min-height: 4.6em; }
+.work .m { white-space: normal; }
+#v1-svg { max-width: 560px; margin: 0 auto; }
+.tokbtn { cursor: pointer; }
+.tokbtn:focus { outline: none; }
+.tokbtn:focus-visible rect { stroke: var(--accent); stroke-width: 2; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="index.html" aria-current="page">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Deep learning &amp; generative AI</a></li>
+    <li aria-current="page">Attention</li>
+  </ol>
+</nav>
+
+<main id="main">
+<header class="hero">
+  <p class="kicker">Deep learning · Topic 11 of 17 · Language &amp; Transformers</p>
+  <h1>Attention: queries, keys, values</h1>
+  <p class="big-idea">Instead of squeezing a whole sentence into one vector, let every word <em>glance back at all the other words and take a weighted average of what it finds</em>.</p>
+  <div class="hero-meta"><span>About 25 minutes</span><span>Needs: word embeddings, dot product, softmax</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>A good translator does not memorise a whole sentence and then write the translation from memory. While writing each word, they glance back at the part of the original that matters right now. Writing "suis" in French, they look at "am". Writing "étudiant", they look at "student". Attention gives a network this glance back.</p>
+  </div>
+  <p>Older translation networks read the whole input and squeezed it into a single summary vector. Then a second network wrote the output from that summary alone. Long sentences lost their details. Attention keeps every input word available and decides, at each output step, how much to look at each one.</p>
+  <ul>
+    <li>The <strong>whole job</strong> (sentence in, sentence out) is <span class="t">sequence-to-sequence</span> (seq2seq), done by an <span class="t">encoder</span> that reads and a <span class="t">decoder</span> that writes.</li>
+    <li>The <strong>single summary</strong> is the <span class="t">context vector</span>. Squeezing everything into it is the <span class="t">bottleneck</span>.</li>
+    <li><strong>How much to look at each word</strong> are the <span class="t">attention weights</span>: positive numbers that add up to 1.</li>
+    <li>The <strong>glance</strong> itself is a <span class="t">weighted average</span> of the input word vectors.</li>
+  </ul>
+</section>
+
+<figure class="fig" aria-labelledby="bn-cap">
+  <svg viewBox="0 0 600 230" role="img" aria-label="Left: an encoder squeezes four words into one context vector, which is the only thing the decoder sees. Right: with attention, the decoder step draws lines back to every encoder word, with thicker lines for higher weights.">
+    <text class="lbl-muted" x="10" y="18">Without attention</text>
+    <g>
+      <rect class="node" x="10" y="40" width="56" height="30" rx="4"/><text class="lbl-sm" x="38" y="60" text-anchor="middle">I</text>
+      <rect class="node" x="10" y="78" width="56" height="30" rx="4"/><text class="lbl-sm" x="38" y="98" text-anchor="middle">am</text>
+      <rect class="node" x="10" y="116" width="56" height="30" rx="4"/><text class="lbl-sm" x="38" y="136" text-anchor="middle">a</text>
+      <rect class="node" x="10" y="154" width="56" height="30" rx="4"/><text class="lbl-sm" x="38" y="174" text-anchor="middle">student</text>
+      <path class="edge" d="M66 55 L132 108 M66 93 L132 110 M66 131 L132 114 M66 169 L132 116"/>
+      <circle class="node focal" cx="146" cy="112" r="14"/>
+      <path class="edge" d="M160 112 H214"/>
+      <rect class="node" x="214" y="96" width="62" height="32" rx="4"/><text class="lbl-sm" x="245" y="117" text-anchor="middle">decoder</text>
+      <text class="ann" x="146" y="210" text-anchor="middle">one vector must hold everything</text>
+      <path class="leader" d="M146 128 V190"/>
+    </g>
+    <text class="lbl-muted" x="330" y="18">With attention</text>
+    <g>
+      <rect class="node" x="330" y="40" width="56" height="30" rx="4"/><text class="lbl-sm" x="358" y="60" text-anchor="middle">I</text>
+      <rect class="node" x="330" y="78" width="56" height="30" rx="4"/><text class="lbl-sm" x="358" y="98" text-anchor="middle">am</text>
+      <rect class="node" x="330" y="116" width="56" height="30" rx="4"/><text class="lbl-sm" x="358" y="136" text-anchor="middle">a</text>
+      <rect class="node" x="330" y="154" width="56" height="30" rx="4"/><text class="lbl-sm" x="358" y="174" text-anchor="middle">student</text>
+      <path class="curve s-accent" stroke-width="5" d="M386 93 L514 112"/>
+      <path class="curve thin s-accent" d="M386 55 L514 112 M386 131 L514 112 M386 169 L514 112" stroke-opacity="0.6"/>
+      <rect class="node focal" x="514" y="96" width="76" height="32" rx="4"/><text class="lbl-sm" x="552" y="117" text-anchor="middle">"suis"</text>
+      <text class="ann" x="440" y="210" text-anchor="middle">each output step looks back at every word</text>
+    </g>
+  </svg>
+  <figcaption id="bn-cap">The bottleneck and its fix. With one summary vector, word order and detail get lost: the average of the vectors for "dog bites" and "bites dog" is identical. With attention, the decoder builds a fresh mix of all encoder states at every step. When writing "suis", most weight goes to "am".</figcaption>
+</figure>
+
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Drag the decoder state and watch where it looks</h3>
+    <p>Three encoder states <span class="m"><i>h</i><sub>1</sub>, <i>h</i><sub>2</sub>, <i>h</i><sub>3</sub></span> sit fixed. Drag the decoder state <span class="m"><i>s</i></span>. Scores are dot products, softmax turns them into weights, and the context <span class="m"><i>c</i></span> is the weighted average.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="Plane with three fixed encoder states, a draggable decoder state, and the resulting context vector inside the triangle formed by the encoder states."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">encoder states h</span></li>
+    <li class="c-violet"><span class="swatch dot"></span><span class="c-muted">decoder state s (drag it)</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">context c = Σ α h</span></li>
+  </ul>
+  <div class="controls">
+    <label class="switch"><input type="checkbox" id="v1-scale"> Divide scores by √2</label>
+    <div class="btn-row"><button class="btn" type="button" id="v1-reset">Reset to s = [1, 2]</button></div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">s</span><span class="v" id="v1-s">—</span></div>
+    <div class="readout"><span class="k">scores s·h</span><span class="v" id="v1-e">—</span></div>
+    <div class="readout"><span class="k">weights α</span><span class="v" id="v1-a">—</span></div>
+    <div class="readout accent"><span class="k">context c</span><span class="v" id="v1-c">—</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>The worked example.</strong> s = [1, 2] gives scores [1, 2, 3], weights [0.090, 0.245, 0.665] and context [0.755, 0.910].</span><button class="btn small" type="button" data-try="base">Set it up</button></li>
+    <li><span><strong>Equal scores.</strong> Put s at the origin. Every score is 0, so every weight is 1/3 and c is the plain average.</span><button class="btn small" type="button" data-try="zero">Set it up</button></li>
+    <li><span><strong>A longer arrow.</strong> s = [1.25, 2.5] points the same way as [1, 2] but is 1.25× longer. Every score grows 1.25×, so softmax gets sharper: h<sub>3</sub>'s weight rises from 0.665 to 0.731.</span><button class="btn small" type="button" data-try="long">Set it up</button></li>
+    <li><span><strong>Stuck inside.</strong> Drag s anywhere. The orange context never leaves the shaded triangle: a weighted average with positive weights cannot.</span><button class="btn small" type="button" data-try="far">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> <span class="m"><i>h</i><sub>1</sub> = [1, 0], <i>h</i><sub>2</sub> = [0, 1], <i>h</i><sub>3</sub> = [1, 1]</span>. Score <span class="m"><i>e</i><sub><i>j</i></sub> = <i>s</i> · <i>h</i><sub><i>j</i></sub></span> (dot-product attention), <span class="m"><i>α</i> = softmax(<i>e</i>)</span>, <span class="m"><i>c</i> = Σ<sub><i>j</i></sub> <i>α</i><sub><i>j</i></sub><i>h</i><sub><i>j</i></sub></span>.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Keep every encoder state.</strong> The encoder (an RNN, LSTM or GRU) gives one hidden state per input word: <i>h</i><sub>1</sub> … <i>h</i><sub><i>n</i></sub>. Keep them all as a memory.</li>
+    <li><strong>Score each one.</strong> At decoder step <i>t</i>, compare the decoder's current state <i>s</i><sub><i>t</i></sub> with every <i>h</i><sub><i>j</i></sub>. A big <span class="t">score</span> means "relevant right now".</li>
+    <li><strong>Softmax the scores.</strong> This gives weights <i>α</i><sub><i>t</i>,<i>j</i></sub> that are positive and add up to 1. A bigger score gets a bigger share, but smaller scores still count.</li>
+    <li><strong>Take the weighted average.</strong> The fresh context vector is <i>c</i><sub><i>t</i></sub> = Σ<sub><i>j</i></sub> <i>α</i><sub><i>t</i>,<i>j</i></sub> <i>h</i><sub><i>j</i></sub>. The decoder uses it, with <i>s</i><sub><i>t</i></sub>, to predict the next word.</li>
+    <li><strong>Read the weights as an alignment.</strong> Plot all the weights as a heat-map and you see which output word looked at which input word (we → hum, went → gaye, market → baazaar). This soft <span class="t">alignment</span> shows where the model looked. It is <em>not</em> a guaranteed explanation of why it decided.</li>
+  </ol>
+
+  <h3>Many ways to score</h3>
+  <p>Early versions scored relevance with a tiny learned network (<strong>Bahdanau</strong>) or a plain dot product (<strong>Luong</strong>). Transformers use the dot product divided by √<i>d</i><sub>k</sub>, because it is the fastest.</p>
+  <details class="more">
+  <summary>Extra: the four scoring formulas, and Bahdanau vs Luong in detail</summary>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Name</th><th>score(<i>s</i>, <i>h</i>)</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>Dot (Luong)</td><td><i>s</i><sup>T</sup><i>h</i></td><td>no parameters; <i>s</i> and <i>h</i> must have the same size</td></tr>
+        <tr><td>General / bilinear (Luong)</td><td><i>s</i><sup>T</sup><i>W</i><sub><i>a</i></sub><i>h</i></td><td>a learned matrix <i>W</i><sub><i>a</i></sub>; sizes may differ</td></tr>
+        <tr><td>Additive / concat (Bahdanau)</td><td><i>v</i><sub><i>a</i></sub><sup>T</sup> tanh(<i>W</i><sub><i>a</i></sub><i>s</i> + <i>U</i><sub><i>a</i></sub><i>h</i>)</td><td>a tiny one-layer network; works well for large vectors</td></tr>
+        <tr><td>Scaled dot (Transformer)</td><td><i>q</i> · <i>k</i> / √<i>d</i><sub><i>k</i></sub></td><td>fast matrix form; scaling keeps scores small</td></tr>
+      </tbody>
+      <caption>Dot-product scoring is fastest (just a matrix product). Without scaling, additive scoring does better for large vectors, which is why the Transformer divides by √d<sub>k</sub>.</caption>
+    </table>
+  </div>
+  <p><strong>Bahdanau</strong> attention scores with the <em>previous</em> decoder state <i>s</i><sub><i>t</i>−1</sub> and uses a two-way (bidirectional) RNN encoder. <strong>Luong</strong> attention scores with the <em>current</em> decoder state <i>s</i><sub><i>t</i></sub>, then combines: <span class="m"><i>h̃</i><sub><i>t</i></sub> = tanh(<i>W</i><sub><i>c</i></sub>[<i>c</i><sub><i>t</i></sub> ; <i>s</i><sub><i>t</i></sub>])</span>, where [<i>a</i> ; <i>b</i>] means "stack the two vectors". Luong has a <span class="t">global</span> version (look at all positions) and a <span class="t">local</span> one (look at a window).</p>
+  </details>
+</section>
+
+<section class="story" aria-labelledby="s-qkv">
+  <h2 id="s-qkv"><span class="num">03</span>Queries, keys and values</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>In a library you hand over a search request. Each book has a label on its index card. You compare your request with every label, and the best matches tell you which books to read. Then you read the books' contents. The request, the label and the contents are three different things.</p>
+  </div>
+  <p>The Transformer splits each word's vector into those three roles. Each is made by multiplying the word's vector by its own learned matrix.</p>
+  <ul>
+    <li>The <strong>search request</strong> is the <span class="t">query</span> <span class="m"><i>q</i></span>: what this token is looking for.</li>
+    <li>The <strong>index-card label</strong> is the <span class="t">key</span> <span class="m"><i>k</i></span>: what each token advertises for matching.</li>
+    <li>The <strong>book's contents</strong> is the <span class="t">value</span> <span class="m"><i>v</i></span>: the information actually handed over.</li>
+  </ul>
+  <p>Keys decide <em>where to look</em>. Values decide <em>what gets mixed in</em>. Because the query and key matrices differ, "it" can care a lot about "animal" while "animal" cares little about "it". When the queries come from one sentence and the keys and values from another, it is <span class="t">cross-attention</span> (the seq2seq case above). When all three come from the same sentence, it is <span class="t">self-attention</span>.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Step through self-attention on "cats chase mice"</h3>
+    <p><strong>Goal:</strong> see that "cats" pulls most of its new meaning from "chase". Pick the token that is asking (the query). Then step from raw scores to the final output. The matrix on the right shows the stage for all three tokens; the chosen row is outlined.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Three query tokens on the left joined to three key tokens by lines whose thickness shows attention weight, next to a 3 by 3 matrix of the current stage."></svg>
+  </div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-q-label">Query token</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-q-label">
+        <input type="radio" name="v2-q" id="v2-q0" value="0" checked><label for="v2-q0">cats</label>
+        <input type="radio" name="v2-q" id="v2-q1" value="1"><label for="v2-q1">chase</label>
+        <input type="radio" name="v2-q" id="v2-q2" value="2"><label for="v2-q2">mice</label>
+      </div>
+    </div>
+    <div class="control">
+      <span class="label" id="v2-st-label">Stage</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-st-label">
+        <input type="radio" name="v2-st" id="v2-st0" value="0" checked><label for="v2-st0">1 QKᵀ</label>
+        <input type="radio" name="v2-st" id="v2-st1" value="1"><label for="v2-st1">2 ÷√d</label>
+        <input type="radio" name="v2-st" id="v2-st2" value="2"><label for="v2-st2">3 softmax</label>
+        <input type="radio" name="v2-st" id="v2-st3" value="3"><label for="v2-st3">4 × V</label>
+      </div>
+    </div>
+    <div class="btn-row">
+      <button class="btn" type="button" id="v2-prev">← Back</button>
+      <button class="btn primary" type="button" id="v2-next">Next stage →</button>
+    </div>
+    <label class="switch"><input type="checkbox" id="v2-scale" checked> Divide by √dₖ</label>
+    <label class="switch"><input type="checkbox" id="v2-mask"> Causal mask</label>
+  </div>
+  <div class="work" id="v2-work" aria-live="polite"></div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Follow "cats".</strong> Step to stage 3. "cats" gives 58% of its attention to "chase", because its query [2, 1] best matches chase's key [1, 1].</span><button class="btn small" type="button" data-try2="cats">Set it up</button></li>
+    <li><span><strong>No scaling.</strong> Turn off ÷√d<sub>k</sub> at stage 3. The "cats" row becomes [0.245, 0.665, 0.090]: sharper.</span><button class="btn small" type="button" data-try2="noscale">Set it up</button></li>
+    <li><span><strong>No peeking ahead.</strong> Turn on the causal mask. "cats" can only see itself (weight 1). "chase" splits 0.5 / 0.5 between cats and itself. "mice" is unchanged.</span><button class="btn small" type="button" data-try2="mask">Set it up</button></li>
+    <li><span><strong>The output.</strong> Stage 4 for "cats": 0.284·[2, 1] + 0.576·[1, 2] + 0.140·[1, 1] = [1.284, 1.576], a new vector pulled towards chase's value.</span><button class="btn small" type="button" data-try2="out">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> embeddings <span class="m"><i>X</i> = [[1, 0, 1], [0, 1, 1], [1, 1, 0]]</span> (cats, chase, mice), <span class="m"><i>W</i><sub>Q</sub> = [[1, 1], [0, 0], [1, 0]]</span>, <span class="m"><i>W</i><sub>K</sub> = [[0, 0], [0, 1], [1, 0]]</span>, <span class="m"><i>W</i><sub>V</sub> = [[1, 0], [0, 1], [1, 1]]</span>, so <i>d</i><sub>model</sub> = 3 and <i>d</i><sub>k</sub> = <i>d</i><sub>v</sub> = 2. This gives <i>Q</i> = [[2, 1], [1, 0], [1, 1]], <i>K</i> = [[1, 0], [1, 1], [0, 1]], <i>V</i> = [[2, 1], [1, 2], [1, 1]].</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-scale">
+  <h2 id="s-scale"><span class="num">04</span>Why divide by √d<sub>k</sub>?</h2>
+  <p>A dot product adds up <i>d</i><sub>k</sub> little products. If each entry of <i>q</i> and <i>k</i> is random with average 0 and spread 1, each product has spread 1, and the sum of <i>d</i><sub>k</sub> of them has variance <i>d</i><sub>k</sub>. So typical scores grow like √<i>d</i><sub>k</sub>. With <i>d</i><sub>k</sub> = 64 they are around ±8. Softmax of numbers that far apart is almost one-hot: one weight near 1, the rest near 0. The gradients for all the other positions become tiny and training stalls. Dividing by √<i>d</i><sub>k</sub> brings the spread back to about 1.</p>
+  <p>Back in the library: with very long labels, one book wins every search by a mile, and the librarian ignores all the others. Scaling the match scores down keeps the other books in the running.</p>
+</section>
+
+<figure class="viz" id="viz3" aria-labelledby="viz3-title">
+  <div class="viz-head">
+    <h3 id="viz3-title">Grow the key size and watch softmax saturate</h3>
+    <p>One random query is compared with six random keys of length <i>d</i><sub>k</sub>. Left: softmax of the raw scores. Right: softmax after dividing by √<i>d</i><sub>k</sub>.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v3-svg" role="img" aria-label="Two bar charts of six attention weights. Without scaling the bars become one tall bar as the key size grows; with scaling they stay spread out."></svg>
+  </div>
+  <div class="controls">
+    <div class="control grow">
+      <label for="v3-d">Key size <span class="m"><i>d</i><sub>k</sub></span></label>
+      <input type="range" id="v3-d" min="0" max="7" step="1" value="0">
+      <output id="v3-d-out" for="v3-d"></output>
+    </div>
+    <div class="btn-row"><button class="btn" type="button" id="v3-new">New random vectors</button></div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">√d<sub>k</sub></span><span class="v" id="v3-r0">—</span></div>
+    <div class="readout"><span class="k">Spread of raw scores</span><span class="v" id="v3-r1">—</span></div>
+    <div class="readout"><span class="k">Spread after ÷√d<sub>k</sub></span><span class="v" id="v3-r2">—</span></div>
+    <div class="readout"><span class="k">Biggest weight, raw</span><span class="v" id="v3-r3">—</span></div>
+    <div class="readout accent"><span class="k">Biggest weight, scaled</span><span class="v" id="v3-r4">—</span></div>
+  </div>
+  <p class="verdict" id="v3-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Small keys.</strong> d<sub>k</sub> = 1: both charts look alike, scaling barely matters.</span><button class="btn small" type="button" data-try3="1">Set it up</button></li>
+    <li><span><strong>The original size.</strong> d<sub>k</sub> = 64 (the per-head size in the original Transformer). Raw scores spread about ±8, and the left chart is close to one-hot (biggest weight 0.982 vs 0.342 scaled).</span><button class="btn small" type="button" data-try3="64">Set it up</button></li>
+    <li><span><strong>Huge keys.</strong> d<sub>k</sub> = 512. Without scaling one key takes essentially everything. With scaling the weights stay spread.</span><button class="btn small" type="button" data-try3="512">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> every entry of <i>q</i> and of each key is drawn from a normal distribution with mean 0 and spread 1 (seeded). "Spread" is the standard deviation of <i>q</i>·<i>k</i> over 2,000 random pairs, so it should come out close to √<i>d</i><sub>k</sub> raw and close to 1 scaled. "New random vectors" draws again: most draws behave like the first one, but chance can make two keys tie.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">05</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Sequence-to-sequence (seq2seq)</dt><dd>A model that turns one sequence into another, such as English into Hindi.</dd></div>
+    <div><dt>Encoder</dt><dd>Reads the input word by word (an RNN, LSTM or GRU in early seq2seq).</dd></div>
+    <div><dt>Decoder</dt><dd>Writes the output one word at a time.</dd></div>
+    <div><dt>Context vector</dt><dd>The summary the decoder reads from. Without attention: the encoder's last state. With attention: a fresh weighted average at every step.</dd></div>
+    <div><dt>Bottleneck</dt><dd>One fixed-size vector must store the whole sentence, so long inputs lose detail.</dd></div>
+    <div><dt>Encoder hidden states h<sub>j</sub></dt><dd>One vector per input word, kept as a memory.</dd></div>
+    <div><dt>Decoder state s<sub>t</sub></dt><dd>The decoder's hidden state at output step t.</dd></div>
+    <div><dt>Score e<sub>t,j</sub></dt><dd>How relevant input j is to output step t.</dd></div>
+    <div><dt>Softmax</dt><dd>Turns any list of scores into positive weights that sum to 1.</dd></div>
+    <div><dt>Attention weight α<sub>t,j</sub></dt><dd>The share of attention output step t gives to input j.</dd></div>
+    <div><dt>Attention</dt><dd>Score, softmax, then a weighted average of stored vectors.</dd></div>
+    <div><dt>Alignment</dt><dd>The pattern of which output word looked at which input word, often shown as a heat-map.</dd></div>
+    <div><dt>Dot / general / additive scoring</dt><dd>Ways to compute the score: plain dot product, dot through a learned matrix, or a tiny tanh network.</dd></div>
+    <div><dt>Bahdanau vs Luong</dt><dd>Two classic attention designs: previous state + additive score, vs current state + dot/general score.</dd></div>
+    <div><dt>Global vs local attention</dt><dd>Look at all input positions, or only at a window of them.</dd></div>
+    <div><dt>Query q</dt><dd>What a token is looking for: q = x W<sub>Q</sub>.</dd></div>
+    <div><dt>Key k</dt><dd>What a token advertises for matching: k = x W<sub>K</sub>.</dd></div>
+    <div><dt>Value v</dt><dd>The content a token hands over: v = x W<sub>V</sub>.</dd></div>
+    <div><dt>Scaled dot-product attention</dt><dd>softmax(QKᵀ / √d<sub>k</sub>) V.</dd></div>
+    <div><dt>d<sub>k</sub></dt><dd>The length of each query and key vector (per head).</dd></div>
+    <div><dt>Self-attention</dt><dd>A sequence attends to itself: Q, K and V all come from the same words.</dd></div>
+    <div><dt>Cross-attention</dt><dd>Queries come from one sequence (the decoder), keys and values from another (the encoder).</dd></div>
+    <div><dt>Causal mask</dt><dd>Hides future positions by setting their scores to −∞ before softmax.</dd></div>
+    <div><dt>Contextual embedding</dt><dd>A token's vector after attention has mixed in its neighbours.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">06</span>The maths, gently</h2>
+
+  <h3>Softmax</h3>
+  <div class="math">softmax(<i>z</i>)<sub><i>j</i></sub> = e<sup><i>z</i><sub><i>j</i></sub></sup> / Σ<sub><i>k</i></sub> e<sup><i>z</i><sub><i>k</i></sub></sup></div>
+  <dl class="where">
+    <div><dt><i>z</i></dt><dd>a list of scores <i>z</i><sub>1</sub> … <i>z</i><sub><i>n</i></sub></dd></div>
+    <div><dt>e<sup><i>z</i></sup></dt><dd>the exponential, always positive</dd></div>
+    <div><dt>Σ<sub><i>k</i></sub></dt><dd>add up over every position <i>k</i>, so the results sum to 1</dd></div>
+  </dl>
+  <p>Scores [2, 1, 0]: e<sup>2</sup> = 7.389, e<sup>1</sup> = 2.718, e<sup>0</sup> = 1, sum 11.107, so the weights are [0.665, 0.245, 0.090]. Adding the same number to every score changes nothing. Equal scores give equal weights.</p>
+
+  <h3>The attention recipe (seq2seq)</h3>
+  <div class="math left"><i>e</i><sub><i>t</i>,<i>j</i></sub> = score(<i>s</i><sub><i>t</i></sub>, <i>h</i><sub><i>j</i></sub>)<br><i>α</i><sub><i>t</i>,<i>j</i></sub> = softmax<sub><i>j</i></sub>(<i>e</i><sub><i>t</i>,<i>j</i></sub>)<br><i>c</i><sub><i>t</i></sub> = Σ<sub><i>j</i></sub> <i>α</i><sub><i>t</i>,<i>j</i></sub> <i>h</i><sub><i>j</i></sub></div>
+  <dl class="where">
+    <div><dt><i>s</i><sub><i>t</i></sub></dt><dd>the decoder state at output step <i>t</i></dd></div>
+    <div><dt><i>h</i><sub><i>j</i></sub></dt><dd>the encoder state for input word <i>j</i></dd></div>
+    <div><dt><i>e</i><sub><i>t</i>,<i>j</i></sub></dt><dd>the relevance score</dd></div>
+    <div><dt><i>α</i><sub><i>t</i>,<i>j</i></sub></dt><dd>the attention weight (positive, sums to 1 over <i>j</i>)</dd></div>
+    <div><dt><i>c</i><sub><i>t</i></sub></dt><dd>the context vector for step <i>t</i></dd></div>
+  </dl>
+  <p>Worked: <i>s</i> = [1, 2], <i>h</i><sub>1</sub> = [1, 0], <i>h</i><sub>2</sub> = [0, 1], <i>h</i><sub>3</sub> = [1, 1]. Scores 1, 2, 3. e<sup>1</sup> = 2.718, e<sup>2</sup> = 7.389, e<sup>3</sup> = 20.086, sum 30.193, so <i>α</i> = [0.090, 0.245, 0.665]. Context = [0.090 + 0.665, 0.245 + 0.665] = [0.755, 0.910].</p>
+
+  <h3>Scaled dot-product attention</h3>
+  <div class="math">Attention(<i>Q</i>, <i>K</i>, <i>V</i>) = softmax(<i>Q</i><i>K</i><sup>T</sup> / √<i>d</i><sub>k</sub>) · <i>V</i></div>
+  <dl class="where">
+    <div><dt><i>Q</i>, <i>K</i>, <i>V</i></dt><dd><i>X</i><i>W</i><sub>Q</sub>, <i>X</i><i>W</i><sub>K</sub>, <i>X</i><i>W</i><sub>V</sub>: one row per token (<i>n</i> × <i>d</i><sub>k</sub>, <i>n</i> × <i>d</i><sub>k</sub>, <i>n</i> × <i>d</i><sub>v</sub>)</dd></div>
+    <div><dt><i>X</i></dt><dd>the token vectors, <i>n</i> × <i>d</i><sub>model</sub></dd></div>
+    <div><dt><i>Q</i><i>K</i><sup>T</sup></dt><dd>the <i>n</i> × <i>n</i> score matrix: entry (<i>i</i>, <i>j</i>) = <i>q</i><sub><i>i</i></sub> · <i>k</i><sub><i>j</i></sub></dd></div>
+    <div><dt>softmax</dt><dd>applied to each <strong>row</strong>, so each token's weights sum to 1</dd></div>
+    <div><dt>· <i>V</i></dt><dd>row <i>i</i> of the result = Σ<sub><i>j</i></sub> weight<sub><i>ij</i></sub> <i>v</i><sub><i>j</i></sub>: one new <i>d</i><sub>v</sub>-long vector per token</dd></div>
+  </dl>
+  <p>Warm-up: <i>q</i> = [1, 0], <i>k</i><sub>1</sub> = [1, 0], <i>k</i><sub>2</sub> = [0, 1], <i>v</i><sub>1</sub> = [10, 0], <i>v</i><sub>2</sub> = [0, 20], <i>d</i><sub>k</sub> = 2. Scores 1 and 0, divided by √2 = 1.414: 0.707 and 0. Softmax: [0.670, 0.330]. Output 0.670·[10, 0] + 0.330·[0, 20] = [6.70, 6.60]. At a realistic size (<i>d</i><sub>k</sub> = 64), scores 112 and 96 become 14 and 12, and softmax gives [0.88, 0.12].</p>
+  <div class="callout warn"><span class="callout-label">Watch out</span><p>Softmax runs across each <strong>row</strong> (over the keys). The mask is applied <strong>before</strong> softmax. The scale uses the per-head <i>d</i><sub>k</sub>, not <i>d</i><sub>model</sub>. And attention weights show where the model looked, not a proof of why it decided.</p></div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">07</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>One context vector is a bottleneck. Attention keeps all encoder states.</li>
+      <li>Recipe: score → softmax → weighted average. The result always lies "between" the vectors being averaged.</li>
+      <li>Q, K and V are three learned projections of the same tokens. Keys decide where to look; values decide what is mixed in.</li>
+      <li>Attention(Q, K, V) = softmax(QKᵀ/√d<sub>k</sub>) V. Dividing by √d<sub>k</sub> stops softmax from saturating.</li>
+      <li>Cross-attention: queries from one sequence, keys and values from another. Self-attention: all from the same sequence.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">08</span>Go deeper</h2>
+  <p>The two key attention calculations worked through by hand, every formula in one place, and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" id="ws1" role="group" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: one decoder step of seq2seq attention</h4>
+      <p>Decoder state <span class="m"><i>s</i> = [1, 2]</span>. Encoder states <span class="m"><i>h</i><sub>1</sub> = [1, 0]</span>, <span class="m"><i>h</i><sub>2</sub> = [0, 1]</span>, <span class="m"><i>h</i><sub>3</sub> = [1, 1]</span>. Score = plain dot product.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="The three encoder states as dots and the decoder state as an arrow. Dot size grows with attention weight; the context vector appears as an orange dot inside the triangle of encoder states."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Memory: <i>h</i><sub>1</sub> = [1, 0], <i>h</i><sub>2</sub> = [0, 1], <i>h</i><sub>3</sub> = [1, 1]. Question: <i>s</i> = [1, 2].</div>
+          <p class="step-why">The encoder kept one vector per input word. The decoder's current state is what it wants to know right now.</p></li>
+        <li><div class="step-work">Scores <i>s</i> · <i>h</i><sub><i>j</i></sub>: 1·1 + 2·0 = 1, &nbsp;1·0 + 2·1 = 2, &nbsp;1·1 + 2·1 = 3.</div>
+          <p class="step-why">Each score says how well an input word matches the question. <i>h</i><sub>3</sub> matches best.</p></li>
+        <li><div class="step-work">e<sup>1</sup> = 2.718, e<sup>2</sup> = 7.389, e<sup>3</sup> = 20.086; sum = 30.193.</div>
+          <p class="step-why">Exponentials make every score positive and stretch the gaps between them.</p></li>
+        <li><div class="step-work"><i>α</i> = [2.718, 7.389, 20.086] / 30.193 = [0.090, 0.245, 0.665].</div>
+          <p class="step-why">Dividing by the sum makes the weights add up to 1. <i>h</i><sub>3</sub> gets two thirds of the attention, but the others still count.</p></li>
+        <li><div class="step-work"><i>c</i> = 0.090·[1, 0] + 0.245·[0, 1] + 0.665·[1, 1] = [0.755, 0.910].</div>
+          <p class="step-why">The context vector is a weighted average of the memory. It lands inside the triangle of encoder states, pulled towards <i>h</i><sub>3</sub>.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" id="ws2" role="group" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: self-attention for "cats" in "cats chase mice"</h4>
+      <p>From the Q, K, V picture: <span class="m"><i>Q</i> = [[2, 1], [1, 0], [1, 1]]</span>, <span class="m"><i>K</i> = [[1, 0], [1, 1], [0, 1]]</span>, <span class="m"><i>V</i> = [[2, 1], [1, 2], [1, 1]]</span>, <span class="m"><i>d</i><sub>k</sub> = 2</span>. In a real model <i>Q</i> = <i>XW</i><sub>Q</sub> (and the same for <i>K</i> and <i>V</i>); here we skip that multiply and start from <i>Q</i>, <i>K</i> and <i>V</i> so the numbers stay small. Each row belongs to one word: first row "cats", second "chase", third "mice".</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="Bar chart with one bar per word, cats, chase and mice, showing the current quantity for the query cats: raw scores, scaled scores, exponentials, then weights."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Query of "cats": <i>q</i> = the first row of <i>Q</i> (the row for "cats") = [2, 1].</div>
+          <p class="step-why">We follow one token. Its query says what "cats" is looking for in the sentence.</p></li>
+        <li><div class="step-work">Scores <i>q</i> · <i>k</i><sub><i>j</i></sub>: [2, 1]·[1, 0] = 2, &nbsp;[2, 1]·[1, 1] = 3, &nbsp;[2, 1]·[0, 1] = 1.</div>
+          <p class="step-why">"cats" is compared with every key, including its own. The verb "chase" matches best.</p></li>
+        <li><div class="step-work">Divide by √<i>d</i><sub>k</sub> = √2 ≈ 1.414: [1.414, 2.121, 0.707].</div>
+          <p class="step-why">Scaling keeps the scores in a range where softmax still spreads its weight.</p></li>
+        <li><div class="step-work">Exponentials: [4.113, 8.342, 2.028]; sum 14.484.</div>
+          <p class="step-why">The first half of softmax: make everything positive.</p></li>
+        <li><div class="step-work">Weights = [0.284, 0.576, 0.140].</div>
+          <p class="step-why">The second half: divide by the sum. This is the first row of the attention matrix (the row for "cats"), and it adds up to 1.</p></li>
+        <li><div class="step-work">Output = 0.284·[2, 1] + 0.576·[1, 2] + 0.140·[1, 1] = [1.284, 1.576].</div>
+          <p class="step-why">The new vector for "cats" is a blend of all three values, mostly the value of "chase". "cats" now carries information about what it does.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Softmax</h4>
+      <div class="math">softmax(<i>z</i>)<sub><i>j</i></sub> = e<sup><i>z</i><sub><i>j</i></sub></sup> / Σ<sub><i>k</i></sub> e<sup><i>z</i><sub><i>k</i></sub></sup></div>
+      <dl class="where">
+        <div><dt><i>z</i></dt><dd>a list of scores</dd></div>
+        <div><dt>Σ<sub><i>k</i></sub></dt><dd>sum over every position, so the outputs add up to 1</dd></div>
+      </dl>
+      <p class="use-when">you turn scores into weights (for [2, 1, 0]: [0.665, 0.245, 0.090]).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Seq2seq attention recipe</h4>
+      <div class="math left"><i>e</i><sub><i>t</i>,<i>j</i></sub> = score(<i>s</i><sub><i>t</i></sub>, <i>h</i><sub><i>j</i></sub>)<br><i>α</i><sub><i>t</i>,<i>j</i></sub> = softmax<sub><i>j</i></sub>(<i>e</i><sub><i>t</i>,<i>j</i></sub>)<br><i>c</i><sub><i>t</i></sub> = Σ<sub><i>j</i></sub> <i>α</i><sub><i>t</i>,<i>j</i></sub> <i>h</i><sub><i>j</i></sub></div>
+      <dl class="where">
+        <div><dt><i>s</i><sub><i>t</i></sub></dt><dd>decoder state at output step <i>t</i></dd></div>
+        <div><dt><i>h</i><sub><i>j</i></sub></dt><dd>encoder state of input word <i>j</i></dd></div>
+        <div><dt><i>α</i><sub><i>t</i>,<i>j</i></sub></dt><dd>attention weight</dd></div>
+        <div><dt><i>c</i><sub><i>t</i></sub></dt><dd>context vector</dd></div>
+      </dl>
+      <p class="use-when">a decoder needs a fresh summary of the input at every output step (Example 1).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Four ways to score</h4>
+      <div class="math left">dot: <i>s</i><sup>T</sup><i>h</i><br>general: <i>s</i><sup>T</sup><i>W</i><sub>a</sub><i>h</i><br>additive: <i>v</i><sub>a</sub><sup>T</sup> tanh(<i>W</i><sub>a</sub><i>s</i> + <i>U</i><sub>a</sub><i>h</i>)<br>scaled dot: <i>q</i> · <i>k</i> / √<i>d</i><sub>k</sub></div>
+      <dl class="where">
+        <div><dt><i>W</i><sub>a</sub>, <i>U</i><sub>a</sub>, <i>v</i><sub>a</sub></dt><dd>learned weights of the scorer</dd></div>
+        <div><dt>tanh</dt><dd>squashing function, output in (−1, 1)</dd></div>
+      </dl>
+      <p class="use-when">you compare attention designs: dot needs equal sizes, general and additive do not, scaled dot is the Transformer's.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Luong's combine step</h4>
+      <div class="math"><i>h̃</i><sub><i>t</i></sub> = tanh(<i>W</i><sub>c</sub>[<i>c</i><sub><i>t</i></sub> ; <i>s</i><sub><i>t</i></sub>])</div>
+      <dl class="where">
+        <div><dt>[<i>a</i> ; <i>b</i>]</dt><dd>stack two vectors into one longer vector</dd></div>
+        <div><dt><i>W</i><sub>c</sub></dt><dd>learned matrix</dd></div>
+      </dl>
+      <p class="use-when">you mix the context back into the decoder before predicting the next word.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Queries, keys, values</h4>
+      <div class="math"><i>Q</i> = <i>X</i><i>W</i><sub>Q</sub>, &nbsp;<i>K</i> = <i>X</i><i>W</i><sub>K</sub>, &nbsp;<i>V</i> = <i>X</i><i>W</i><sub>V</sub></div>
+      <dl class="where">
+        <div><dt><i>X</i></dt><dd>token vectors, <i>n</i> × <i>d</i><sub>model</sub></dd></div>
+        <div><dt><i>W</i><sub>Q</sub>, <i>W</i><sub>K</sub>, <i>W</i><sub>V</sub></dt><dd>three learned matrices</dd></div>
+      </dl>
+      <p class="use-when">you need three roles from one token: what it looks for, what it advertises, what it hands over.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Scaled dot-product attention</h4>
+      <div class="math">Attention(<i>Q</i>, <i>K</i>, <i>V</i>) = softmax(<i>Q</i><i>K</i><sup>T</sup> / √<i>d</i><sub>k</sub>) <i>V</i></div>
+      <dl class="where">
+        <div><dt><i>Q</i><i>K</i><sup>T</sup></dt><dd><i>n</i> × <i>n</i> scores, entry (<i>i</i>, <i>j</i>) = <i>q</i><sub><i>i</i></sub> · <i>k</i><sub><i>j</i></sub></dd></div>
+        <div><dt><i>d</i><sub>k</sub></dt><dd>length of each query and key, per head</dd></div>
+        <div><dt>softmax</dt><dd>applied row by row</dd></div>
+      </dl>
+      <p class="use-when">every token should gather information from every other token at once (Example 2).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Why scores grow</h4>
+      <div class="math">Var(<i>q</i> · <i>k</i>) = <i>d</i><sub>k</sub> &nbsp;⇒&nbsp; spread ≈ √<i>d</i><sub>k</sub></div>
+      <dl class="where">
+        <div><dt>Var</dt><dd>variance, when every entry has mean 0 and variance 1</dd></div>
+        <div><dt>why <i>d</i><sub>k</sub></dt><dd><i>q</i> · <i>k</i> adds <i>d</i><sub>k</sub> products <i>q</i><sub><i>i</i></sub><i>k</i><sub><i>i</i></sub>. Each has variance 1, and independent terms add their variances, so the total has variance <i>d</i><sub>k</sub>. For <i>d</i><sub>k</sub> = 64 the spread is √64 = 8</dd></div>
+        <div><dt>√<i>d</i><sub>k</sub></dt><dd>typical size of a raw score: 8 when <i>d</i><sub>k</sub> = 64</dd></div>
+      </dl>
+      <p class="use-when">you explain the √<i>d</i><sub>k</sub> in the formula: dividing by it brings the spread back to about 1.</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Scaling is a tiny detail"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Dividing by √<i>d</i><sub>k</sub> only shifts the numbers a bit; softmax gives about the same weights.</p></div>
+        <div class="mistake-right"><p>With <i>d</i><sub>k</sub> = 64, raw scores 112 and 96 give weights [1.000, 0.000]. Divided by 8 they become 14 and 12, giving [0.88, 0.12]. Without scaling, the losing positions get almost no gradient.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Two pairs of bars. Raw scores 112 and 96 give one full bar and one empty bar. Scaled scores 14 and 12 give bars of 0.88 and 0.12."></svg>
+        <figcaption>Left: softmax of raw scores. Right: after dividing by √64 = 8.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"Softmax runs down the columns"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Normalise the score matrix so each column (each key) sums to 1.</p></div>
+        <div class="mistake-right"><p>Softmax runs across each <strong>row</strong>: one query shares its attention over all keys. In Example 2 the row for "cats" is [0.284, 0.576, 0.140], which sums to 1.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Scale by the model width"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Divide by √<i>d</i><sub>model</sub>, for example √512.</p></div>
+        <div class="mistake-right"><p>Divide by √<i>d</i><sub>k</sub>, the length of one head's query and key. With 8 heads and <i>d</i><sub>model</sub> = 512, that is √64 = 8, not √512 ≈ 22.6.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Mask after softmax"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Compute the weights, then zero out the future positions.</p></div>
+        <div class="mistake-right"><p>Set future scores to −∞ <strong>before</strong> softmax. Then e<sup>−∞</sup> = 0 and the remaining weights still add up to 1. Zeroing afterwards leaves a row that no longer sums to 1.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"The attention map explains the decision"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>The word with the biggest weight is the reason the model answered as it did.</p></div>
+        <div class="mistake-right"><p>Weights show where the model looked at one layer and one head. They are a useful hint, not a proof of why it decided.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="transformer.html"><span class="lead-kicker">Next topic</span><span class="lead-title">The Transformer</span><span class="lead-why">Stacks scaled dot-product attention with many heads, a feed-forward layer, residuals and a causal mask.</span></a></li>
+    <li><a class="lead-card" href="rnn-lstm.html"><span class="lead-kicker">Look back</span><span class="lead-title">RNNs, LSTM &amp; GRU</span><span class="lead-why">The encoder and decoder that seq2seq attention was first built on, and the bottleneck it fixes.</span></a></li>
+    <li><a class="lead-card" href="word-embeddings.html"><span class="lead-kicker">Look back</span><span class="lead-title">Word embeddings</span><span class="lead-why">The token vectors <i>X</i> that Q, K and V are projected from, and why dot products measure similarity.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="word-embeddings.html"><small>← Previous</small><span class="title">Word embeddings</span></a>
+  <a class="next" href="transformer.html"><small>Next →</small><span class="title">The Transformer</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  // keep keyboard focus on the same item when an SVG is rebuilt
+  function focusKey(root) { var a = document.activeElement; return a && root.contains(a) ? a.getAttribute('data-k') : null; }
+  function refocus(root, k) { if (k === null) return; var n = root.querySelector('[data-k="' + k + '"]'); if (n && document.activeElement !== n) n.focus(); }
+  function sm(a) {
+    var m = -Infinity; a.forEach(function (x) { if (isFinite(x) && x > m) m = x; });
+    var e = a.map(function (x) { return isFinite(x) ? Math.exp(x - m) : 0; });
+    var s = V.sum(e); return e.map(function (x) { return x / s; });
+  }
+  function vf(v, d) { return '[' + v.map(function (x) { return V.fmt(x, d === undefined ? 3 : d); }).join(', ') + ']'; }
+
+  /* ================= VIZ 1: drag the decoder state ================= */
+  var H = [[1, 0], [0, 1], [1, 1]];
+  var svg1 = V.$('#v1-svg');
+  var W1 = 480, H1 = 420, M1 = { t: 16, r: 16, b: 30, l: 36 };
+  var iw = W1 - M1.l - M1.r, ih = H1 - M1.t - M1.b;
+  var X0 = -1.2, X1 = 2.4, yspan = (X1 - X0) * ih / iw;
+  var P = V.plot(svg1, { w: W1, h: H1, m: M1, x: [X0, X1], y: [-0.6, -0.6 + yspan] });
+  V.axes(P.layer('axes', true), P.xs, P.ys, { xTicks: 4, yTicks: 4, origin: true });
+  function pt(v) { return [P.xs(v[0]), P.ys(v[1])]; }
+  var tri = V.svg('path', { d: V.path(H.map(pt)) + 'Z', 'class': 'fs-green s-green thin' }, P.layer('tri'));
+  var linesG = P.layer('lines');
+  H.forEach(function (h, i) {
+    var p = pt(h);
+    V.svg('circle', { cx: p[0], cy: p[1], r: 6, 'class': 'f-blue' }, P.layer('h'));
+    V.svg('text', { x: p[0] + (i === 0 ? 10 : 10), y: p[1] + (i === 0 ? 18 : -8), 'class': 'lbl-math', text: 'h' + V.subText(i + 1) }, P.layer('h'));
+  });
+  var cDot = V.svg('circle', { r: 7, 'class': 'f-accent' }, P.layer('c'));
+  var cLbl = V.svg('text', { 'class': 'lbl-math', text: 'c' }, P.layer('c'));
+  var sArrow = V.svg('line', { 'class': 'curve thin s-violet', 'marker-end': V.arrowMarker(svg1, 'violet', 6) }, P.layer('sarrow'));
+  var sH = V.svg('g', {}, P.layer('s', true));
+  V.svg('circle', { r: 16, 'class': 'ring' }, sH);
+  V.svg('circle', { r: 7, 'class': 'f-violet' }, sH);
+  var sLbl = V.svg('text', { x: 10, y: -10, 'class': 'lbl-math', text: 's' }, sH);
+  var s1 = { s: [1, 2], scale: false };
+
+  function draw1() {
+    var s = s1.s, k = s1.scale ? Math.SQRT2 : 1;
+    var e = H.map(function (h) { return V.vec.dot(s, h) / k; });
+    var a = sm(e);
+    var c = [0, 1].map(function (j) { return a[0] * H[0][j] + a[1] * H[1][j] + a[2] * H[2][j]; });
+    var sp = pt(s), cp = pt(c);
+    sH.setAttribute('transform', 'translate(' + sp[0] + ',' + sp[1] + ')');
+    V.attr(sArrow, { x1: P.xs(0), y1: P.ys(0), x2: sp[0], y2: sp[1] });
+    V.attr(cDot, { cx: cp[0], cy: cp[1] });
+    V.attr(cLbl, { x: cp[0] + 10, y: cp[1] + 18 });
+    V.clear(linesG);
+    H.forEach(function (h, i) {
+      var p = pt(h);
+      V.svg('line', { x1: cp[0], y1: cp[1], x2: p[0], y2: p[1], 'class': 's-accent', 'stroke-width': 0.5 + 9 * a[i], 'stroke-opacity': 0.55, 'stroke-linecap': 'round' }, linesG);
+    });
+    V.text('#v1-s', vf(s, 2));
+    V.text('#v1-e', vf(e, s1.scale ? 3 : 2));
+    V.text('#v1-a', vf(a));
+    V.text('#v1-c', vf(c));
+    var mx = Math.max.apply(null, a), arg = a.indexOf(mx);
+    var el = V.$('#v1-verdict');
+    if (mx - Math.min.apply(null, a) < 0.02) V.text(el, 'All scores are (nearly) equal, so every encoder state gets about 1/3 and c sits at the plain average.');
+    else V.text(el, 'Most weight (' + V.pct(mx) + ') goes to h' + V.subText(arg + 1) + ', so c is pulled towards it. Thicker lines = bigger weight.');
+  }
+  V.drag(sH, {
+    svg: svg1, label: 'Decoder state s. Drag, or use the arrow keys, to move it.', keyStep: 6,
+    getPos: function () { return { x: P.xs(s1.s[0]), y: P.ys(s1.s[1]) }; },
+    onMove: function (p) {
+      var x = V.clamp(Math.round(P.xs.invert(p.x) * 10) / 10, X0 + 0.1, X1 - 0.1);
+      var y = V.clamp(Math.round(P.ys.invert(p.y) * 10) / 10, -0.5, -0.6 + yspan - 0.1);
+      s1.s = [x, y]; draw1();
+    }
+  });
+  var sc1 = V.bindCheck('#v1-scale', function (b) { s1.scale = b; draw1(); });
+  V.$('#v1-reset').addEventListener('click', function () { s1.s = [1, 2]; draw1(); });
+  var TRY1 = { base: [1, 2], zero: [0, 0], long: [1.25, 2.5], far: [-1.0, 2.4] };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var v = TRY1[b.getAttribute('data-try')];
+      sc1.set(false, true); s1.scale = false;
+      s1.s = v.slice(); draw1();
+    });
+  });
+  draw1();
+
+  /* ================= VIZ 2: cats chase mice ================= */
+  var TOK = ['cats', 'chase', 'mice'];
+  var Q = [[2, 1], [1, 0], [1, 1]], K = [[1, 0], [1, 1], [0, 1]], VV = [[2, 1], [1, 2], [1, 1]];
+  var svg2 = V.$('#v2-svg');
+  V.attr(svg2, { viewBox: '0 0 640 300' });
+  var s2 = { q: 0, st: 0, scale: true, mask: false };
+  var STN = ['Raw scores QKᵀ', 'Scaled scores', 'Weights (softmax)', 'Output Z = A V'];
+
+  function stages() {
+    var raw = Q.map(function (q) { return K.map(function (k) { return V.vec.dot(q, k); }); });
+    var d = s2.scale ? Math.SQRT2 : 1;
+    var sc = raw.map(function (r, i) { return r.map(function (x, j) { return s2.mask && j > i ? -Infinity : x / d; }); });
+    var A = sc.map(sm);
+    var Z = A.map(function (r) { return [0, 1].map(function (c) { return r[0] * VV[0][c] + r[1] * VV[1][c] + r[2] * VV[2][c]; }); });
+    return { raw: raw, sc: sc, A: A, Z: Z };
+  }
+  function cellTxt(x) { return x === -Infinity ? '−∞' : Number.isInteger(x) ? V.fmt(x, 0) : V.fmt(x, 3); }
+
+  function draw2() { var fk = focusKey(svg2); draw2Inner(); refocus(svg2, fk); }
+  function draw2Inner() {
+    var S = stages(), q = s2.q, st = s2.st;
+    V.clear(svg2);
+    var g = V.svg('g', {}, svg2);
+    // token columns
+    var ly = [60, 140, 220];
+    V.svg('text', { x: 50, y: 24, 'class': 'lbl-muted', 'text-anchor': 'middle', text: 'queries' }, g);
+    V.svg('text', { x: 260, y: 24, 'class': 'lbl-muted', 'text-anchor': 'middle', text: 'keys / values' }, g);
+    for (var j = 0; j < 3; j++) {
+      var w = S.A[q][j], show = st >= 2;
+      var blocked = s2.mask && j > q;
+      V.svg('line', { x1: 96, y1: ly[q], x2: 214, y2: ly[j], 'class': blocked ? 's-muted dotted' : 's-accent', 'stroke-width': show && !blocked ? 1 + 12 * w : 1.5, 'stroke-opacity': show ? 0.7 : 0.45, 'stroke-linecap': 'round' }, g);
+      var mx = 155, my = (ly[q] + ly[j]) / 2;
+      var val = st === 0 ? S.raw[q][j] : st === 1 ? S.sc[q][j] : S.A[q][j];
+      V.svg('rect', { x: mx - 26, y: my - 11, width: 52, height: 20, rx: 3, 'class': 'f-surface' }, g);
+      V.svg('text', { x: mx, y: my + 4, 'text-anchor': 'middle', 'class': 'lbl-mono', text: st === 3 ? V.fmt(S.A[q][j], 2) : cellTxt(val) }, g);
+    }
+    TOK.forEach(function (t, i) {
+      var qg = V.svg('g', { 'class': 'tokbtn', tabindex: 0, role: 'button', 'data-k': 'q' + i, 'aria-label': 'Make ' + t + ' the query' }, g);
+      V.svg('rect', { x: 4, y: ly[i] - 22, width: 92, height: 44, rx: 6, 'class': i === q ? 'node focal' : 'node' }, qg);
+      V.svg('text', { x: 50, y: ly[i] - 3, 'text-anchor': 'middle', 'class': 'lbl', text: t }, qg);
+      V.svg('text', { x: 50, y: ly[i] + 14, 'text-anchor': 'middle', 'class': 'lbl-mono', text: 'q ' + vf(Q[i], 0) }, qg);
+      (function (ii) {
+        qg.addEventListener('click', function () { q2.set(String(ii)); });
+        qg.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); q2.set(String(ii)); } });
+      })(i);
+      V.svg('rect', { x: 214, y: ly[i] - 22, width: 100, height: 44, rx: 6, 'class': 'node' }, g);
+      V.svg('text', { x: 264, y: ly[i] - 3, 'text-anchor': 'middle', 'class': 'lbl', text: t }, g);
+      V.svg('text', { x: 264, y: ly[i] + 14, 'text-anchor': 'middle', 'class': 'lbl-mono', text: 'k' + vf(K[i], 0) + ' v' + vf(VV[i], 0) }, g);
+    });
+    // matrix
+    var M = st === 0 ? S.raw : st === 1 ? S.sc : st === 2 ? S.A : S.Z;
+    var cols = st === 3 ? 2 : 3, cw = 70, chh = 44, mx0 = 366, my0 = 60;
+    V.svg('text', { x: mx0, y: 24, 'class': 'lbl-muted', text: STN[st] + (st === 3 ? '  (3 × 2)' : '  (3 × 3)') }, g);
+    for (var c = 0; c < cols; c++) V.svg('text', { x: mx0 + c * cw + cw / 2, y: my0 - 8, 'text-anchor': 'middle', 'class': 'lbl-sm', text: st === 3 ? ['dim 1', 'dim 2'][c] : TOK[c] }, g);
+    for (var r = 0; r < 3; r++) {
+      for (c = 0; c < cols; c++) {
+        var x = M[r][c], cls = 'node';
+        var rect = V.svg('rect', { x: mx0 + c * cw, y: my0 + r * chh, width: cw, height: chh, 'class': cls }, g);
+        if (st === 2) { rect.setAttribute('class', 'fs-accent s-line'); rect.setAttribute('fill-opacity', String(0.25 + 0.75 * x)); }
+        if (x === -Infinity) rect.setAttribute('class', 'node soft');
+        V.svg('text', { x: mx0 + c * cw + cw / 2, y: my0 + r * chh + chh / 2 + 5, 'text-anchor': 'middle', 'class': 'lbl-mono', text: cellTxt(x) }, g);
+      }
+    }
+    V.svg('rect', { x: mx0 - 2, y: my0 + q * chh - 2, width: cols * cw + 4, height: chh + 4, rx: 3, 'class': 'f-none s-accent', 'stroke-width': 2 }, g);
+    TOK.forEach(function (t, i) { V.svg('text', { x: mx0 + cols * cw + 8, y: my0 + i * chh + chh / 2 + 5, 'class': 'lbl-sm', text: '← ' + t }, g); });
+
+    // worked text for the chosen row
+    var qn = TOK[q], out = '';
+    var qv = Q[q];
+    if (st === 0) {
+      out = 'Row "' + qn + '": its query <span class="m">q = ' + vf(qv, 0) + '</span> dotted with each key: ' +
+        K.map(function (k, j) { return '<span class="m">' + vf(qv, 0) + '·' + vf(k, 0) + ' = ' + V.vec.dot(qv, k) + '</span> (' + TOK[j] + ')'; }).join(', ') + '.';
+    } else if (st === 1) {
+      out = s2.scale ? 'Divide each raw score by <span class="m">√<i>d</i><sub>k</sub> = √2 = 1.414</span>: ' : 'Scaling is off, so the scores pass through unchanged: ';
+      out += S.sc[q].map(function (x, j) { return TOK[j] + ' ' + cellTxt(x); }).join(', ') + '.';
+      if (s2.mask && q < 2) out += ' Future positions are set to −∞, so they will get weight 0.';
+    } else if (st === 2) {
+      var ex = S.sc[q].map(function (x) { return x === -Infinity ? 0 : Math.exp(x); });
+      var sum = V.sum(ex);
+      out = 'Exponentiate: ' + ex.map(function (x) { return V.fmt(x, 3); }).join(', ') + '. Sum = ' + V.fmt(sum, 3) + '. Divide each by the sum: <strong>' + vf(S.A[q]) + '</strong>. The row adds up to 1.';
+    } else {
+      var a = S.A[q];
+      out = 'Weighted average of the value rows: ' + a.map(function (w, j) { return V.fmt(w, 3) + '·' + vf(VV[j], 0); }).join(' + ') + ' = <strong>' + vf(S.Z[q]) + '</strong>. This is the new, context-aware vector for "' + qn + '".';
+    }
+    V.$('#v2-work').innerHTML = out;
+    var el = V.$('#v2-verdict');
+    var best = S.A[q].indexOf(Math.max.apply(null, S.A[q]));
+    V.text(el, st < 2 ? 'Stage ' + (st + 1) + ' of 4: ' + STN[st] + '. Lines are labelled with this stage\'s number for each query–key pair.'
+      : '"' + qn + '" gives its biggest share (' + V.pct(S.A[q][best]) + ') to "' + TOK[best] + '". Line thickness shows each weight.');
+    V.$('#v2-prev').disabled = st === 0;
+    V.$('#v2-next').disabled = st === 3;
+  }
+  var q2 = V.bindRadios('v2-q', function (v) { s2.q = +v; draw2(); });
+  var st2 = V.bindRadios('v2-st', function (v) { s2.st = +v; draw2(); });
+  var sc2 = V.bindCheck('#v2-scale', function (b) { s2.scale = b; draw2(); });
+  var mk2 = V.bindCheck('#v2-mask', function (b) { s2.mask = b; draw2(); });
+  V.$('#v2-prev').addEventListener('click', function () { if (s2.st > 0) st2.set(String(s2.st - 1)); });
+  V.$('#v2-next').addEventListener('click', function () { if (s2.st < 3) st2.set(String(s2.st + 1)); });
+  var TRY2 = { cats: [0, 2, true, false], noscale: [0, 2, false, false], mask: [1, 2, true, true], out: [0, 3, true, false] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY2[b.getAttribute('data-try2')];
+      q2.set(String(p[0]), true); s2.q = p[0];
+      sc2.set(p[2], true); s2.scale = p[2];
+      mk2.set(p[3], true); s2.mask = p[3];
+      st2.set(String(p[1]));
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw2();
+
+  /* ================= VIZ 3: why scale ================= */
+  var DK = [1, 2, 4, 16, 64, 128, 256, 512];
+  var svg3 = V.$('#v3-svg');
+  V.attr(svg3, { viewBox: '0 0 640 260' });
+  var s3 = { d: 1, seed: 60 };
+  function draw3() {
+    var rng = V.rng(s3.seed * 1000 + s3.d);
+    var d = s3.d, q = [], keys = [], i, j;
+    for (i = 0; i < d; i++) q.push(V.gauss(rng));
+    for (j = 0; j < 6; j++) { var k = []; for (i = 0; i < d; i++) k.push(V.gauss(rng)); keys.push(k); }
+    var raw = keys.map(function (k) { return V.vec.dot(q, k); });
+    var sq = Math.sqrt(d);
+    var wr = sm(raw), ws = sm(raw.map(function (x) { return x / sq; }));
+    // spread over many random pairs
+    var r2 = V.rng(999 + d), samples = [];
+    for (var n = 0; n < 2000; n++) { var sdot = 0; for (i = 0; i < d; i++) sdot += V.gauss(r2) * V.gauss(r2); samples.push(sdot); }
+    var sd = Math.sqrt(V.variance(samples));
+    V.clear(svg3);
+    function bars(x0, title, w, accent) {
+      var g = V.svg('g', {}, svg3);
+      V.svg('text', { x: x0, y: 20, 'class': 'lbl', text: title }, g);
+      var bw = 40, gap = 10, base = 220, hmax = 170;
+      V.svg('line', { x1: x0, x2: x0 + 6 * (bw + gap), y1: base + 0.5, y2: base + 0.5, 'class': 'ax' }, g);
+      V.svg('line', { x1: x0, x2: x0 + 6 * (bw + gap), y1: base - hmax + 0.5, y2: base - hmax + 0.5, 'class': 'grid' }, g);
+      V.svg('text', { x: x0 + 6 * (bw + gap) + 4, y: base - hmax + 4, 'class': 'tick', text: '1' }, g);
+      var mi = w.indexOf(Math.max.apply(null, w));
+      w.forEach(function (v, k) {
+        var h = hmax * v;
+        V.svg('rect', { x: x0 + k * (bw + gap), y: base - h, width: bw, height: Math.max(h, 0.5), rx: 2, 'class': k === mi && accent ? 'f-accent' : 'f-blue', 'fill-opacity': k === mi && accent ? 1 : 0.75 }, g);
+        V.svg('text', { x: x0 + k * (bw + gap) + bw / 2, y: base - h - 6, 'text-anchor': 'middle', 'class': 'tick', text: V.fmt(v, 2) }, g);
+        V.svg('text', { x: x0 + k * (bw + gap) + bw / 2, y: base + 16, 'text-anchor': 'middle', 'class': 'tick', text: 'k' + V.subText(k + 1) }, g);
+      });
+    }
+    bars(8, 'softmax(q·k)', wr, false);
+    bars(336, 'softmax(q·k / √dₖ)', ws, true);
+    V.text('#v3-r0', V.fmt(sq, 2));
+    V.text('#v3-r1', V.fmt(sd, 2));
+    V.text('#v3-r2', V.fmt(sd / sq, 2));
+    V.text('#v3-r3', V.fmt(Math.max.apply(null, wr), 3));
+    V.text('#v3-r4', V.fmt(Math.max.apply(null, ws), 3));
+    var el = V.$('#v3-verdict'), mr = Math.max.apply(null, wr);
+    el.className = 'verdict' + (mr > 0.95 ? ' bad' : '');
+    V.text(el, mr > 0.95 ? 'Without scaling, one key takes ' + V.pct(mr, 1) + ' of the attention: softmax has saturated, and the other keys get almost no gradient.' : 'The raw scores are still small enough that softmax stays spread out.');
+  }
+  var d3 = V.bindSlider('#v3-d', { out: '#v3-d-out', fmt: function (v) { return String(DK[v]); }, onInput: function (v) { s3.d = DK[v]; draw3(); } });
+  V.$('#v3-new').addEventListener('click', function () { s3.seed += 1; draw3(); });
+  V.$$('[data-try3]').forEach(function (b) {
+    b.addEventListener('click', function () { d3.set(DK.indexOf(+b.getAttribute('data-try3'))); });
+  });
+  draw3();
+})();
+/* ================= GO DEEPER: worked-example steppers and mistake picture ================= */
+(function () {
+  'use strict';
+  function softmax(z) { var m = Math.max.apply(null, z), e = z.map(function (x) { return Math.exp(x - m); }), s = V.sum(e); return e.map(function (x) { return x / s; }); }
+  function dot(a, b) { return V.vec.dot(a, b); }
+
+  /* ---- Example 1: seq2seq attention in 2-D ---- */
+  var S = [1, 2], HS = [[1, 0], [0, 1], [1, 1]];
+  var sc = HS.map(function (h) { return dot(S, h); });
+  var al = softmax(sc);
+  var ctx = [0, 0]; HS.forEach(function (h, j) { ctx[0] += al[j] * h[0]; ctx[1] += al[j] * h[1]; });
+  var svgA = V.$('#ws1-svg');
+  var PA = V.plot(svgA, { w: 320, h: 230, m: { t: 14, r: 14, b: 30, l: 34 }, x: [-0.3, 1.6], y: [-0.3, 2.2] });
+  V.axes(PA.layer('axes', true), PA.xs, PA.ys, { xTicks: 4, yTicks: 5, origin: true });
+  var gA = PA.layer('g');
+  var mA = V.arrowMarker(svgA, 'violet', 6);
+  function drawA(i) {
+    V.clear(gA);
+    V.svg('line', { x1: PA.xs(0), y1: PA.ys(0), x2: PA.xs(S[0]), y2: PA.ys(S[1]), 'class': 'curve s-violet', 'marker-end': mA }, gA);
+    V.svg('text', { x: PA.xs(S[0]) + 8, y: PA.ys(S[1]) + 4, 'class': 'lbl-math', text: 's' }, gA);
+    if (i >= 4) V.svg('path', { d: V.path(HS.map(function (h) { return [PA.xs(h[0]), PA.ys(h[1])]; })) + 'Z', 'class': 'curve thin dashed s-line', fill: 'none' }, gA);
+    HS.forEach(function (h, j) {
+      var r = i >= 3 ? 4 + 14 * al[j] : 5;
+      V.svg('circle', { cx: PA.xs(h[0]), cy: PA.ys(h[1]), r: r, 'class': 'f-blue', 'fill-opacity': 0.8 }, gA);
+      var lab = 'h' + (j + 1) + (i >= 1 && i < 3 ? ': ' + sc[j] : i >= 3 ? ': ' + V.fmt(al[j], 3) : '');
+      V.svg('text', { x: PA.xs(h[0]) + 12, y: PA.ys(h[1]) - 10, 'class': 'lbl-sm', text: lab }, gA);
+    });
+    if (i >= 4) {
+      V.svg('circle', { cx: PA.xs(ctx[0]), cy: PA.ys(ctx[1]), r: 6, 'class': 'f-accent' }, gA);
+      V.svg('text', { x: PA.xs(ctx[0]) - 8, y: PA.ys(ctx[1]) + 4, 'text-anchor': 'end', 'class': 'lbl-math', text: 'c' }, gA);
+    }
+    var cap = ['decoder state s = [1, 2]', 'scores ' + sc.join(', '), 'exps sum to ' + V.fmt(V.sum(sc.map(Math.exp)), 3),
+      'α = ' + al.map(function (a) { return V.fmt(a, 3); }).join(', '), 'c = [' + V.fmt(ctx[0], 3) + ', ' + V.fmt(ctx[1], 3) + ']'][i];
+    V.text('#ws1-cap', cap);
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Example 2: one row of self-attention as bars ---- */
+  var TOK = ['cats', 'chase', 'mice'];
+  var Q = [[2, 1], [1, 0], [1, 1]], K = [[1, 0], [1, 1], [0, 1]], VV = [[2, 1], [1, 2], [1, 1]];
+  var q = Q[0], raw = K.map(function (k) { return dot(q, k); });
+  var scl = raw.map(function (x) { return x / Math.SQRT2; });
+  var ex = scl.map(Math.exp), w = softmax(scl);
+  var out = [0, 0]; VV.forEach(function (v, j) { out[0] += w[j] * v[0]; out[1] += w[j] * v[1]; });
+  var ROWS = [null, { v: raw, name: 'raw score', d: 0 }, { v: scl, name: 'score / √2', d: 3 }, { v: ex, name: 'e^score', d: 3 }, { v: w, name: 'weight', d: 3 }, { v: w, name: 'weight', d: 3 }];
+  var svgB = V.$('#ws2-svg');
+  V.attr(svgB, { viewBox: '0 0 320 230' });
+  var gB = V.svg('g', {}, svgB);
+  function drawB(i) {
+    V.clear(gB);
+    var row = ROWS[i];
+    var base = 190, top = 40, bw = 56;
+    V.svg('line', { x1: 20, x2: 300, y1: base, y2: base, 'class': 'ax' }, gB);
+    TOK.forEach(function (t, j) {
+      var cx = 60 + j * 100;
+      V.svg('text', { x: cx, y: base + 18, 'text-anchor': 'middle', 'class': 'lbl-sm', text: t }, gB);
+      if (!row) return;
+      var mx = Math.max.apply(null, row.v), h = (base - top) * row.v[j] / mx;
+      V.svg('rect', { x: cx - bw / 2, y: base - h, width: bw, height: h, rx: 3, 'class': j === 1 ? 'f-accent' : 'f-blue', 'fill-opacity': 0.85 }, gB);
+      V.svg('text', { x: cx, y: base - h - 6, 'text-anchor': 'middle', 'class': 'lbl-sm', text: V.fmt(row.v[j], row.d) }, gB);
+    });
+    V.svg('text', { x: 20, y: 18, 'class': 'lbl-muted', text: row ? row.name + ' for query "cats"' : 'q = [2, 1]' }, gB);
+    var cap = i === 0 ? 'query of cats = [' + q.join(', ') + ']' : i === 5 ? 'output = [' + V.fmt(out[0], 3) + ', ' + V.fmt(out[1], 3) + ']' : row.name + ': ' + row.v.map(function (x) { return V.fmt(x, row.d); }).join(', ');
+    V.text('#ws2-cap', cap);
+  }
+  V.stepper('#ws2', { onStep: drawB });
+
+  /* ---- Mistake picture: raw vs scaled softmax ---- */
+  var svgM = V.$('#mk1-svg');
+  V.attr(svgM, { viewBox: '0 0 420 160' });
+  [{ z: [112, 96], ox: 0, t: 'raw 112, 96' }, { z: [14, 12], ox: 214, t: 'scaled 14, 12' }].forEach(function (c) {
+    var p = softmax(c.z), g = V.svg('g', { transform: 'translate(' + c.ox + ',0)' }, svgM);
+    V.svg('line', { x1: 20, x2: 190, y1: 130, y2: 130, 'class': 'ax' }, g);
+    p.forEach(function (v, j) {
+      var h = 100 * v, x = 50 + j * 80;
+      V.svg('rect', { x: x, y: 130 - h, width: 40, height: Math.max(h, 0.5), rx: 2, 'class': 'f-blue' }, g);
+      V.svg('text', { x: x + 20, y: 130 - h - 5, 'text-anchor': 'middle', 'class': 'lbl-sm', text: V.fmt(v, v > 0.999 || v < 0.001 ? 3 : 2) }, g);
+    });
+    V.svg('text', { x: 105, y: 150, 'text-anchor': 'middle', 'class': 'lbl-sm', text: c.t }, g);
+  });
+})();
+</script>
+</body>
+</html>

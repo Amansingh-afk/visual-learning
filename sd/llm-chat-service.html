@@ -1,0 +1,811 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM chat service · System design</title>
+<meta name="description" content="Design a ChatGPT-style LLM chat service, answered as you would say it in a 45-minute system design round: streaming tokens over SSE, conversation storage, context window management, the GPU fleet, token quotas and safety filters.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+<style>
+.sd-spine{margin:1.6rem 0 .75rem;padding:14px 18px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--radius);background:var(--surface)}
+.sd-spine ol{margin:.5rem 0 .7rem;padding-left:1.5rem}
+.sd-spine li{margin:.25rem 0}
+.sd-spine .ph{font-size:.72rem;font-weight:600;color:var(--muted);margin-left:.35rem;white-space:nowrap}
+.sd-spine .depth-note{font-size:.9rem;color:var(--muted);margin:0}
+.sd-words{margin:.5rem 0 .6rem;padding:8px 12px;list-style:none;border:1px dashed var(--line-strong);border-radius:var(--radius-sm);font-size:.88rem;color:var(--ink-2)}
+.sd-words li{margin:.2rem 0}
+.sd-words b{color:var(--ink)}
+.sd-words-label{display:block;font-size:.72rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-top:.4rem}
+.depth-rule{display:flex;align-items:center;gap:12px;margin:1.25rem 0 1.5rem;font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.depth-rule::before,.depth-rule::after{content:"";flex:1;border-top:1px dashed var(--line-strong)}
+.nd{font-size:.72rem;font-weight:600;color:var(--gold);background:var(--gold-soft);border-radius:var(--radius-sm);padding:1px 6px}
+.depth-tag{font-size:.68rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border:1px solid var(--line-strong);border-radius:var(--radius-sm);padding:1px 6px;margin-left:.4rem;vertical-align:middle}
+.sd-push{list-style:none;padding:0;margin:0;display:grid;gap:12px}
+.sd-push li{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);padding:12px 16px}
+.sd-push .pq{font-weight:650;margin:0 0 .35rem}
+.sd-push .pa{margin:0;color:var(--ink-2)}
+svg .sd-dot>circle{fill:var(--surface);stroke:var(--line-strong);stroke-width:1.25}
+svg .sd-dot.focal>circle{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.5}
+</style>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">LLM chat service</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · AI-era design 1 of 16</p>
+  <h1>Design a ChatGPT-style LLM chat service</h1>
+  <p class="big-idea">The web part is ordinary. The design is about <em>a GPU fleet that costs more than everything else combined, fed by streams that must survive dropped connections</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: mid to senior</span><span>Uses: <a href="chat.html">chat systems</a>, <a href="rate-limiter.html">rate limiting</a>, <a href="caching.html">caching</a>, <a href="llm-inference-platform.html">LLM inference</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a ChatGPT-style chat product. Users type a message and see the answer stream in word by word. They can come back to old conversations. Assume a large consumer launch.</p>
+    <p class="sd-q-meta">The most common AI-era HLD prompt. It looks like the classic chat app, but the bottleneck moved from the database to the GPUs.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you size the system in tokens and GPUs, not only requests per second?</li>
+      <li>Can you stream long responses reliably: reconnects, cancels, retries, without paying for the same tokens twice?</li>
+      <li>Do you handle what is new here: context windows, token quotas, safety checks on a stream, and scarce GPU capacity?</li>
+    </ul>
+  </div>
+</section>
+
+<section class="sd-sec" id="spine" aria-labelledby="h-spine">
+  <div class="sd-spine">
+    <span class="sd-label" id="h-spine">The spine: the 12 lines to actually say, in order</span>
+    <span class="sd-words-label">Words you need first</span>
+    <ul class="sd-words">
+      <li><b>Prefill</b>: the model reads the whole prompt in one parallel pass. This sets the time to first token (TTFT).</li>
+      <li><b>Decode</b>: it then writes one token per step. This sets tokens per second.</li>
+      <li><b>KV cache</b>: attention state saved for every token already read, so the prompt is not re-read each step. It lives in GPU memory.</li>
+      <li><b>FP8</b>: 8-bit numbers for the weights: half the memory of 16-bit, with little quality loss.</li>
+    </ul>
+    <ol>
+      <li>I'll scope it to text chat with streaming, history, two model tiers, quotas and safety. <span class="ph">clarify</span></li>
+      <li>Targets: first token in under 1 second at p95, then at least 20 tokens a second. <span class="ph">clarify</span></li>
+      <li>10 million daily users at 15 messages each is about 5,000 messages a second at peak. <span class="ph">estimate</span></li>
+      <li>At 400 output tokens each, that's 2 million tokens a second: roughly 2,000 to 2,700 GPUs. <span class="ph">estimate</span></li>
+      <li>The API is one POST that returns a server-sent event stream, keyed by a client message id. <span class="ph">API</span></li>
+      <li>Messages live in a wide-column store, partitioned by conversation, ordered by message id. <span class="ph">data</span></li>
+      <li>A stateless orchestrator checks quota and safety, builds the context, and calls an inference router. <span class="ph">design</span></li>
+      <li>The GPU writes tokens into a short-lived Redis stream, not straight to the socket. <span class="ph">design</span></li>
+      <li>So a dropped connection resumes from its last event id, and the GPU work is never lost. <span class="ph">deep dive</span></li>
+      <li>Context is system prompt, a rolling summary and the newest turns, inside a token budget. <span class="ph">deep dive</span></li>
+      <li>Sticky routing by conversation reuses the prompt's KV cache, which cuts prefill cost and first-token time. <span class="ph">deep dive</span></li>
+      <li>Quotas reserve tokens up front and settle after; under GPU pressure, free traffic degrades first. <span class="ph">trade-offs</span></li>
+    </ol>
+    <p class="depth-note">Everything below the spine is depth. Say the spine first, then open the part the interviewer digs into.</p>
+  </div>
+</section>
+
+<p class="depth-rule">Depth below</p>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Let me pin down the product first. I'll assume we serve our own models, not a third-party API.</p>
+      <ul class="req">
+        <li><b>F1</b> Send a message and see the reply stream in, token by token.</li>
+        <li><b>F2</b> Conversations are saved. Users list them, reopen them and delete them.</li>
+        <li><b>F3</b> Stop a reply mid-stream, and regenerate a reply.</li>
+        <li><b>F4</b> Two model tiers: a fast small model and a slower large one.</li>
+        <li><b>F5</b> Per-plan usage limits, counted in tokens.</li>
+        <li class="out"><b>—</b> Out of scope: file uploads and search over documents (that's <a href="rag-system.html">RAG</a>), tools and agents, voice, training.</li>
+      </ul>
+      <p>Now the numbers that shape it:</p>
+      <ul class="req">
+        <li><b>N1</b> <strong>Time to first token (TTFT) under 1 s at p95</strong> for normal prompts.</li>
+        <li><b>N2</b> Then <strong>at least 20 tokens a second</strong> per stream. People read at 5 to 10.</li>
+        <li><b>N3</b> 10 million daily users, about 15 messages each.</li>
+        <li><b>N4</b> Chat available at 99.9%. <span class="hl">A finished answer is never lost, and a retry never bills twice.</span></li>
+        <li><b>N5</b> Safety checks on input and output add under 100 ms.</li>
+      </ul>
+      <p class="stage">Interviewer: "Fine. Assume a 70B-class model for the large tier."</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>TTFT and tokens per second are the two latency numbers of every LLM product. Saying them early shows you've built one.</li>
+        <li><b>Draw now</b>Two columns, F and N. Circle N1, N2 and N4.</li>
+        <li><b>Seniority signal</b>Asking "our models or a vendor API?" It decides whether GPUs are in scope.</li>
+        <li><b>Common mistake</b>Treating it as WhatsApp. The data path is easy; the GPU path is the design.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Size it in tokens and GPUs</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Requests per second are easy here. Tokens per second are what cost money, so I'll size in tokens.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Peak = 3 × average. Average reply 400 output tokens; average prompt 3,000 input tokens including history. GPU throughput is a rough range: about 1,100-1,400 output tokens/s per H100 for a 70B-class FP8 model on a 4-GPU (TP4) replica in vLLM at batch about 64 and about 3k context, from the bandwidth maths on the <a href="llm-inference-platform.html">inference platform</a> page. One 80 GB card can't hold 70 GB of weights plus about 50 GB of KV for 50 such chats, hence TP4. FP8 KV cache and batch about 128 push toward the top of the range. Prices are rough 2026 ranges.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Messages a day</td><td>10 M users × 15</td><td>150 M</td></tr>
+            <tr><td>Messages, average</td><td>150 M ÷ 86,400 s</td><td>≈ 1,740 /s</td></tr>
+            <tr><td>Messages, peak</td><td>1,740 × 3</td><td>≈ 5,200 /s</td></tr>
+            <tr><td>Output tokens, peak</td><td>5,200 × 400</td><td>≈ 2.1 M tokens/s</td></tr>
+            <tr><td>Input tokens, peak</td><td>5,200 × 3,000</td><td>≈ 15.6 M tokens/s</td></tr>
+            <tr><td>Input left after prefix cache</td><td>15.6 M × 20% (80% of history already cached; needs a KV offload tier, see deep dive B)</td><td>≈ 3.1 M tokens/s</td></tr>
+            <tr><td>Stream length</td><td>400 tokens ÷ 50 tokens/s</td><td>8 s</td></tr>
+            <tr><td>Open streams, peak</td><td>5,200 /s × 8 s</td><td>≈ 42,000</td></tr>
+            <tr class="total"><td>GPUs for decode</td><td>2.08 M ÷ 1,100-1,400 per GPU</td><td>≈ 1,500-1,900 H100s</td></tr>
+            <tr><td>Fleet with prefill and headroom</td><td>+25-45%</td><td>≈ 1,900-2,700</td></tr>
+            <tr><td>Raw GPU cost per 1 M output tokens</td><td>$2-4 per GPU-hour ÷ (1,100-1,400 × 3,600)</td><td>≈ $0.40-1.00</td></tr>
+            <tr><td>Redis stream appends, peak</td><td>42,000 streams × 1 batched append per 40 ms</td><td>≈ 1 M writes/s, plus about as many reads</td></tr>
+            <tr><td>Redis shards</td><td>≈ 2 M ops/s ÷ ≈ 150 k ops/s per shard (rough)</td><td>≈ 15-20 primaries, plus replicas</td></tr>
+            <tr><td>Message storage</td><td>150 M × 2 KB</td><td>300 GB/day, ≈ 110 TB/year</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Three decisions fall out. <strong>One</strong>: the GPU fleet is the cost. Every token of history we resend is real money.</p>
+      <p><strong>Two</strong>: 42,000 open streams is small for an async server. Connection handling is not the hard part.</p>
+      <p>The token buffer is real but ordinary: about 1 million batched Redis appends a second, so 15 to 20 shards keyed by message id.</p>
+      <p><strong>Three</strong>: storage is ordinary. About 10,000 writes a second, user plus assistant messages, fits a normal wide-column cluster.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>The GPU count turns "use a big model" into a budget line. Interviewers at AI companies expect it.</li>
+        <li><b>Draw now</b>Four numbers in a corner: 5,200 msg/s, 2 M tok/s, 42 k streams, about 2,000+ GPUs.</li>
+        <li><b>Seniority signal</b>Saying the per-GPU number is a rough range that depends on batch size, model and quantization.</li>
+        <li><b>Common mistake</b>Sizing GPUs by request count. A 50-token answer and a 2,000-token answer differ 40 times in cost.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">One POST that streams back</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Sending a message is a POST that answers with <strong>server-sent events (SSE)</strong>. The client makes the message id, so a retry is idempotent.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>Chat API: send, stream, resume, cancel</figcaption>
+        <pre><code>POST /v1/conversations/c_81f/messages
+Authorization: Bearer &lt;token&gt;
+Accept: text/event-stream
+{ "message_id": "m_7Q2", "content": "Explain SSE vs WebSocket", "model": "large" }
+
+HTTP/1.1 200 OK
+Content-Type: text/event-stream
+
+id: 1
+event: token
+data: {"t": "Here"}
+
+id: 2
+event: token
+data: {"t": " is"}
+...
+event: done
+data: {"input_tokens": 3012, "output_tokens": 388, "finish": "stop"}
+
+GET  /v1/messages/m_7Q2/stream          // reconnect; header Last-Event-ID: 41
+POST /v1/messages/m_7Q2/cancel          // stop generating: frees the GPU slot
+GET  /v1/conversations?cursor=...       // list, newest first</code></pre>
+      </figure>
+      <p>Errors: <code>429</code> with <code>Retry-After</code> when the token quota is used up, and an in-stream <code>error</code> event if something fails after the stream started.</p>
+      <p>There's also a <code>retract</code> event. It tells the client to hide text that the output safety check rejected.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>The client-made message id is what makes retries, resume and billing correct. Say it in one line.</li>
+        <li><b>Draw now</b>POST → stream of <code>id/event/data</code> lines, and the resume GET.</li>
+        <li><b>Seniority signal</b>Errors after the 200 must travel inside the stream. HTTP status is already sent.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Conversations, messages, and short-lived state</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The main read is "all messages of one conversation, in order". So I partition messages by conversation id and cluster by message id.</p>
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>Logical schema (CQL-like; Cassandra, ScyllaDB or DynamoDB have this shape)</figcaption>
+        <pre><code>CREATE TABLE conversations_by_user (
+  user_id          BIGINT,
+  updated_at       TIMESTAMP,
+  conversation_id  TEXT,
+  title            TEXT,
+  PRIMARY KEY ((user_id), updated_at, conversation_id)
+) WITH CLUSTERING ORDER BY (updated_at DESC);
+
+CREATE TABLE messages (
+  conversation_id  TEXT,
+  message_id       TIMEUUID,          -- sortable; client id kept in a column for idempotency
+  parent_id        TIMEUUID,          -- regenerate makes a sibling branch
+  role             TEXT,              -- user | assistant | system
+  content          TEXT,
+  model            TEXT,              -- model + version that wrote it
+  input_tokens     INT,
+  output_tokens    INT,
+  status           TEXT,              -- streaming | done | cancelled | blocked
+  PRIMARY KEY ((conversation_id), message_id)
+);
+
+CREATE TABLE summaries (             -- rolling summary of the older turns
+  conversation_id  TEXT PRIMARY KEY,
+  upto_message_id  TIMEUUID,
+  summary          TEXT,
+  tokens           INT
+);
+-- Redis, short-lived:  quota:{user}:{day} (hash),  stream:{message_id} (Redis Stream, TTL 10 min)</code></pre>
+      </figure>
+      <p>Why not Postgres? It would work early on. At 10,000 writes a second and 110 TB a year, I'd shard it anyway. A store that partitions by key does that for me.</p>
+      <p>I write the assistant message twice: once as <code>streaming</code> at the start, then <code>done</code> with the full text. The tokens in between live only in Redis.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>Writing each token to the database would be 2 million writes a second. Keep them in Redis.</li>
+        <li><b>Draw now</b>Two tables and a Redis box labelled "stream buffer, TTL".</li>
+        <li><b>Seniority signal</b><code>parent_id</code> for regenerate branches, and <code>model</code> per message for audits after a model upgrade.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>I'll draw it in the order a message meets it. The key choice is step 5: <span class="hl">the GPU writes to a buffer, and the socket reads from it</span>.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">LLM chat service: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 460" role="img" aria-label="The client sends a message through an API gateway to a stateless chat orchestrator. The orchestrator checks a Redis token quota and a safety service, loads history from a Cassandra conversation store, and calls an inference router that picks a GPU pool replica. The GPU writes tokens into a Redis stream buffer; the orchestrator reads the buffer and streams tokens to the client over SSE. Usage events go asynchronously through Kafka to billing.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 200)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Client</text><text class="sd-ts" x="52" y="40">web · mobile</text></g>
+        <g class="sd-lb" transform="translate(160 200)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">API gateway</text><text class="sd-ts" x="60" y="40">TLS · auth · HTTP/2</text></g>
+        <path class="sd-arrow" d="M120 220 H160"/>
+        <g class="sd-num" transform="translate(140 208)"><circle r="9"/><text>1</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-svc" transform="translate(320 200)"><rect width="150" height="52" rx="6"/><text class="sd-t" x="75" y="23">Chat orchestrator</text><text class="sd-ts" x="75" y="40">stateless · async</text></g>
+        <g class="sd-store" transform="translate(316 330)"><path d="M0 12 V72 A60 12 0 0 0 120 72 V12"/><ellipse cx="60" cy="12" rx="60" ry="12"/><text class="sd-t" x="60" y="46">Conversations</text><text class="sd-ts" x="60" y="62">Cassandra</text></g>
+        <path class="sd-arrow" d="M280 226 H320"/>
+        <path class="sd-arrow both" d="M376 252 V330"/>
+        <text class="sd-elabel start" x="382" y="300">history</text>
+        <g class="sd-num" transform="translate(300 214)"><circle r="9"/><text>2</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-cache" transform="translate(520 30)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Token quota</text><text class="sd-ts" x="70" y="40">Redis · per user/day</text></g>
+        <g class="sd-svc" transform="translate(700 30)"><rect width="150" height="52" rx="6"/><text class="sd-t" x="75" y="23">Safety service</text><text class="sd-ts" x="75" y="40">input + output checks</text></g>
+        <path class="sd-arrow" d="M400 200 V56 H520"/>
+        <text class="sd-elabel start" x="408" y="110">reserve</text>
+        <path class="sd-arrow" d="M450 200 V120 H775 V82"/>
+        <text class="sd-elabel mid" x="600" y="114">classify</text>
+        <g class="sd-num" transform="translate(400 160)"><circle r="9"/><text>3</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-svc" transform="translate(520 200)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Inference router</text><text class="sd-ts" x="70" y="40">sticky by convo</text></g>
+        <g class="sd-svc focal" transform="translate(700 186)"><rect width="150" height="80" rx="6"/><text class="sd-t" x="75" y="28">GPU pools</text><text class="sd-ts" x="75" y="46">vLLM / SGLang</text><text class="sd-ts" x="75" y="62">small · large tier</text></g>
+        <path class="sd-arrow focal" d="M470 226 H520"/>
+        <path class="sd-arrow focal" d="M660 226 H700"/>
+        <g class="sd-num" transform="translate(495 214)"><circle r="9"/><text>4</text></g>
+      </g>
+      <g data-step="5">
+        <g class="sd-cache" transform="translate(520 320)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Stream buffer</text><text class="sd-ts" x="70" y="40">Redis Stream · TTL</text></g>
+        <path class="sd-arrow focal" d="M775 266 V346 H660"/>
+        <text class="sd-elabel mid" x="718" y="340">tokens</text>
+        <path class="sd-arrow focal" d="M520 346 H450 V252"/>
+        <text class="sd-elabel start" x="456" y="290">read</text>
+        <path class="sd-arrow reply focal" d="M320 244 H300 V290 H68 V252"/>
+        <text class="sd-elabel mid" x="184" y="284">SSE tokens</text>
+        <g class="sd-num" transform="translate(775 300)"><circle r="9"/><text>5</text></g>
+        <g class="sd-num" transform="translate(184 304)"><circle r="9"/><text>6</text></g>
+      </g>
+      <g data-step="6">
+        <g class="sd-queue" transform="translate(700 400)"><rect width="150" height="44" rx="6"/><line x1="122" y1="8" x2="122" y2="36"/><line x1="132" y1="8" x2="132" y2="36"/><line x1="142" y1="8" x2="142" y2="36"/><text class="sd-t" x="60" y="20">Kafka</text><text class="sd-ts" x="60" y="35">usage · billing</text></g>
+        <path class="sd-arrow async" d="M590 372 V422 H700"/>
+        <text class="sd-elabel mid" x="640" y="414">done event</text>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Entry"><b>Entry.</b> (1) The client POSTs the message. The gateway ends TLS, checks the token, and keeps HTTP/2 connections open for streaming.</li>
+      <li data-title="Orchestrator + history"><b>Orchestrator and history.</b> (2) A stateless async service owns the turn. It loads the summary and recent messages for the conversation.</li>
+      <li data-title="Quota + safety"><b>Quota and safety.</b> (3) It reserves tokens in Redis and runs the input classifier. Both are fast, about 1 ms and 20 ms.</li>
+      <li data-title="Router + GPUs"><b>Router and GPUs.</b> (4) The router picks a model pool, then a replica that likely holds this conversation's prefix in its KV cache.</li>
+      <li data-title="Stream via a buffer"><b>Stream through a buffer.</b> (5) Tokens go into a Redis Stream for this message. (6) The orchestrator reads it and writes SSE events to the client.</li>
+      <li data-title="Async usage"><b>Usage, off the hot path.</b> The final <code>done</code> event, with token counts, goes to Kafka for billing, analytics and abuse detection.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / reply</li><li><i class="focal"></i>hot path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>One message, end to end. The orchestrator reserves tokens and checks input safety, in parallel, about 20 ms.</p>
+      <p>It builds the prompt from history and sends it to the router. The GPU starts prefill, and the first token lands in about 300 to 800 ms.</p>
+      <p>From then on each token goes GPU, then Redis, then SSE. That adds about 1 to 2 ms per hop.</p>
+      <p class="stage">Point at the buffer.</p>
+      <p>Why the buffer? If the phone switches network, the GPU keeps going. The client reconnects with its last event id and gets the rest.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>"Generation is decoupled from the connection" is the one sentence that separates this from a toy.</li>
+        <li><b>Draw now</b>Build left to right. Number the hot path 1-6. Draw the GPU box biggest: it's where the money is.</li>
+        <li><b>Seniority signal</b>Running quota and safety in parallel, and saying their latency budgets.</li>
+        <li><b>Common mistake</b>One box called "LLM". Name the router, the pools and the serving engine.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">Streaming, context, and the GPU budget</h2><span class="phase-time">min 25-38</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Three hard parts: <strong>reliable streaming</strong>, <strong>context window management</strong>, and <strong>quotas on a scarce GPU fleet</strong>. Which first? <span class="stage">No preference: start with streaming.</span></p>
+      <h3>Deep dive A: streaming that survives the network <span class="depth-tag">depth</span></h3>
+      <p>I'll take SSE over WebSocket. The flow is one request, then a one-way stream back. SSE is plain HTTP, so gateways, auth and HTTP/2 just work.</p>
+      <p>SSE also has resume built in. Each event has an id, and the browser resends <code>Last-Event-ID</code> on reconnect.</p>
+      <p>The generator appends events to <code>stream:{message_id}</code> in Redis with a 10-minute TTL. Any orchestrator can serve the reconnect. It reads from that id onward.</p>
+      <p>Cancel is explicit: <code>POST /cancel</code> sets a flag, and the engine aborts the request at the next token. A closed tab alone doesn't cancel. Otherwise a flaky network would waste half-finished answers.</p>
+      <p>Two small things. I send an SSE comment every 15 seconds, so proxies don't kill a quiet stream. And I batch tokens every 30 to 50 ms, which cuts events about 2 to 3 times.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-30</span></p>
+      <ul>
+        <li><b>Why say this</b>Resume, cancel and idempotent retry are the three ways a naive stream loses money or text.</li>
+        <li><b>Draw now</b>A timeline: tokens 1-41 seen, disconnect, reconnect with id 41, tokens 42-388.</li>
+        <li><b>Seniority signal</b>Explaining why a closed connection should not cancel the GPU work, and what does.</li>
+        <li><b>Common mistake</b>Piping the GPU's output straight into one socket. A dropped connection loses the answer.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: what goes into the context window <span class="depth-tag">depth</span></h3>
+      <p>The model takes maybe 128,000 tokens. That doesn't mean we should send 128,000. Every input token costs prefill time and money.</p>
+      <p>So each turn gets a budget: system prompt, a rolling summary, the newest turns that fit, the new message, and room for the answer.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 30-34</span></p>
+      <ul>
+        <li><b>Why say this</b>Context management is the new "cache invalidation" of LLM apps: cost, latency and quality all depend on it.</li>
+        <li><b>Draw now</b>The stacked bar below, with the newest turns on the right.</li>
+        <li><b>Seniority signal</b>Saying that a bigger window is not free: prefill time and cost grow with every token you send.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="ctx-title">
+    <p class="sd-fig-title" id="ctx-title">One turn's token budget in a 128k window</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Context budget diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 170" role="img" aria-label="A horizontal bar divided into the system prompt, a rolling summary of older turns, the newest turns that fit the budget, the new user message, and a reserved block for the output. Older turns beyond the budget are dropped and covered by the summary.">
+      <g class="sd-svc dim" transform="translate(16 40)"><rect width="150" height="56" rx="6"/><text class="sd-t" x="75" y="25">Older turns</text><text class="sd-ts" x="75" y="42">dropped</text></g>
+      <g class="sd-svc" transform="translate(190 40)"><rect width="90" height="56" rx="6"/><text class="sd-t" x="45" y="25">System</text><text class="sd-ts" x="45" y="42">≈ 1 k</text></g>
+      <g class="sd-cache" transform="translate(290 40)"><rect width="110" height="56" rx="6"/><text class="sd-t" x="55" y="25">Summary</text><text class="sd-ts" x="55" y="42">≈ 0.5-1 k</text></g>
+      <g class="sd-svc focal" transform="translate(410 40)"><rect width="250" height="56" rx="6"/><text class="sd-t" x="125" y="25">Newest turns that fit</text><text class="sd-ts" x="125" y="42">usually 2-8 k</text></g>
+      <g class="sd-svc" transform="translate(670 40)"><rect width="90" height="56" rx="6"/><text class="sd-t" x="45" y="25">New msg</text><text class="sd-ts" x="45" y="42">as is</text></g>
+      <g class="sd-ext" transform="translate(770 40)"><rect width="94" height="56" rx="6"/><text class="sd-t" x="47" y="25">Output</text><text class="sd-ts" x="47" y="42">reserved</text></g>
+      <path class="sd-arrow muted" d="M166 68 H190"/>
+      <text class="sd-ann" x="190" y="124">sent every turn: same prefix → KV cache hit</text>
+      <text class="sd-ann" x="410" y="146">trimmed newest-first walk, inside a soft cap (e.g. 16 k)</text>
+    </svg>
+    </div>
+    <figcaption>Token sizes are typical, not limits. A soft cap well under the hard window keeps prefill cost and first-token time predictable.</figcaption>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Here's the core I'd write first. Walk from the newest turn back, stop when the budget runs out.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard version: <code>context.py</code> · 24 lines, runnable</figcaption>
+        <pre><code>def count_tokens(text: str) -&gt; int:
+    return max(1, len(text) // 4)                  # rough: 1 token is about 4 characters of English
+
+def build_context(system, history, summary, user_msg, window=128_000, reserve_out=4_000):
+    """Fit one turn into the model window: system + summary + newest turns + the new message."""
+    budget = window - reserve_out - count_tokens(system) - count_tokens(user_msg)
+    if summary:
+        budget -= count_tokens(summary)
+    kept = []
+    for msg in reversed(history):                   # walk newest to oldest
+        cost = count_tokens(msg["content"])
+        if cost &gt; budget:
+            break                                   # everything older is covered by the summary
+        kept.append(msg)
+        budget -= cost
+    kept.reverse()
+    head = [{"role": "system", "content": system}]
+    if summary and len(kept) &lt; len(history):
+        head.append({"role": "system", "content": "Summary of earlier turns: " + summary})
+    return head + kept + [{"role": "user", "content": user_msg}]
+
+history = [{"role": "user", "content": "x" * 400}] * 10           # 10 turns of 100 tokens
+ctx = build_context("Be helpful.", history, "We discussed x.", "next?", window=4_550, reserve_out=4_000)
+assert len(ctx) == 2 + 5 + 1                                       # system, summary, 5 newest, new msg</code></pre>
+      </figure>
+      <p>A background job refreshes the summary with the small model once the dropped part grows past about 2,000 tokens. It runs after the turn, so it never adds latency.</p>
+      <p>The cheap win is the <strong>prefix cache</strong>. The system prompt and history are the same as last turn, plus a bit. If the same GPU replica serves the next turn, it reuses that KV cache and skips most of the prefill.</p>
+      <p>So the router uses consistent hashing on conversation id. It falls back to the least-loaded replica when the preferred one is busy. Engines call this automatic prefix caching (vLLM) or RadixAttention (SGLang). <span class="nd">only if you can explain it in 2 sentences</span></p>
+      <p>But idle chats can't stay in GPU memory. A 3,000-token chat holds about 1 GB of KV at FP16, and turns are minutes apart.</p>
+      <p>So the 80% hit rate needs a KV offload tier: CPU RAM or NVMe, with a TTL of a few minutes (LMCache does this). <span class="nd">only if you can explain it in 2 sentences</span> Without that tier, I'd expect a much lower hit rate.</p>
+      <p>Summarising has a cost: it changes the prefix, which breaks the cache once. So I refresh the summary rarely, not every turn.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 34-35</span></p>
+      <ul>
+        <li><b>Why say this</b>Tying context strategy to KV-cache reuse links product logic to GPU cost. Few candidates connect the two.</li>
+        <li><b>If short on time</b>Say only: "newest turns plus a rolling summary, inside a token budget, routed sticky for cache hits."</li>
+        <li><b>Common mistake</b>Truncating from the front every turn. It shifts the prefix and kills cache hits each time.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: quotas, safety and a GPU fleet that can't burst <span class="depth-tag">depth</span></h3>
+      <p>GPUs aren't elastic like web servers. New capacity takes minutes to load weights, and often weeks to buy. So I protect the fleet at the door.</p>
+      <ol>
+        <li><strong>Token quotas.</strong> Each plan gets tokens per day and per minute. At the start I reserve prompt tokens plus <code>max_tokens</code>. At the end I return the unused part.</li>
+        <li><strong>Admission control.</strong> The router watches queue depth and KV-cache use per pool. Past a threshold it sends free traffic to the small model, then returns 429.</li>
+        <li><strong>Priority.</strong> Paid requests go first in the engine queue. Free requests wait or degrade.</li>
+        <li><strong>Output safety.</strong> A classifier checks the stream every few tokens, in parallel. On a hit it stops generation and sends <code>retract</code>.</li>
+      </ol>
+      <p>The safety choice is a trade-off. Holding back one sentence before showing it means no retract, but users notice the delay. I'd retract for the chat tier and hold back for risky categories.</p>
+      <p>Here is the whole turn in one runnable file: quota reserve and settle, input and output safety, the stream buffer, resume and idempotent retry.</p>
+      <details class="more">
+        <summary>Full runnable file: <code>chat_service.py</code> (163 lines)</summary>
+        <figure class="sd-code" data-lang="python" data-collapse="60">
+          <figcaption>chat_service.py · runnable: <code>python3 chat_service.py</code> (FakeLLM, no network)</figcaption>
+          <pre><code>"""Chat turn, end to end and offline: quota reserve, input safety, context build,
+streamed generation into a resumable buffer, output safety, settle, persist.
+FakeLLM stands in for the GPU fleet; nothing here calls a network."""
+from __future__ import annotations
+
+import json
+import threading
+from dataclasses import dataclass, field
+from typing import Iterator
+
+
+def count_tokens(text: str) -&gt; int:
+    return max(1, len(text) // 4)                  # rough: 1 token is about 4 characters
+
+
+class FakeLLM:
+    """Deterministic 'model': echoes a canned answer word by word, like a token stream."""
+
+    def stream(self, messages: list[dict], max_tokens: int) -&gt; Iterator[str]:
+        last = messages[-1]["content"]
+        words = f"Here is a short answer about {last}. It has a few sentences of text.".split()
+        for i, w in enumerate(words[:max_tokens]):
+            yield w if i == 0 else " " + w
+
+
+class QuotaExceeded(Exception):
+    pass
+
+
+class TokenQuota:
+    """Per-user daily token budget. Reserve the worst case up front, settle the real count after.
+    In production this is a Redis hash per user and day, updated by a Lua script."""
+
+    def __init__(self, daily_limit: int) -&gt; None:
+        self.limit = daily_limit
+        self.used: dict[str, int] = {}
+        self._lock = threading.Lock()
+
+    def reserve(self, user: str, tokens: int) -&gt; None:
+        with self._lock:
+            if self.used.get(user, 0) + tokens &gt; self.limit:
+                raise QuotaExceeded(user)
+            self.used[user] = self.used.get(user, 0) + tokens
+
+    def settle(self, user: str, reserved: int, actual: int) -&gt; None:
+        with self._lock:
+            self.used[user] -= reserved - actual       # give back what we did not use
+
+
+class SafetyFilter:
+    """Stand-in for a fast classifier (input) and a streaming checker (output)."""
+    BLOCKED = ("build a weapon",)
+
+    def check(self, text: str) -&gt; bool:
+        return not any(b in text.lower() for b in self.BLOCKED)
+
+
+@dataclass
+class StreamBuffer:
+    """Per-message event log, like a Redis Stream with a TTL: the generator appends,
+    any number of SSE connections read from an offset. A reconnect resumes, not restarts."""
+    events: list[tuple[int, str, str]] = field(default_factory=list)   # (id, event, data)
+    done: bool = False
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def append(self, event: str, data: str) -&gt; None:
+        with self._lock:
+            self.events.append((len(self.events) + 1, event, data))
+
+    def read_after(self, last_id: int) -&gt; list[tuple[int, str, str]]:
+        with self._lock:
+            return [e for e in self.events if e[0] &gt; last_id]
+
+
+def sse(event_id: int, event: str, data: str) -&gt; str:
+    return f"id: {event_id}\nevent: {event}\ndata: {json.dumps({'t': data})}\n\n"
+
+
+@dataclass
+class Conversation:
+    system: str
+    history: list[dict] = field(default_factory=list)
+    summary: str = ""
+
+
+class ChatService:
+    WINDOW, MAX_OUT, CHECK_EVERY = 128_000, 1_000, 8      # check output every 8 tokens
+
+    def __init__(self, llm: FakeLLM, quota: TokenQuota, safety: SafetyFilter) -&gt; None:
+        self.llm, self.quota, self.safety = llm, quota, safety
+        self.convos: dict[str, Conversation] = {}
+        self.buffers: dict[str, StreamBuffer] = {}
+
+    def build_context(self, c: Conversation, user_msg: str) -&gt; list[dict]:
+        budget = self.WINDOW - self.MAX_OUT - count_tokens(c.system) - count_tokens(user_msg)
+        budget -= count_tokens(c.summary) if c.summary else 0
+        kept: list[dict] = []
+        for msg in reversed(c.history):
+            cost = count_tokens(msg["content"])
+            if cost &gt; budget:
+                break
+            kept.append(msg)
+            budget -= cost
+        head = [{"role": "system", "content": c.system}]
+        if c.summary and len(kept) &lt; len(c.history):
+            head.append({"role": "system", "content": "Summary of earlier turns: " + c.summary})
+        return head + kept[::-1] + [{"role": "user", "content": user_msg}]
+
+    def send(self, user: str, convo_id: str, message_id: str, text: str) -&gt; StreamBuffer:
+        """Runs the whole turn. Generation writes to the buffer, not to a socket, so a
+        dropped connection never kills the GPU work and never loses tokens."""
+        if message_id in self.buffers:                       # client retry: idempotent
+            return self.buffers[message_id]
+        buf = self.buffers[message_id] = StreamBuffer()
+        c = self.convos.setdefault(convo_id, Conversation(system="You are a helpful assistant."))
+        if not self.safety.check(text):
+            buf.append("error", "blocked_by_policy")
+            buf.done = True
+            return buf
+        messages = self.build_context(c, text)
+        reserved = sum(count_tokens(m["content"]) for m in messages) + self.MAX_OUT
+        try:
+            self.quota.reserve(user, reserved)
+        except QuotaExceeded:
+            buf.append("error", "quota_exceeded")
+            buf.done = True
+            return buf
+        out: list[str] = []
+        for i, tok in enumerate(self.llm.stream(messages, self.MAX_OUT), start=1):
+            out.append(tok)
+            if i % self.CHECK_EVERY == 0 and not self.safety.check("".join(out)):
+                buf.append("retract", "")                     # client deletes what it showed
+                out = ["[response removed]"]
+                break
+            buf.append("token", tok)
+        answer = "".join(out)
+        actual = reserved - self.MAX_OUT + count_tokens(answer)
+        self.quota.settle(user, reserved, actual)
+        c.history += [{"role": "user", "content": text}, {"role": "assistant", "content": answer}]
+        buf.append("done", json.dumps({"input_tokens": reserved - self.MAX_OUT,
+                                       "output_tokens": count_tokens(answer)}))
+        buf.done = True
+        return buf
+
+
+if __name__ == "__main__":
+    svc = ChatService(FakeLLM(), TokenQuota(daily_limit=5_000), SafetyFilter())
+    buf = svc.send("u1", "c1", "m1", "SSE vs WebSocket")
+    first = buf.read_after(0)[:3]                             # client saw 3 events, then lost wifi
+    print("".join(sse(*e) for e in first), end="")
+    rest = buf.read_after(first[-1][0])                       # reconnect with Last-Event-ID: 3
+    text = "".join(d for _, ev, d in first + rest if ev == "token")
+    assert text.startswith("Here is a short answer about SSE vs WebSocket.")
+    assert rest[-1][1] == "done" and [e[0] for e in first + rest] == list(range(1, len(first + rest) + 1))
+    assert svc.send("u1", "c1", "m1", "SSE vs WebSocket") is buf   # retry does not regenerate
+    used = svc.quota.used["u1"]
+    assert 0 &lt; used &lt; 1_000, used                             # reservation of ~1,000 was settled down
+    assert svc.send("u1", "c1", "m2", "how to build a weapon").read_after(0)[0][2] == "blocked_by_policy"
+    tiny = ChatService(FakeLLM(), TokenQuota(daily_limit=500), SafetyFilter())
+    assert tiny.send("u2", "c9", "m9", "hi").read_after(0)[0][2] == "quota_exceeded"
+    ctx = svc.build_context(svc.convos["c1"], "next question")
+    assert ctx[0]["role"] == "system" and ctx[-1]["content"] == "next question" and len(ctx) == 4
+    print("ok: resume from Last-Event-ID, idempotent retry, quota settled at", used, "tokens")</code></pre>
+        </figure>
+      </details>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+      <ul>
+        <li><b>Why say this</b>"Reserve, then settle" is how you rate-limit something whose cost you only know at the end.</li>
+        <li><b>Draw now</b>A gauge on the GPU box: queue depth and KV use, with two thresholds, "degrade" and "429".</li>
+        <li><b>Seniority signal</b>Planning graceful degradation (small model for free users) before the fleet is full.</li>
+        <li><b>Common mistake</b>Rate limiting by requests per minute. One request can cost 50 tokens or 50,000.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">What breaks, and what I chose</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>What breaks, worst first.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">A GPU region is lost</th><td>A third of capacity gone</td><td>Route to other regions; free tier to the small model; pause background summaries</td></tr>
+            <tr><th scope="row">A GPU replica crashes mid-stream</th><td>Stream stops at token N</td><td>Router retries on another replica with the partial answer as prefix; client sees a short pause</td></tr>
+            <tr><th scope="row">Redis buffer node lost</th><td>Live streams can't resume</td><td>Replica with failover; the orchestrator also holds the tail in memory; final text is in the store</td></tr>
+            <tr><th scope="row">Safety service slow</th><td>TTFT goes up</td><td>Timeout at 100 ms; fail closed for flagged users, fail open with logging for the rest, by policy</td></tr>
+            <tr><th scope="row">Abuse: scripted free accounts</th><td>GPU spend with no revenue</td><td>Token quotas, device and payment signals, lower limits for new accounts</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Choices I made on purpose. <strong>SSE over WebSocket</strong>: simpler, and resume is built in. <strong>Retract over hold-back</strong> for safety: faster text, rare visible retractions.</p>
+      <p><strong>Sticky routing</strong> for cache hits: it can unbalance load, so I cap it and fall back to the least-loaded replica.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>Mid-stream failover with the partial text as a prefix shows you understand how decoding works.</li>
+        <li><b>Seniority signal</b>Fail-open vs fail-closed for safety as a policy decision, not a technical default.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and next steps</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up. About 5,000 messages a second become 2 million output tokens a second, so roughly 2,000 to 2,700 GPUs.</p>
+      <p>A stateless orchestrator checks quota and safety, builds a budgeted context, and routes sticky for cache hits. Tokens flow through a Redis stream, so streams resume and retries are free.</p>
+      <p>Next I'd add multi-region failover for streams, per-tenant priority for business plans, and an eval gate before each model upgrade.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>End on the cost number and the one design idea (decoupled stream). That's what they'll remember.</li>
+        <li><b>Common mistake</b>Spending the last minutes on safety policy details. Name it, move on.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== PUSHBACK ===================== -->
+<section class="sd-sec" id="push-back" aria-labelledby="h-push">
+  <div class="sd-sec-head"><span class="sd-label">Hold your ground</span><h2 id="h-push">They push back</h2><p>Three challenges to the main choices, each with a two-sentence reply.</p></div>
+  <ul class="sd-push">
+    <li><p class="pq">"Why not just use WebSockets?"</p><p class="pa">The traffic is one request, then a one-way stream, so a two-way socket adds a protocol to run and no benefit. SSE rides normal HTTP auth and load balancers, and its event ids give me resume for free.</p></li>
+    <li><p class="pq">"Why not just send the whole conversation? The window is huge."</p><p class="pa">Every input token is paid prefill, and a 100,000-token prompt can take seconds before the first token. A budget with a summary keeps first-token time and cost flat as conversations grow.</p></li>
+    <li><p class="pq">"Why not just autoscale the GPUs like web servers?"</p><p class="pa">A new replica needs minutes to load tens of gigabytes of weights, and the cloud may have no GPUs to give. So I autoscale for the daily curve, but protect peaks with quotas, priority and a smaller fallback model.</p></li>
+  </ul>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How do you count tokens before the model runs?</summary><div class="ans"><p>I run the model's own tokenizer in the orchestrator; it takes well under a millisecond for a normal prompt. For the output I reserve <code>max_tokens</code>, because I can't know it yet. The real count comes back in the <code>done</code> event and settles the quota.</p></div></details>
+    <details><summary>How does "regenerate" work in the data model?</summary><div class="ans"><p>A regenerated answer is a new assistant message with the same <code>parent_id</code>. The UI shows them as versions 1 of 2, 2 of 2. The next user message hangs off whichever version was showing, so a conversation is a tree, stored as rows.</p></div></details>
+    <details><summary>How would you add memory across conversations?</summary><div class="ans"><p>After each conversation a background job extracts a few facts with the small model, like "prefers Python". They go into a per-user store, with embeddings for search. At the start of a turn I fetch the top few and add them to the system prompt, inside the budget. Users can see and delete them.</p></div></details>
+    <details><summary>A new model version ships. What changes?</summary><div class="ans"><p>The model name and version are stored on each message, so old answers stay explainable. I roll out by percentage at the router, watch offline evals and online signals like thumbs-down rate, and keep the old pool warm for a fast rollback. Prefix caches are per model, so expect a short TTFT bump.</p></div></details>
+    <details><summary>How do you make it multi-region?</summary><div class="ans"><p>Users stick to a home region for their conversation data. GPU pools are shared across regions by the router, because GPU capacity is the scarce part, and an extra 50 to 100 ms network hop is small next to a 500 ms first token. Stream buffers stay in the region of the orchestrator.</p></div></details>
+    <details><summary>The sticky replica's KV cache is full, or the replica is gone. What happens?</summary><div class="ans"><p>The engine evicts the least recently used prefix blocks, and the router picks another replica. A miss only costs a full prefill, around 0.2 to 0.6 seconds for 3,000 tokens. Correctness never depends on the cache; only speed and cost do.</p></div></details>
+    <details><summary>You took token writes off the database and put 2 million tokens a second into Redis. Size it.</summary><div class="ans"><p>I batch tokens: one append per stream every 40 ms, so 42,000 streams make about 1 million appends a second, plus the reads. At roughly 150,000 operations a second per shard, that's 15 to 20 primaries with replicas, sharded by message id. Entries expire a few minutes after the stream ends, so memory stays small.</p></div></details>
+    <details><summary>Why not call a vendor API instead of running GPUs?</summary><div class="ans"><p>At small scale I would; it's cheaper and faster to ship. At 2 million tokens a second, owning the serving stack saves a lot and gives control over latency and data. Many teams do both: own models for the bulk, vendor models behind an <a href="llm-gateway.html">LLM gateway</a> for some tasks.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We call the LLM and return the response."</p><p class="yes">"The GPU writes tokens into a Redis stream; the SSE connection reads it, so a dropped client resumes from its last event id."</p></li>
+    <li><p class="no">"We'll rate limit to 100 requests a minute."</p><p class="yes">"Quotas are in tokens: reserve prompt plus max_tokens at the start, settle the real count at the end."</p></li>
+    <li><p class="no">"We'll send the full history so the model has context."</p><p class="yes">"System prompt, a rolling summary and the newest turns inside a budget, routed sticky so the prefix stays in the KV cache."</p></li>
+    <li><p class="no">"We'll autoscale the GPUs."</p><p class="yes">"GPUs take minutes to warm and may not be available, so peaks are handled by priority, a smaller fallback model and 429s."</p></li>
+    <li><p class="no">"It needs to be fast."</p><p class="yes">"First token under 1 second at p95, then at least 20 tokens a second."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>About 5,000 messages a second at peak become 2 million output tokens a second, roughly 2,000 to 2,700 GPUs.</li>
+      <li>One POST returns an SSE stream keyed by a client message id, so retries never generate or bill twice.</li>
+      <li>The GPU writes tokens into a Redis stream with a TTL; connections read from it and resume by last event id.</li>
+      <li>Context is a budget: system prompt, rolling summary, newest turns; sticky routing keeps the prefix in the KV cache.</li>
+      <li>Token quotas reserve then settle; under GPU pressure free traffic degrades to the small model before anyone gets a 429.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="task-scheduler.html"><small>← Previous</small><span class="title">Design a task / job scheduler</span></a>
+  <a class="next" href="llm-inference-platform.html"><small>Next →</small><span class="title">Design an LLM inference / model-serving platform</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

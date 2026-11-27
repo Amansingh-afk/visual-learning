@@ -1,0 +1,996 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RNNs, LSTM &amp; GRU · Visual DL notes</title>
+<meta name="description" content="Recurrent networks read a sequence one step at a time with a memory. Why that memory fades, how LSTM and GRU gates protect it, and how captioning and translation use encoder and decoder RNNs.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+  .formula-map > li { min-width: 0; }   /* long formulas scroll inside their card on phones */
+  .hidden-ctl { display: none !important; }
+  svg .lbl-mono.f-blue { fill: var(--blue); }
+  svg .lbl-mono.f-violet { fill: var(--violet); }
+  svg .lbl-mono.f-red { fill: var(--red); }
+  svg .lbl.f-red { fill: var(--red); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="index.html" aria-current="page">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Deep learning &amp; generative AI</a></li>
+    <li aria-current="page">RNNs, LSTM &amp; GRU</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Deep learning · Topic 9 of 17 · Sequences</p>
+  <h1>RNNs, LSTM &amp; GRU</h1>
+  <p class="big-idea">A recurrent network reads a sequence one step at a time and <em>carries a running summary in its memory</em>. A plain memory fades fast; LSTM and GRU add gates that decide what to keep, what to write and what to show.</p>
+  <div class="hero-meta"><span>About 30 minutes</span><span>Needs: backprop and vanishing gradients (topic 4); tanh and sigmoid</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>You read a sentence word by word. You keep a running summary in your head. At each new word you update the summary using two things: the old summary and the new word. You use the same habit of updating for every word, whether the sentence is 5 words or 50.</p>
+  </div>
+  <p>Text, speech and time series are <span class="t">sequences</span>. Their length varies, and each element depends on what came before ("The movie had slow parts, but overall was worth watching"). An MLP needs a fixed-size input and treats inputs as independent, so it fits badly. A <span class="t">recurrent neural network (RNN)</span> fixes both.</p>
+  <ul>
+    <li>The <strong>running summary</strong> is the <span class="t">hidden state</span> <span class="m"><i>h</i><sub><i>t</i></sub></span>: the network's memory after step <i>t</i>. It usually starts at <i>h</i><sub>0</sub> = 0.</li>
+    <li>The <strong>same habit</strong> is <span class="t">weight sharing across time</span>: the same weights <i>W</i>, <i>U</i>, <i>V</i> at every step, so the parameter count does not depend on the sequence length.</li>
+    <li>Writing the loop out step by step is <span class="t">unrolling</span>: one copy of the cell per time step.</li>
+  </ul>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Input → output shape</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td><span class="t">One-to-many</span></td><td>image captioning (one image → a sentence)</td></tr>
+        <tr><td><span class="t">Many-to-one</span></td><td>sentiment classification (review → positive or negative)</td></tr>
+        <tr><td><span class="t">Many-to-many, aligned</span></td><td>part-of-speech tagging (one tag per word)</td></tr>
+        <tr><td><span class="t">Many-to-many, unaligned (seq2seq)</span></td><td>machine translation, dialogue, video captioning</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Unroll a tiny RNN and watch its memory fade</h3>
+    <p>A one-number RNN: <span class="m"><i>h</i><sub><i>t</i></sub> = tanh(<i>W h</i><sub><i>t</i>−1</sub> + <i>x</i><sub><i>t</i></sub>)</span>. Each box is the same cell at a different time. Click an input to flip it between 0 and 1. The bars show the memory <i>h</i><sub><i>t</i></sub>; the red row shows how much gradient from the last step gets back to each earlier step.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="An RNN unrolled over 8 time steps. Inputs at the bottom, hidden-state bars in the middle, backward gradient sizes on top."></svg>
+  </div>
+  <div class="controls">
+    <div class="control grow">
+      <label for="v1-W">Recurrent weight <span class="m"><i>W</i></span></label>
+      <input type="range" id="v1-W" min="-1.5" max="2" step="0.05" value="0.5">
+      <output id="v1-W-out" for="v1-W"></output>
+    </div>
+    <div class="btn-row">
+      <button class="btn" type="button" id="v1-pulse">One pulse at step 1</button>
+      <button class="btn" type="button" id="v1-clear">All zeros</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">h₁, h₂, h₃</span><span class="v" id="v1-h">0</span></div>
+    <div class="readout"><span class="k">Last memory h₈</span><span class="v" id="v1-hT">0</span></div>
+    <div class="readout accent"><span class="k">Gradient h₈ → h₁</span><span class="v" id="v1-g">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Worked example.</strong> <span class="m"><i>W</i> = 0.5</span>, inputs [1, 0, 0, …]. Memory: tanh(1) = 0.762, then tanh(0.381) = 0.363, then 0.180. Each step multiplies by 0.5 and squashes.</span><button class="btn small" type="button" data-try="note">Set it up</button></li>
+    <li><span><strong>A stronger memory.</strong> <span class="m"><i>W</i> = 0.95</span>. The pulse lasts longer, but still shrinks: tanh′ is below 1 and so is <i>W</i>.</span><button class="btn small" type="button" data-try="long">Set it up</button></li>
+    <li><span><strong>Too strong a weight.</strong> <span class="m"><i>W</i> = 2</span>. Now the memory never fades: it gets stuck near 1. But tanh is saturated there, so its slope is tiny and the gradient still dies. Without the tanh, a factor of 2 per step would make the gradient explode instead.</span><button class="btn small" type="button" data-try="big">Set it up</button></li>
+    <li><span><strong>Flip-flop.</strong> <span class="m"><i>W</i> = −0.8</span>. The memory changes sign every step while it fades.</span><button class="btn small" type="button" data-try="neg">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> <i>U</i> = 1, <i>b</i> = 0, <i>h</i><sub>0</sub> = 0, 8 steps. The gradient row multiplies the per-step factors <i>W</i> · tanh′(<i>a</i><sub><i>k</i></sub>) from step 8 back to each step, where <i>a</i><sub><i>k</i></sub> = <i>W h</i><sub><i>k</i>−1</sub> + <i>x</i><sub><i>k</i></sub>.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Update the memory.</strong> <span class="m"><i>h</i><sub><i>t</i></sub> = tanh(<i>W h</i><sub><i>t</i>−1</sub> + <i>U x</i><sub><i>t</i></sub> + <i>b</i>)</span>: mix the old memory and the new input, then squash.</li>
+    <li><strong>Predict.</strong> <span class="m"><i>ŷ</i><sub><i>t</i></sub> = softmax(<i>V h</i><sub><i>t</i></sub> + <i>c</i>)</span> gives a probability for each possible output (for example, each next word).</li>
+    <li><strong>Score every step.</strong> A language model's loss is the cross-entropy at each step, averaged: −ln of the probability of the correct word. An untrained model over <i>K</i> words starts near ln <i>K</i> (2.30 for 10).</li>
+    <li><strong>Train the unrolled network.</strong> <span class="t">Backpropagation through time (BPTT)</span> is ordinary backprop on the unrolled chain. Because the weights are shared, each weight's gradient is the <strong>sum</strong> of its gradients from every time step.</li>
+    <li><strong>The memory fades.</strong> The gradient from a late step back to an early one is a product of one factor per step in between, each roughly <i>W</i> × tanh′. Below 1 it vanishes; above 1 it explodes. Plain RNNs remember only recent words.</li>
+  </ol>
+  <p>For a many-to-one classifier, use the final hidden state <i>h</i><sub><i>T</i></sub>, or the sum or mean of all hidden states (which uses every step and is less biased toward the end of the sentence).</p>
+  <h3>Fixes</h3>
+  <ul>
+    <li><span class="t">Truncated BPTT</span>: backpropagate through chunks (for example 50 steps) instead of the whole sequence. Cheaper and limits explosion, but cannot learn dependencies longer than a chunk.</li>
+    <li><span class="t">Gradient clipping</span>: if the gradient's length ‖<i>g</i>‖ exceeds a threshold <i>τ</i>, rescale it to <i>g</i> · <i>τ</i>/‖<i>g</i>‖. With <i>g</i> = (3, 4) and <i>τ</i> = 1: ‖<i>g</i>‖ = 5, so <i>g</i> becomes (0.6, 0.8). It fixes <strong>exploding</strong> gradients only: you cannot clip something already tiny.</li>
+    <li><strong>LSTM and GRU</strong> cells fix <strong>vanishing</strong> gradients.</li>
+  </ul>
+</section>
+
+<!-- ============ 03 LSTM ============ -->
+<section class="story" aria-labelledby="s-lstm">
+  <h2 id="s-lstm"><span class="num">03</span>LSTM: a notebook with three valves</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>You carry a notebook along the sentence. At each word you decide which old notes to erase, which new notes to write, and which notes to read aloud right now. Notes you do not erase are simply kept. They are not rewritten and squashed at every step, so they survive over long distances.</p>
+  </div>
+  <p>An <span class="t">LSTM</span> (Long Short-Term Memory) keeps two states: the <span class="t">cell state</span> <i>c</i><sub><i>t</i></sub> (the notebook, long-term memory) and the hidden state <i>h</i><sub><i>t</i></sub> (what it says right now). Three <span class="t">gates</span>, each a sigmoid between 0 (block) and 1 (pass), control the flow:</p>
+  <ul>
+    <li>The <span class="t">forget gate</span> <i>f</i><sub><i>t</i></sub>: how much old memory to keep (1 = all, 0 = erase). For example, forget the old subject when a new one appears.</li>
+    <li>The <span class="t">input gate</span> <i>i</i><sub><i>t</i></sub>: how much of the new <span class="t">candidate memory</span> <i>c̃</i><sub><i>t</i></sub> (a tanh, between −1 and 1) to write.</li>
+    <li>The <span class="t">output gate</span> <i>o</i><sub><i>t</i></sub>: how much of the squashed memory to reveal as <i>h</i><sub><i>t</i></sub>.</li>
+  </ul>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Open and close the gates</h3>
+    <p>Top: one LSTM step. The thick line along the top is the cell state, a conveyor belt that only gets scaled and added to. Bottom: the same forget gate held for 20 steps with nothing new written, compared with a plain RNN.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="LSTM cell diagram with forget, input and output gates acting on the cell state line, with live values."></svg>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-chart" role="img" aria-label="How much of the starting memory remains after each of 20 steps, for the LSTM cell path and a plain RNN."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-accent"><span class="swatch"></span><span class="c-muted">LSTM cell path: f multiplied each step</span></li>
+    <li class="c-blue"><span class="swatch dash"></span><span class="c-muted">plain RNN (factor 0.5 per step)</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-cell-label">Cell</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-cell-label">
+        <input type="radio" name="v2-cell" id="v2-cell-lstm" value="lstm" checked><label for="v2-cell-lstm">LSTM</label>
+        <input type="radio" name="v2-cell" id="v2-cell-gru" value="gru"><label for="v2-cell-gru">GRU</label>
+      </div>
+    </div>
+    <div class="control grow l-only">
+      <label for="v2-c0">Old memory <span class="m"><i>c</i><sub><i>t</i>−1</sub></span></label>
+      <input type="range" id="v2-c0" min="-3" max="3" step="0.1" value="2">
+      <output id="v2-c0-out" for="v2-c0"></output>
+    </div>
+    <div class="control grow l-only">
+      <label for="v2-f">Forget gate <span class="m"><i>f</i></span></label>
+      <input type="range" id="v2-f" min="0" max="1" step="0.01" value="0.9">
+      <output id="v2-f-out" for="v2-f"></output>
+    </div>
+    <div class="control grow l-only">
+      <label for="v2-i">Input gate <span class="m"><i>i</i></span></label>
+      <input type="range" id="v2-i" min="0" max="1" step="0.01" value="0.5">
+      <output id="v2-i-out" for="v2-i"></output>
+    </div>
+    <div class="control grow l-only">
+      <label for="v2-ct">Candidate <span class="m"><i>c̃</i></span></label>
+      <input type="range" id="v2-ct" min="-1" max="1" step="0.05" value="0.6">
+      <output id="v2-ct-out" for="v2-ct"></output>
+    </div>
+    <div class="control grow l-only">
+      <label for="v2-o">Output gate <span class="m"><i>o</i></span></label>
+      <input type="range" id="v2-o" min="0" max="1" step="0.01" value="0.8">
+      <output id="v2-o-out" for="v2-o"></output>
+    </div>
+    <div class="control grow g-only hidden-ctl">
+      <label for="v2-h0">Old state <span class="m"><i>h</i><sub><i>t</i>−1</sub></span></label>
+      <input type="range" id="v2-h0" min="-1" max="1" step="0.05" value="0.5">
+      <output id="v2-h0-out" for="v2-h0"></output>
+    </div>
+    <div class="control grow g-only hidden-ctl">
+      <label for="v2-z">Update gate <span class="m"><i>z</i></span></label>
+      <input type="range" id="v2-z" min="0" max="1" step="0.01" value="0.8">
+      <output id="v2-z-out" for="v2-z"></output>
+    </div>
+    <div class="control grow g-only hidden-ctl">
+      <label for="v2-ht">Candidate <span class="m"><i>h̃</i></span></label>
+      <input type="range" id="v2-ht" min="-1" max="1" step="0.05" value="-0.2">
+      <output id="v2-ht-out" for="v2-ht"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k" id="v2-k1">Kept f·c</span><span class="v" id="v2-r1">0</span></div>
+    <div class="readout"><span class="k" id="v2-k2">Written i·c̃</span><span class="v" id="v2-r2">0</span></div>
+    <div class="readout accent"><span class="k" id="v2-k3">New memory c</span><span class="v" id="v2-r3">0</span></div>
+    <div class="readout"><span class="k" id="v2-k4">Output h = o·tanh(c)</span><span class="v" id="v2-r4">0</span></div>
+    <div class="readout"><span class="k" id="v2-k5">Left after 20 steps</span><span class="v" id="v2-r5">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Worked example.</strong> <i>c</i><sub><i>t</i>−1</sub> = 2, <i>f</i> = 0.9, <i>i</i> = 0.5, <i>c̃</i> = 0.6, <i>o</i> = 0.8. New memory 0.9 × 2 + 0.5 × 0.6 = 2.1, output 0.8 × tanh(2.1) = 0.776. Most of the old memory (1.8) was simply kept.</span><button class="btn small" type="button" data-try2="note">Set it up</button></li>
+    <li><span><strong>Long memory.</strong> <i>f</i> = 0.99. After 20 steps 0.99<sup>20</sup> ≈ 0.818 of the memory (and of the gradient along the cell path) survives. A plain RNN with factor 0.5 keeps about one millionth.</span><button class="btn small" type="button" data-try2="keep">Set it up</button></li>
+    <li><span><strong>Erase and rewrite.</strong> <i>f</i> = 0, <i>i</i> = 1: the old memory is wiped and replaced by the candidate.</span><button class="btn small" type="button" data-try2="erase">Set it up</button></li>
+    <li><span><strong>Keep quiet.</strong> <i>o</i> = 0: the memory is stored but not shown. <i>h</i> = 0 even though <i>c</i> is large.</span><button class="btn small" type="button" data-try2="quiet">Set it up</button></li>
+    <li><span><strong>GRU.</strong> Switch cell: <i>h</i><sub><i>t</i>−1</sub> = 0.5, <i>z</i> = 0.8, <i>h̃</i> = −0.2 gives 0.8 × 0.5 + 0.2 × (−0.2) = 0.36.</span><button class="btn small" type="button" data-try2="gru">Set it up</button></li>
+  </ul>
+  <figcaption>In a real LSTM each gate is computed from [<i>h</i><sub><i>t</i>−1</sub>, <i>x</i><sub><i>t</i></sub>] by its own weights and a sigmoid; here you set the gate values directly to see what they do.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-why">
+  <h2 id="s-why"><span class="num">04</span>Why gates fix the fading</h2>
+  <p>The cell update is <strong>additive</strong>: <span class="m"><i>c</i><sub><i>t</i></sub> = <i>f</i><sub><i>t</i></sub> ⊙ <i>c</i><sub><i>t</i>−1</sub> + (new stuff)</span>. Along this direct path, ∂<i>c</i><sub><i>t</i></sub>/∂<i>c</i><sub><i>t</i>−1</sub> = <i>f</i><sub><i>t</i></sub>: no repeated multiplication by <i>W</i> and no squashing slope. When the forget gate is near 1, the gradient flows back almost unchanged. This is called the <span class="t">constant error carousel</span>, the same idea as ResNet's skip connection.</p>
+  <p>The price: an LSTM has 4 sets of weights (<i>f</i>, <i>i</i>, <i>c̃</i>, <i>o</i>), so it is 4 times the size of a plain RNN with the same hidden size, and needs more data and compute.</p>
+  <h3>GRU: a lighter gated cell</h3>
+  <p>The <span class="t">GRU</span> (Gated Recurrent Unit) has no separate cell state, only <i>h</i><sub><i>t</i></sub>, and two gates. The <span class="t">update gate</span> <i>z</i><sub><i>t</i></sub> decides how much old state to keep versus replace (it plays the role of the LSTM's forget and input gates together: keep <i>z</i>, write 1 − <i>z</i>). The <span class="t">reset gate</span> <i>r</i><sub><i>t</i></sub> decides how much of the past to ignore when computing the candidate. It has 3 weight sets, trains faster than an LSTM and usually performs similarly.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th></th><th>Vanilla RNN</th><th>LSTM</th><th>GRU</th></tr></thead>
+      <tbody>
+        <tr><td>States</td><td><i>h</i></td><td><i>h</i> and <i>c</i></td><td><i>h</i></td></tr>
+        <tr><td>Gates</td><td>none</td><td>3 (forget, input, output)</td><td>2 (update, reset)</td></tr>
+        <tr><td>Parameters</td><td>1×</td><td>4×</td><td>3×</td></tr>
+        <tr><td>Long-term memory</td><td>poor (vanishing)</td><td>good</td><td>good</td></tr>
+        <tr><td>Speed</td><td>fastest</td><td>slowest</td><td>middle</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>Bidirectional and stacked</h3>
+  <ul>
+    <li>A <span class="t">bidirectional RNN</span> runs one RNN left to right and another right to left, and joins their states at each step: 2<i>H</i> features that see both past and future. Useful for tagging (named-entity recognition, part-of-speech). It <strong>cannot</strong> be used for real-time generation, because it needs the whole sequence first.</li>
+    <li>A <span class="t">stacked (deep) RNN</span> feeds the output sequence of layer 1 into layer 2, and so on. Dropout usually goes only between layers, not on the recurrent path.</li>
+  </ul>
+  <details class="more">
+  <summary>For coders: counting parameters and shapes in PyTorch</summary>
+  <p>For input size <i>I</i> and hidden size <i>H</i>, PyTorch uses an input-to-hidden matrix (<i>H</i>×<i>I</i>), a hidden-to-hidden matrix (<i>H</i>×<i>H</i>) and two bias vectors per gate block. With <i>I</i> = 100, <i>H</i> = 64: RNN = 6,400 + 4,096 + 128 = 10,624; LSTM = 4 × 10,624 = 42,496; GRU = 3 × 10,624 = 31,872. An embedding layer for <i>V</i> words of size <i>E</i> has <i>V</i>·<i>E</i> parameters.</p>
+  <p>With <code>batch_first=True</code> the input is (<i>B</i>, <i>T</i>, <i>I</i>): batch, time steps, features. <code>out</code> is (<i>B</i>, <i>T</i>, <i>D</i>·<i>H</i>), the top layer's state at <strong>every</strong> step (<i>D</i> = 2 if bidirectional). <code>h_n</code> is (<i>D</i>·<i>L</i>, <i>B</i>, <i>H</i>), the <strong>final</strong> state of each of <i>L</i> layers; an LSTM also returns <code>c_n</code> of the same shape. Example: <code>nn.RNN(100, 64, batch_first=True)</code> on (32, 200, 100) gives <code>out</code> (32, 200, 64) and <code>h_n</code> (1, 32, 64). For many-to-one, use <code>out[:, -1, :]</code> or <code>h_n[-1]</code>.</p>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p><code>h_n</code> does <strong>not</strong> follow <code>batch_first</code>: its batch dimension is always second. And some texts write the GRU blend the other way round, <i>h</i><sub><i>t</i></sub> = (1 − <i>z</i>)<i>h</i><sub><i>t</i>−1</sub> + <i>z h̃</i><sub><i>t</i></sub>; then <i>z</i> means the opposite. The form on this page is the one PyTorch uses.</p>
+  </div>
+  </details>
+</section>
+
+<!-- ============ VIZ 3: captioning ============ -->
+<section class="story" aria-labelledby="s-cap">
+  <h2 id="s-cap"><span class="num">05</span>Captioning and sequence-to-sequence</h2>
+  <p><span class="t">Image captioning</span> joins a CNN and an RNN in an <span class="t">encoder–decoder</span>. The <span class="t">encoder</span> looks at the photo and writes a short internal summary code. The <span class="t">decoder</span> writes a sentence word by word from that code, each time looking at the words written so far. Machine translation (<span class="t">seq2seq</span>) uses the same pattern with an RNN encoder.</p>
+</section>
+
+<figure class="viz" id="viz3" aria-labelledby="viz3-title">
+  <div class="viz-head">
+    <h3 id="viz3-title">Train with teacher forcing, then let it write alone</h3>
+    <p>The decoder writes "two people walking". In training it is fed the <strong>true</strong> previous word. At test time it must feed itself its <strong>own</strong> guesses. Switch modes, and plant a mistake to see what happens.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v3-svg" role="img" aria-label="Captioning pipeline: CNN encoder turns the image into a vector, then four decoder steps, each with an input word below and a predicted word above."></svg>
+  </div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v3-mode-label">Mode</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v3-mode-label">
+        <input type="radio" name="v3-mode" id="v3-mode-tf" value="tf" checked><label for="v3-mode-tf">Training (teacher forcing)</label>
+        <input type="radio" name="v3-mode" id="v3-mode-free" value="free"><label for="v3-mode-free">Test (own guesses)</label>
+      </div>
+    </div>
+    <label class="switch"><input type="checkbox" id="v3-err"> Step 2 guesses "birds" by mistake</label>
+  </div>
+  <p class="verdict" id="v3-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Shifted by one.</strong> Training mode. Input = [&lt;start&gt;, two, people, walking]; target = [two, people, walking, &lt;end&gt;]: the same caption shifted by one.</span><button class="btn small" type="button" data-try3="tf">Set it up</button></li>
+    <li><span><strong>A mistake in training.</strong> Plant the error in training mode. The next input is still the true word "people", so one slip does not spoil the rest.</span><button class="btn small" type="button" data-try3="tferr">Set it up</button></li>
+    <li><span><strong>A mistake at test time.</strong> Test mode with the error. "birds" is fed back in, so the next guess is "flying", and the sentence goes off the rails. This gap between training and testing is <span class="t">exposure bias</span>.</span><button class="btn small" type="button" data-try3="freeerr">Set it up</button></li>
+  </ul>
+  <figcaption>A toy decoder with fixed, hand-written guesses, to show the flow of words. Special tokens: &lt;pad&gt; = 0, &lt;start&gt; = 1, &lt;end&gt; = 2, &lt;unk&gt; = 3.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-cap2">
+  <h2 id="s-cap2"><span class="num">06</span>The captioning pipeline</h2>
+  <ol class="steps">
+    <li><strong>Data.</strong> Images, each with a few human captions. Build a vocabulary with special tokens: <span class="t">&lt;pad&gt;</span> (filler to make captions equal length), &lt;start&gt;, &lt;end&gt; and <span class="t">&lt;unk&gt;</span> (unknown or rare word).</li>
+    <li><strong>Encoder and decoder.</strong> A pretrained CNN turns the image into one vector. An RNN or LSTM takes that vector as its first input and writes the caption word by word.</li>
+    <li><strong><span class="t">Teacher forcing</span>.</strong> In training, feed the true previous word, not the model's own guess. Training stays stable and fast. The cost is exposure bias: at test time the model has never practised recovering from its own mistakes. <span class="t">Scheduled sampling</span> gradually swaps in the model's own predictions during training.</li>
+    <li><strong>Generate.</strong> <span class="t">Greedy decoding</span> picks the single most likely word each step. <span class="t">Beam search</span> keeps the top <i>k</i> partial sentences and expands each; <i>k</i> = 1 is greedy.</li>
+    <li><strong>Evaluate with <span class="t">BLEU</span>.</strong> BLEU counts matching word runs (<span class="t">n-grams</span>) against reference captions, with a <span class="t">brevity penalty</span> for outputs that are too short.</li>
+  </ol>
+  <details class="more">
+  <summary>Extra: the full pipeline step by step (datasets, layer sizes, loss details)</summary>
+  <ol class="steps">
+    <li><strong>Data.</strong> For example Flickr8k: about 8,000 images, 5 human captions each. Split <strong>by image</strong> (say 70/10/20) so captions of one image never land in both training and test. Resize images to 224×224 and normalise with ImageNet statistics.</li>
+    <li><strong>Encoder.</strong> A pretrained ResNet-50 with its classifier removed and weights frozen gives a 2048-number vector; a Linear(2048 → 256) + BatchNorm maps it to a 256-number image embedding.</li>
+    <li><strong>Decoder.</strong> Word embedding (vocabulary → 256) → RNN or LSTM (256 → 512) → Linear(512 → vocabulary size). The image embedding is the <strong>first input step</strong> (and/or initialises <i>h</i><sub>0</sub>), so every word depends on the image.</li>
+    <li><strong>Loss.</strong> Cross-entropy over the vocabulary at every position, with <code>ignore_index</code> set to &lt;pad&gt; so padding does not count. Only the decoder and the encoder's final Linear + BN are trained.</li>
+    <li><strong>Teacher forcing.</strong> Feed the true previous word: input = caption[:, :−1], target = caption[:, 1:]. Training stays stable and fast. The cost is exposure bias; scheduled sampling gradually swaps in the model's own predictions during training.</li>
+    <li><strong>Generate.</strong> Greedy decoding picks the single most likely word each step and stops at &lt;end&gt; or a maximum length (say 20). Beam search keeps the top <i>k</i> partial sentences by total log-probability and expands each; <i>k</i> = 1 is greedy. Scores are divided by length so short sentences are not unfairly favoured.</li>
+    <li><strong>Evaluate with BLEU.</strong> Count matching n-grams (runs of <i>n</i> words, <i>n</i> = 1 to 4) against the reference captions, with <strong>clipped</strong> counts (a word counts at most as often as it appears in the reference). Take the geometric mean of the precisions and multiply by a brevity penalty. Other metrics: METEOR, CIDEr, ROUGE.</li>
+  </ol>
+  </details>
+  <p>The seq2seq <span class="t">bottleneck</span>: in translation, the encoder's final hidden state becomes one fixed-size <span class="t">context vector</span> that must hold the whole sentence, so long sentences lose detail. <strong>Attention</strong> fixes this by letting the decoder look at every encoder state at every step (the topic after next). For captioning, the attention version attends over image regions.</p>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">07</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Sequence</dt><dd>Ordered data of varying length: text, speech, time series.</dd></div>
+    <div><dt>RNN</dt><dd>A network that processes a sequence step by step, carrying a hidden state.</dd></div>
+    <div><dt>Hidden state h<sub>t</sub></dt><dd>The memory after step <i>t</i>; <i>h</i><sub>0</sub> usually 0.</dd></div>
+    <div><dt>W, U, V</dt><dd>State → state, input → state, state → output weights, shared across all steps.</dd></div>
+    <div><dt>One-to-many, many-to-one, many-to-many</dt><dd>Input/output shapes: captioning, sentiment, tagging, translation.</dd></div>
+    <div><dt>Unrolling</dt><dd>Drawing one copy of the cell per time step.</dd></div>
+    <div><dt>BPTT</dt><dd>Backprop on the unrolled network; shared weights sum their gradients over time.</dd></div>
+    <div><dt>Truncated BPTT</dt><dd>Backprop through chunks of the sequence only.</dd></div>
+    <div><dt>Spectral radius</dt><dd>The biggest stretch factor (|eigenvalue|) of <i>W</i>; with tanh′, it decides vanish (&lt; 1) or explode (&gt; 1).</dd></div>
+    <div><dt>Gradient clipping</dt><dd>Rescale <i>g</i> to length <i>τ</i> when ‖<i>g</i>‖ &gt; <i>τ</i>. Fixes exploding only.</dd></div>
+    <div><dt>LSTM</dt><dd>A gated cell with a cell state and forget, input and output gates.</dd></div>
+    <div><dt>Cell state c<sub>t</sub></dt><dd>The LSTM's long-term memory, updated additively.</dd></div>
+    <div><dt>Forget / input / output gate</dt><dd>Keep old memory / write new memory / reveal memory. Each a sigmoid in (0, 1).</dd></div>
+    <div><dt>Candidate memory c̃<sub>t</sub></dt><dd>The new information proposed for storage (tanh).</dd></div>
+    <div><dt>Constant error carousel</dt><dd>The cell path where ∂<i>c</i><sub><i>t</i></sub>/∂<i>c</i><sub><i>t</i>−1</sub> = <i>f</i><sub><i>t</i></sub>, letting gradient flow.</dd></div>
+    <div><dt>GRU, update gate z, reset gate r</dt><dd>Two-gate cell with no separate cell state.</dd></div>
+    <div><dt>Bidirectional RNN</dt><dd>Forward and backward RNNs joined; sees past and future; not for real-time generation.</dd></div>
+    <div><dt>Stacked RNN</dt><dd>Several recurrent layers on top of each other.</dd></div>
+    <div><dt>out, h_n, c_n</dt><dd>PyTorch outputs: all steps (<i>B</i>, <i>T</i>, <i>D</i>·<i>H</i>); last step per layer (<i>D</i>·<i>L</i>, <i>B</i>, <i>H</i>).</dd></div>
+    <div><dt>Encoder–decoder</dt><dd>One network summarises the input; another generates the output from that summary.</dd></div>
+    <div><dt>Seq2seq, context vector</dt><dd>RNN encoder + RNN decoder; the encoder's last state as one fixed-size summary (a bottleneck).</dd></div>
+    <div><dt>&lt;pad&gt;, &lt;start&gt;, &lt;end&gt;, &lt;unk&gt;</dt><dd>Special tokens for padding, beginning, end and unknown words.</dd></div>
+    <div><dt>Teacher forcing</dt><dd>Feed the true previous word in training.</dd></div>
+    <div><dt>Exposure bias, scheduled sampling</dt><dd>Training/test mismatch; fix by gradually feeding the model's own guesses.</dd></div>
+    <div><dt>Greedy decoding / beam search</dt><dd>Take the top word each step / keep the top <i>k</i> partial sentences.</dd></div>
+    <div><dt>BLEU, n-gram, brevity penalty</dt><dd>Clipped n-gram precision score with a penalty for short outputs.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">08</span>The maths, gently</h2>
+  <h3>Vanilla RNN</h3>
+  <div class="math left"><i>h</i><sub><i>t</i></sub> = tanh(<i>W h</i><sub><i>t</i>−1</sub> + <i>U x</i><sub><i>t</i></sub> + <i>b</i>)<br><i>ŷ</i><sub><i>t</i></sub> = softmax(<i>V h</i><sub><i>t</i></sub> + <i>c</i>)<br><i>L</i> = (1/<i>T</i>) Σ<sub><i>t</i>=1</sub><sup><i>T</i></sup> −ln <i>ŷ</i><sub><i>t</i></sub>[correct word at <i>t</i>]</div>
+  <dl class="where">
+    <div><dt><i>x</i><sub><i>t</i></sub></dt><dd>the input at step <i>t</i> (for example a word vector)</dd></div>
+    <div><dt><i>h</i><sub><i>t</i></sub></dt><dd>the hidden state (memory) after step <i>t</i></dd></div>
+    <div><dt><i>W</i>, <i>U</i>, <i>V</i></dt><dd>old state → new state, input → state, state → output scores</dd></div>
+    <div><dt><i>b</i>, <i>c</i></dt><dd>biases</dd></div>
+    <div><dt><i>T</i></dt><dd>the sequence length</dd></div>
+  </dl>
+
+  <h3>Backprop through time</h3>
+  <div class="math left"><i>δ</i><sub><i>t</i></sub> = (<i>V</i><sup>T</sup><i>δ</i><sub><i>t</i></sub><sup><i>y</i></sup> + <i>W</i><sup>T</sup><i>δ</i><sub><i>t</i>+1</sub>) ⊙ tanh′(<i>a</i><sub><i>t</i></sub>)<br>∂<i>E</i>/∂<i>V</i> = Σ<sub><i>t</i></sub> <i>δ</i><sub><i>t</i></sub><sup><i>y</i></sup><i>h</i><sub><i>t</i></sub><sup>T</sup>,&nbsp; ∂<i>E</i>/∂<i>W</i> = Σ<sub><i>t</i></sub> <i>δ</i><sub><i>t</i></sub><i>h</i><sub><i>t</i>−1</sub><sup>T</sup>,&nbsp; ∂<i>E</i>/∂<i>U</i> = Σ<sub><i>t</i></sub> <i>δ</i><sub><i>t</i></sub><i>x</i><sub><i>t</i></sub><sup>T</sup></div>
+  <dl class="where">
+    <div><dt><i>a</i><sub><i>t</i></sub></dt><dd>the pre-activation <i>W h</i><sub><i>t</i>−1</sub> + <i>U x</i><sub><i>t</i></sub> + <i>b</i></dd></div>
+    <div><dt><i>δ</i><sub><i>t</i></sub><sup><i>y</i></sup></dt><dd>the output error at step <i>t</i> (for softmax + cross-entropy: <i>ŷ</i><sub><i>t</i></sub> − one-hot truth)</dd></div>
+    <div><dt><i>δ</i><sub><i>t</i></sub></dt><dd>the hidden error ∂<i>E</i>/∂<i>a</i><sub><i>t</i></sub>: "error from now" plus "error from the future"</dd></div>
+    <div><dt>tanh′(<i>a</i>)</dt><dd>1 − tanh<sup>2</sup>(<i>a</i>)</dd></div>
+    <div><dt><i>E</i></dt><dd>the total loss</dd></div>
+  </dl>
+  <p>Compute <i>δ</i><sub><i>T</i></sub> first (no future term) and move back to <i>t</i> = 1. The gradient reaching an early state is a product:</p>
+  <div class="math">∂L/∂<i>h</i><sub><i>t</i></sub> = ∂L/∂<i>h</i><sub><i>T</i></sub> · Π<sub><i>k</i>=<i>t</i>+1</sub><sup><i>T</i></sup> ∂<i>h</i><sub><i>k</i></sub>/∂<i>h</i><sub><i>k</i>−1</sub>,&nbsp;&nbsp; ∂<i>h</i><sub><i>k</i></sub>/∂<i>h</i><sub><i>k</i>−1</sub> = diag(tanh′(<i>a</i><sub><i>k</i></sub>)) · <i>W</i></div>
+  <dl class="where">
+    <div><dt>Π</dt><dd>multiply all the factors together</dd></div>
+    <div><dt>diag(<i>v</i>)</dt><dd>the matrix with <i>v</i> on its diagonal and zeros elsewhere</dd></div>
+  </dl>
+  <p>Scalar version: 0.9 per step over 10 steps gives 0.9<sup>10</sup> = 0.349; 0.5 gives 0.5<sup>10</sup> ≈ 0.00098; 1.1 gives 1.1<sup>10</sup> ≈ 2.59 (and 1.1<sup>100</sup> ≈ 13,781).</p>
+  <p>With many numbers instead of one, the same rule holds. If the weight matrix tends to shrink vectors, the gradient fades. If it stretches them, the gradient explodes.</p>
+  <details class="more">
+  <summary>Extra: the matrix version, with eigenvalues (skip on first read)</summary>
+  <p>An <span class="t">eigenvalue</span> of a matrix is a stretch factor: along certain special directions the matrix just stretches a vector by that number. The largest |eigenvalue| is the <span class="t">spectral radius</span>, and it plays the role of the single number above. <i>A</i> = [[0.1, 0.5], [0.7, 0.3]] has eigenvalues 0.8 and −0.4, and its powers shrink to 0; <i>B</i> = [[1.1, 1.5], [1.7, 1.3]] has eigenvalues 2.8 and −0.4, and <i>B</i><sup>10</sup> has entries of about 14,000 to 16,000.</p>
+  </details>
+
+  <h3>LSTM</h3>
+  <div class="math left"><i>f</i><sub><i>t</i></sub> = σ(<i>W</i><sub>f</sub>[<i>h</i><sub><i>t</i>−1</sub>, <i>x</i><sub><i>t</i></sub>] + <i>b</i><sub>f</sub>)<br><i>i</i><sub><i>t</i></sub> = σ(<i>W</i><sub>i</sub>[<i>h</i><sub><i>t</i>−1</sub>, <i>x</i><sub><i>t</i></sub>] + <i>b</i><sub>i</sub>)<br><i>c̃</i><sub><i>t</i></sub> = tanh(<i>W</i><sub>c</sub>[<i>h</i><sub><i>t</i>−1</sub>, <i>x</i><sub><i>t</i></sub>] + <i>b</i><sub>c</sub>)<br><i>o</i><sub><i>t</i></sub> = σ(<i>W</i><sub>o</sub>[<i>h</i><sub><i>t</i>−1</sub>, <i>x</i><sub><i>t</i></sub>] + <i>b</i><sub>o</sub>)<br><i>c</i><sub><i>t</i></sub> = <i>f</i><sub><i>t</i></sub> ⊙ <i>c</i><sub><i>t</i>−1</sub> + <i>i</i><sub><i>t</i></sub> ⊙ <i>c̃</i><sub><i>t</i></sub><br><i>h</i><sub><i>t</i></sub> = <i>o</i><sub><i>t</i></sub> ⊙ tanh(<i>c</i><sub><i>t</i></sub>)</div>
+  <dl class="where">
+    <div><dt>[<i>h</i><sub><i>t</i>−1</sub>, <i>x</i><sub><i>t</i></sub>]</dt><dd>the previous hidden state and the current input joined into one list</dd></div>
+    <div><dt>σ</dt><dd>the sigmoid: gates lie between 0 (block) and 1 (pass)</dd></div>
+    <div><dt>⊙</dt><dd>multiply entry by entry</dd></div>
+    <div><dt><i>W</i><sub>f</sub>, <i>W</i><sub>i</sub>, <i>W</i><sub>c</sub>, <i>W</i><sub>o</sub></dt><dd>four separate weight sets (hence 4× the parameters)</dd></div>
+  </dl>
+
+  <h3>GRU</h3>
+  <div class="math left"><i>z</i><sub><i>t</i></sub> = σ(<i>W</i><sub>z</sub><i>x</i><sub><i>t</i></sub> + <i>U</i><sub>z</sub><i>h</i><sub><i>t</i>−1</sub>)<br><i>r</i><sub><i>t</i></sub> = σ(<i>W</i><sub>r</sub><i>x</i><sub><i>t</i></sub> + <i>U</i><sub>r</sub><i>h</i><sub><i>t</i>−1</sub>)<br><i>h̃</i><sub><i>t</i></sub> = tanh(<i>W x</i><sub><i>t</i></sub> + <i>r</i><sub><i>t</i></sub> ⊙ (<i>U h</i><sub><i>t</i>−1</sub>))<br><i>h</i><sub><i>t</i></sub> = <i>z</i><sub><i>t</i></sub> ⊙ <i>h</i><sub><i>t</i>−1</sub> + (1 − <i>z</i><sub><i>t</i></sub>) ⊙ <i>h̃</i><sub><i>t</i></sub></div>
+  <dl class="where">
+    <div><dt><i>z</i><sub><i>t</i></sub></dt><dd>update gate: the share of the old state kept</dd></div>
+    <div><dt><i>r</i><sub><i>t</i></sub></dt><dd>reset gate: how much of the past feeds the candidate</dd></div>
+    <div><dt><i>h̃</i><sub><i>t</i></sub></dt><dd>the candidate new state (biases left out for readability)</dd></div>
+  </dl>
+
+  <h3>Parameter counts and BLEU</h3>
+  <div class="math left">nn.RNN:&nbsp; <i>H</i>·<i>I</i> + <i>H</i>·<i>H</i> + 2<i>H</i>;&nbsp;&nbsp; nn.LSTM:&nbsp; 4 × that;&nbsp;&nbsp; nn.GRU:&nbsp; 3 × that<br>BP = min(1, e<sup>1 − <i>r</i>/<i>c</i></sup>)</div>
+  <dl class="where">
+    <div><dt><i>I</i>, <i>H</i></dt><dd>input size and hidden size</dd></div>
+    <div><dt><i>r</i>, <i>c</i></dt><dd>reference length and candidate length, in words</dd></div>
+  </dl>
+  <p>BLEU-2 example: reference "the cat sat on the mat" (<i>r</i> = 6), candidate "the cat sat" (<i>c</i> = 3). Unigram precision 3/3 = 1, bigram precision 2/2 = 1, geometric mean 1. BP = e<sup>1 − 6/3</sup> = e<sup>−1</sup> = 0.368, so BLEU-2 = 0.368: perfectly precise but too short.</p>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">09</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li><span class="m"><i>h</i><sub><i>t</i></sub> = tanh(<i>W h</i><sub><i>t</i>−1</sub> + <i>U x</i><sub><i>t</i></sub> + <i>b</i>)</span>, with the same weights at every step.</li>
+      <li>BPTT = backprop on the unrolled network; each weight's gradient sums over time. Gradients through time are products of <i>W</i>·tanh′ factors: they vanish (|λ| &lt; 1) or explode (|λ| &gt; 1).</li>
+      <li>Clipping fixes exploding; LSTM and GRU fix vanishing.</li>
+      <li>LSTM: <span class="m"><i>c</i><sub><i>t</i></sub> = <i>f</i> ⊙ <i>c</i><sub><i>t</i>−1</sub> + <i>i</i> ⊙ <i>c̃</i></span>, <span class="m"><i>h</i><sub><i>t</i></sub> = <i>o</i> ⊙ tanh(<i>c</i><sub><i>t</i></sub>)</span>; the additive update lets gradient flow. GRU: 2 gates, no cell state.</li>
+      <li>Parameters: RNN = <i>H</i>·<i>I</i> + <i>H</i>·<i>H</i> + 2<i>H</i>; LSTM 4×, GRU 3×.</li>
+      <li>Captioning = CNN encoder + RNN decoder; teacher forcing feeds the true previous word (input = caption[:−1], target = caption[1:]) and causes exposure bias. BLEU = clipped n-gram precision × brevity penalty.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ 10 GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">10</span>Go deeper</h2>
+  <p>A tiny RNN and one LSTM step done by hand, parameter counts and BLEU, every formula in one place, and the traps people fall into.</p>
+
+  <!-- 1. Worked examples -->
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" id="ws1" role="group" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: a one-number RNN forgets, forward and backward</h4>
+      <p>Memory rule <span class="m"><i>h</i><sub><i>t</i></sub> = tanh(<i>W h</i><sub><i>t</i>−1</sub> + <i>U x</i><sub><i>t</i></sub> + <i>b</i>)</span> with <span class="m"><i>W</i> = 0.5</span>, <span class="m"><i>U</i> = 1</span>, <span class="m"><i>b</i> = 0</span>, <span class="m"><i>h</i><sub>0</sub> = 0</span>. Inputs <span class="m"><i>x</i> = [1, 0, 0]</span>: one signal, then silence.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="Bars for the hidden state h1, h2, h3, shrinking from 0.762 to 0.363 to 0.180. In the backward steps, violet labels show the gradient factor between neighbouring states."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work"><i>h</i><sub>1</sub> = tanh(0.5 × 0 + 1 × 1) = tanh(1) ≈ 0.762.</div>
+          <p class="step-why">The signal arrives and is written into memory, squashed by tanh.</p></li>
+        <li><div class="step-work"><i>h</i><sub>2</sub> = tanh(0.5 × 0.762 + 0) = tanh(0.381) ≈ 0.363.</div>
+          <p class="step-why">No new input. The old memory is multiplied by <i>W</i> = 0.5 and squashed again, so it shrinks by more than half.</p></li>
+        <li><div class="step-work"><i>h</i><sub>3</sub> = tanh(0.5 × 0.363) = tanh(0.182) ≈ 0.180.</div>
+          <p class="step-why">Each step the memory of the first input fades further. The same <i>W</i>, <i>U</i>, <i>b</i> were used at every step.</p></li>
+        <li><div class="step-work">Backward: ∂<i>h</i><sub>2</sub>/∂<i>h</i><sub>1</sub> = tanh′(0.381) × <i>W</i> = (1 − 0.363<sup>2</sup>) × 0.5 ≈ 0.434.</div>
+          <p class="step-why">Going back one step, the gradient is multiplied by the tanh slope times the weight. The tanh slope is tanh′(<i>a</i>) = 1 − tanh(<i>a</i>)<sup>2</sup>, and tanh(0.381) is just <i>h</i><sub>2</sub> = 0.363, so the slope is 1 − 0.363<sup>2</sup> ≈ 0.868. Times <i>W</i> = 0.5 gives 0.434.</p></li>
+        <li><div class="step-work">∂<i>h</i><sub>3</sub>/∂<i>h</i><sub>1</sub> = 0.434 × (1 − 0.180<sup>2</sup>) × 0.5 ≈ 0.434 × 0.484 ≈ 0.210.</div>
+          <p class="step-why">Two steps back, the factors multiply. The gradient fades just as the memory did.</p></li>
+        <li><div class="step-work">Over 10 steps: factor 0.9 gives 0.9<sup>10</sup> ≈ 0.349; factor 0.5 gives 0.5<sup>10</sup> ≈ 0.00098; factor 1.1 gives 1.1<sup>10</sup> ≈ 2.59.</div>
+          <p class="step-why">Below 1 the gradient vanishes, above 1 it explodes. A plain RNN cannot learn links between words far apart.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" id="ws2" role="group" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: one LSTM step</h4>
+      <p>One memory unit. Old cell <span class="m"><i>c</i><sub><i>t</i>−1</sub> = 2</span>. The gates come out as forget <span class="m"><i>f</i> = 0.9</span>, input <span class="m"><i>i</i> = 0.5</span>, candidate <span class="m"><i>c̃</i> = 0.6</span>, output <span class="m"><i>o</i> = 0.8</span>. In a real cell each gate is σ(weights · [<i>h</i><sub><i>t</i>−1</sub>, <i>x</i><sub><i>t</i></sub>] + <i>b</i>); here we pick the outputs directly to focus on the cell update.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="Bars for the cell update: the part of the old memory kept, the new information written, the new cell value as their sum, and the output h."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Keep: <i>f</i> × <i>c</i><sub><i>t</i>−1</sub> = 0.9 × 2 = 1.8.</div>
+          <p class="step-why">The forget gate keeps 90% of the old memory. Nothing is squashed: it is a plain multiply.</p></li>
+        <li><div class="step-work">Write: <i>i</i> × <i>c̃</i> = 0.5 × 0.6 = 0.3.</div>
+          <p class="step-why">The input gate lets half of the new candidate into memory.</p></li>
+        <li><div class="step-work"><i>c</i><sub><i>t</i></sub> = 1.8 + 0.3 = 2.1.</div>
+          <p class="step-why">The new memory is old-kept <em>plus</em> new-written. This addition is the key difference from a plain RNN.</p></li>
+        <li><div class="step-work"><i>h</i><sub><i>t</i></sub> = <i>o</i> × tanh(<i>c</i><sub><i>t</i></sub>) = 0.8 × tanh(2.1) ≈ 0.8 × 0.970 ≈ 0.776.</div>
+          <p class="step-why">The output gate decides how much of the squashed memory to show the rest of the network at this step.</p></li>
+        <li><div class="step-work">Gradient along the cell: ∂<i>c</i><sub><i>t</i></sub>/∂<i>c</i><sub><i>t</i>−1</sub> = <i>f</i> = 0.9. Over 10 steps: 0.9<sup>10</sup> ≈ 0.349, against 0.5<sup>10</sup> ≈ 0.00098 for the RNN above.</div>
+          <p class="step-why">With no <i>W</i> and no tanh′ on the cell path, the network can hold the gradient near 1 by keeping <i>f</i> near 1. That is how gates fix the fading.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws3-title">
+    <div class="stepper-head">
+      <h4 id="ws3-title">Example 3: parameter counts and a BLEU score</h4>
+      <p>Input size <span class="m"><i>I</i> = 100</span>, hidden size <span class="m"><i>H</i> = 64</span>. Then BLEU-2 for reference "the cat sat on the mat" and candidate "the cat sat".</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">nn.RNN(100, 64): <i>H</i>·<i>I</i> + <i>H</i>·<i>H</i> + 2<i>H</i> = 6,400 + 4,096 + 128 = 10,624.</div>
+          <p class="step-why">Input weights, recurrent weights, and two bias vectors (PyTorch keeps two). The sequence length does not appear: weights are shared over time.</p></li>
+        <li><div class="step-work">nn.LSTM(100, 64): 4 × 10,624 = 42,496. &nbsp;nn.GRU(100, 64): 3 × 10,624 = 31,872.</div>
+          <p class="step-why">An LSTM has four weight sets (three gates and the candidate); a GRU has three.</p></li>
+        <li><div class="step-work">BLEU-2: unigram precision 3/3 = 1, bigram precision 2/2 = 1, geometric mean √(1 × 1) = 1.</div>
+          <p class="step-why">Every word and word pair in the candidate appears in the reference. Perfectly precise. The geometric mean of <i>p</i><sub>1</sub> and <i>p</i><sub>2</sub> is √(<i>p</i><sub>1</sub> × <i>p</i><sub>2</sub>). Counts are clipped: a word counts at most as many times as it appears in the reference, so repeating "the" cannot inflate the score.</p></li>
+        <li><div class="step-work">Brevity penalty: <i>r</i> = 6, <i>c</i> = 3, BP = min(1, e<sup>1 − 6/3</sup>) = e<sup>−1</sup> ≈ 0.368. BLEU-2 ≈ 0.368.</div>
+          <p class="step-why">The candidate is half as long as the reference, so BLEU punishes it. Without BP, saying very little would score perfectly.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <!-- 2. Formula map -->
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Vanilla RNN</h4>
+      <div class="math left"><i>h</i><sub><i>t</i></sub> = tanh(<i>W h</i><sub><i>t</i>−1</sub> + <i>U x</i><sub><i>t</i></sub> + <i>b</i>)<br><i>ŷ</i><sub><i>t</i></sub> = softmax(<i>V h</i><sub><i>t</i></sub> + <i>c</i>)</div>
+      <dl class="where">
+        <div><dt><i>x</i><sub><i>t</i></sub>, <i>h</i><sub><i>t</i></sub></dt><dd>input and hidden state (memory) at step <i>t</i></dd></div>
+        <div><dt><i>W</i>, <i>U</i>, <i>V</i></dt><dd>state → state, input → state, state → scores; shared over time</dd></div>
+        <div><dt><i>b</i>, <i>c</i></dt><dd>biases</dd></div>
+      </dl>
+      <p class="use-when">you process a sequence one step at a time with a memory.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Sequence loss</h4>
+      <div class="math"><i>L</i> = (1/<i>T</i>) Σ<sub><i>t</i>=1</sub><sup><i>T</i></sup> −ln <i>ŷ</i><sub><i>t</i></sub>[correct word at <i>t</i>]</div>
+      <dl class="where">
+        <div><dt><i>T</i></dt><dd>sequence length</dd></div>
+      </dl>
+      <p class="use-when">you train a model to predict a word at every step (language models, captioning).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Backprop through time</h4>
+      <div class="math left"><i>δ</i><sub><i>t</i></sub> = (<i>V</i><sup>T</sup><i>δ</i><sub><i>t</i></sub><sup><i>y</i></sup> + <i>W</i><sup>T</sup><i>δ</i><sub><i>t</i>+1</sub>) ⊙ tanh′(<i>a</i><sub><i>t</i></sub>)<br>∂<i>E</i>/∂<i>W</i> = Σ<sub><i>t</i></sub> <i>δ</i><sub><i>t</i></sub><i>h</i><sub><i>t</i>−1</sub><sup>T</sup> (and likewise for <i>V</i>, <i>U</i>)</div>
+      <dl class="where">
+        <div><dt><i>δ</i><sub><i>t</i></sub></dt><dd>hidden error: from now plus from the future</dd></div>
+        <div><dt><i>δ</i><sub><i>t</i></sub><sup><i>y</i></sup></dt><dd>output error, <i>ŷ</i><sub><i>t</i></sub> − one-hot truth</dd></div>
+        <div><dt><i>a</i><sub><i>t</i></sub></dt><dd>pre-activation at step <i>t</i></dd></div>
+      </dl>
+      <p class="use-when">you compute RNN gradients: start at <i>t</i> = <i>T</i> and walk back, summing each weight's gradient over time.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Gradient through time</h4>
+      <div class="math">∂L/∂<i>h</i><sub><i>t</i></sub> = ∂L/∂<i>h</i><sub><i>T</i></sub> · Π<sub><i>k</i>=<i>t</i>+1</sub><sup><i>T</i></sup> diag(tanh′(<i>a</i><sub><i>k</i></sub>)) · <i>W</i></div>
+      <dl class="where">
+        <div><dt>Π</dt><dd>multiply all the factors</dd></div>
+        <div><dt>diag(<i>v</i>)</dt><dd>matrix with <i>v</i> on the diagonal</dd></div>
+      </dl>
+      <p class="use-when">you judge whether gradients will vanish (factors below 1) or explode (above 1).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Gradient clipping</h4>
+      <div class="math"><i>g</i> ← <i>g</i> · <i>τ</i> / ‖<i>g</i>‖ if ‖<i>g</i>‖ &gt; <i>τ</i><span class="eq-note"><i>g</i> = (3, 4), <i>τ</i> = 1 → (0.6, 0.8)</span></div>
+      <dl class="where">
+        <div><dt><i>τ</i></dt><dd>threshold length</dd></div>
+        <div><dt>‖<i>g</i>‖</dt><dd>length of the gradient</dd></div>
+      </dl>
+      <p class="use-when">an RNN's loss suddenly jumps or turns NaN (exploding gradients).</p>
+    </li>
+    <li class="formula-card">
+      <h4>LSTM cell</h4>
+      <div class="math left"><i>f</i>, <i>i</i>, <i>o</i> = σ(<i>W</i><sub>f, i, o</sub>[<i>h</i><sub><i>t</i>−1</sub>, <i>x</i><sub><i>t</i></sub>] + <i>b</i>)<br><i>c̃</i><sub><i>t</i></sub> = tanh(<i>W</i><sub>c</sub>[<i>h</i><sub><i>t</i>−1</sub>, <i>x</i><sub><i>t</i></sub>] + <i>b</i><sub>c</sub>)<br><i>c</i><sub><i>t</i></sub> = <i>f</i><sub><i>t</i></sub> ⊙ <i>c</i><sub><i>t</i>−1</sub> + <i>i</i><sub><i>t</i></sub> ⊙ <i>c̃</i><sub><i>t</i></sub><br><i>h</i><sub><i>t</i></sub> = <i>o</i><sub><i>t</i></sub> ⊙ tanh(<i>c</i><sub><i>t</i></sub>)</div>
+      <dl class="where">
+        <div><dt><i>f</i>, <i>i</i>, <i>o</i></dt><dd>forget, input, output gates, each between 0 and 1</dd></div>
+        <div><dt><i>c̃</i></dt><dd>candidate new information</dd></div>
+        <div><dt><i>c</i><sub><i>t</i></sub></dt><dd>cell state: the long-term memory</dd></div>
+        <div><dt>[ , ]</dt><dd>the two vectors joined into one</dd></div>
+      </dl>
+      <p class="use-when">a sequence has long-range links that a plain RNN forgets.</p>
+    </li>
+    <li class="formula-card">
+      <h4>GRU</h4>
+      <div class="math left"><i>z</i><sub><i>t</i></sub> = σ(<i>W</i><sub>z</sub><i>x</i><sub><i>t</i></sub> + <i>U</i><sub>z</sub><i>h</i><sub><i>t</i>−1</sub>),&nbsp; <i>r</i><sub><i>t</i></sub> = σ(<i>W</i><sub>r</sub><i>x</i><sub><i>t</i></sub> + <i>U</i><sub>r</sub><i>h</i><sub><i>t</i>−1</sub>)<br><i>h̃</i><sub><i>t</i></sub> = tanh(<i>W x</i><sub><i>t</i></sub> + <i>r</i><sub><i>t</i></sub> ⊙ (<i>U h</i><sub><i>t</i>−1</sub>))<br><i>h</i><sub><i>t</i></sub> = <i>z</i><sub><i>t</i></sub> ⊙ <i>h</i><sub><i>t</i>−1</sub> + (1 − <i>z</i><sub><i>t</i></sub>) ⊙ <i>h̃</i><sub><i>t</i></sub></div>
+      <dl class="where">
+        <div><dt><i>z</i><sub><i>t</i></sub></dt><dd>update gate: share of the old state kept</dd></div>
+        <div><dt><i>r</i><sub><i>t</i></sub></dt><dd>reset gate: how much past feeds the candidate</dd></div>
+      </dl>
+      <p class="use-when">you want LSTM-like memory with fewer parameters (3× an RNN instead of 4×).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Parameter counts</h4>
+      <div class="math">nn.RNN: <i>H</i>·<i>I</i> + <i>H</i>·<i>H</i> + 2<i>H</i>;&nbsp; LSTM 4×;&nbsp; GRU 3×</div>
+      <dl class="where">
+        <div><dt><i>I</i>, <i>H</i></dt><dd>input size and hidden size</dd></div>
+      </dl>
+      <p class="use-when">you size a recurrent layer (RNN(100, 64) = 10,624).</p>
+    </li>
+    <li class="formula-card">
+      <h4>BLEU brevity penalty</h4>
+      <div class="math">BP = min(1, e<sup>1 − <i>r</i>/<i>c</i></sup>)</div>
+      <dl class="where">
+        <div><dt><i>r</i>, <i>c</i></dt><dd>reference and candidate length in words</dd></div>
+      </dl>
+      <p class="use-when">you score generated captions or translations: BLEU = BP × geometric mean of clipped n-gram precisions.</p>
+    </li>
+  </ul>
+
+  <!-- 3. Common mistakes -->
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"A longer sequence needs more RNN weights"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Each time step has its own weights, so 200 steps cost 200 times more.</p></div>
+        <div class="mistake-right"><p>The same <i>W</i>, <i>U</i>, <i>b</i> are reused at every step. RNN(100, 64) has 10,624 parameters for 5 steps or 5,000.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Gradient clipping fixes the RNN's memory problem"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Clip the gradients and long-range links can be learned.</p></div>
+        <div class="mistake-right"><p>Clipping only shortens gradients that are too long (exploding). Fading gradients (vanishing) need LSTM or GRU cells.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"The LSTM squashes its memory at every step like an RNN"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>The cell state goes through tanh and a weight matrix each step, just like <i>h</i>.</p></div>
+        <div class="mistake-right"><p>The cell update is <i>c</i><sub><i>t</i></sub> = <i>f</i> ⊙ <i>c</i><sub><i>t</i>−1</sub> + <i>i</i> ⊙ <i>c̃</i>: a multiply by the gate and an add. Along that path the gradient factor is just <i>f</i>.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk3-svg" role="img" aria-label="Gradient remaining after 1 to 10 steps back: the RNN with factor 0.5 drops to about 0.001, the LSTM cell with forget gate 0.9 stays at 0.35 or more."></svg>
+        <figcaption>Gradient left after <i>k</i> steps back: RNN factor 0.5 (red) vs LSTM forget gate 0.9 (green).</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"Split the captions randomly into train and test"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Each image has 5 captions; shuffle all captions and split them.</p></div>
+        <div class="mistake-right"><p>Split by image, so the 5 captions of one image never land in both sets. Otherwise the model is tested on images it has already seen.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"A short, precise caption gets a perfect BLEU"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>"the cat sat" matches the reference word for word, so BLEU = 1.</p></div>
+        <div class="mistake-right"><p>The brevity penalty e<sup>1 − 6/3</sup> ≈ 0.368 cuts it to 0.368. BLEU rewards being both precise and long enough.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <!-- 4. Where this leads -->
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="word-embeddings.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Word embeddings</span><span class="lead-why">Where the word vectors <i>x</i><sub><i>t</i></sub> fed into an RNN come from.</span></a></li>
+    <li><a class="lead-card" href="attention.html"><span class="lead-kicker">Further on</span><span class="lead-title">Attention: queries, keys, values</span><span class="lead-why">Instead of squeezing a sentence into one memory, let every step look back at every word.</span></a></li>
+    <li><a class="lead-card" href="backprop.html"><span class="lead-kicker">Look back</span><span class="lead-title">Backpropagation &amp; vanishing gradients</span><span class="lead-why">The same products of factors, here stretched over time instead of layers.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="cnn-architectures.html"><small>← Previous</small><span class="title">CNN architectures, transfer learning &amp; detection</span></a>
+  <a class="next" href="word-embeddings.html"><small>Next →</small><span class="title">Word embeddings</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  // keep keyboard focus on the same item when an SVG is rebuilt
+  function focusKey(root) { var a = document.activeElement; return a && root.contains(a) ? a.getAttribute('data-k') : null; }
+  function refocus(root, k) { if (k === null) return; var n = root.querySelector('[data-k="' + k + '"]'); if (n && document.activeElement !== n) n.focus(); }
+
+  /* ================= VIZ 1: unrolled RNN ================= */
+  var T = 8;
+  var s1 = { W: 0.5, x: [1, 0, 0, 0, 0, 0, 0, 0] };
+  var svg1 = V.$('#v1-svg');
+  V.attr(svg1, { viewBox: '0 0 640 330' });
+  var g1 = V.svg('g', {}, svg1);
+  var arrow1 = V.arrowMarker(svg1, 'ink2', 6);
+  function run() {
+    var h = 0, hs = [], as = [];
+    s1.x.forEach(function (x) { var a = s1.W * h + x; h = Math.tanh(a); as.push(a); hs.push(h); });
+    // gradient from step T back to each step t: product of W*tanh'(a_k), k = t+1..T
+    var gr = [];
+    for (var t = 0; t < T; t++) {
+      var g = 1;
+      for (var k = t + 1; k < T; k++) { var th = Math.tanh(as[k]); g *= s1.W * (1 - th * th); }
+      gr.push(g);
+    }
+    return { hs: hs, as: as, gr: gr };
+  }
+  function draw1() { var fk = focusKey(svg1); draw1Inner(); refocus(svg1, fk); }
+  function draw1Inner() {
+    V.clear(g1);
+    var r = run(), step = 74, x0 = 50;
+    var hMid = 175, hScale = 40;
+    V.svg('text', { x: 6, y: 64, 'class': 'lbl-mono f-red', text: 'grad' }, g1);
+    V.svg('text', { x: 6, y: hMid + 4, 'class': 'lbl-mono', text: 'h' }, g1);
+    V.svg('text', { x: 6, y: 300, 'class': 'lbl-mono', text: 'x' }, g1);
+    V.svg('line', { x1: x0 - 24, x2: x0 + (T - 1) * step + 24, y1: hMid, y2: hMid, 'class': 'grid' }, g1);
+    for (var t = 0; t < T; t++) (function (t) {
+      var cx = x0 + t * step;
+      // cell box
+      V.svg('rect', { x: cx - 24, y: hMid - 60, width: 48, height: 120, rx: 6, 'class': 'node', 'fill-opacity': 0.6 }, g1);
+      var h = r.hs[t], y = hMid - h * hScale;
+      V.svg('rect', { x: cx - 10, y: Math.min(y, hMid), width: 20, height: Math.max(Math.abs(h * hScale), 1), 'class': t === 0 ? 'fs-accent s-accent' : 'fs-blue s-blue' }, g1);
+      V.svg('text', { x: cx, y: hMid + 55, 'text-anchor': 'middle', 'class': 'lbl-mono', text: V.fmt(h, 3) }, g1);
+      if (t < T - 1) V.svg('line', { x1: cx + 24, y1: hMid - 40, x2: cx + step - 26, y2: hMid - 40, 'class': 'edge', 'marker-end': arrow1 }, g1);
+      if (t < T - 1) V.svg('text', { x: cx + step / 2, y: hMid - 46, 'text-anchor': 'middle', 'class': 'lbl-mono', text: 'W' }, g1);
+      // input
+      var xg = V.svg('g', { tabindex: 0, role: 'button', 'class': 'handle', 'data-k': 'x' + t, 'aria-label': 'Input at step ' + (t + 1) + ' is ' + s1.x[t] + '. Press to flip.' }, g1);
+      V.svg('circle', { cx: cx, cy: 296, r: 14, 'class': s1.x[t] ? 'node focal' : 'node' }, xg);
+      V.svg('text', { x: cx, y: 301, 'text-anchor': 'middle', 'class': 'lbl', text: String(s1.x[t]) }, xg);
+      V.svg('line', { x1: cx, y1: 280, x2: cx, y2: hMid + 62, 'class': 'edge', 'marker-end': arrow1 }, g1);
+      function flip() { s1.x[t] = s1.x[t] ? 0 : 1; draw1(); }
+      xg.addEventListener('click', flip);
+      xg.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } });
+      // gradient row
+      var gv = Math.abs(r.gr[t]), lg = gv > 0 ? Math.log10(gv) : -12;
+      var rad = V.clamp(2 + (lg + 4) * 3.5, 1.5, 16);
+      V.svg('circle', { cx: cx, cy: 60, r: rad, 'class': 'fs-red s-red' }, g1);
+      V.svg('text', { x: cx, y: 30, 'text-anchor': 'middle', 'class': 'lbl-mono', text: V.num(r.gr[t], 2) }, g1);
+      V.svg('text', { x: cx, y: 16, 'text-anchor': 'middle', 'class': 'tick', text: 't=' + (t + 1) }, g1);
+    })(t);
+    V.text('#v1-h', r.hs.slice(0, 3).map(function (v) { return V.fmt(v, 3); }).join(', '));
+    V.text('#v1-hT', V.fmt(r.hs[T - 1], 4));
+    V.text('#v1-g', V.num(r.gr[0], 3));
+    var el = V.$('#v1-verdict'), g0 = Math.abs(r.gr[0]), msg, cls;
+    if (g0 < 0.01) { msg = 'Vanishing: only ' + V.num(g0, 2) + ' of the gradient at step 8 reaches step 1. The network cannot learn that step 1 mattered.'; cls = 'bad'; }
+    else if (g0 > 100) { msg = 'Exploding: the gradient grows to ' + V.num(g0, 2) + ' by step 1. Clipping would be needed.'; cls = 'bad'; }
+    else { msg = 'The gradient from step 8 reaches step 1 at ' + V.num(g0, 2) + ' of its size.'; cls = g0 > 0.1 ? 'good' : ''; }
+    el.className = 'verdict ' + cls;
+    V.text(el, msg + ' Each step multiplies by W · tanh′(a).');
+  }
+  var WS = V.bindSlider('#v1-W', { out: '#v1-W-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s1.W = v; draw1(); } });
+  V.$('#v1-pulse').addEventListener('click', function () { s1.x = [1, 0, 0, 0, 0, 0, 0, 0]; draw1(); });
+  V.$('#v1-clear').addEventListener('click', function () { s1.x = [0, 0, 0, 0, 0, 0, 0, 0]; draw1(); });
+  var TRY1 = { note: 0.5, long: 0.95, big: 2, neg: -0.8 };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      s1.x = [1, 0, 0, 0, 0, 0, 0, 0];
+      WS.set(TRY1[b.getAttribute('data-try')]);
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw1();
+
+  /* ================= VIZ 2: LSTM / GRU cell ================= */
+  var s2 = { cell: 'lstm', c0: 2, f: 0.9, i: 0.5, ct: 0.6, o: 0.8, h0: 0.5, z: 0.8, ht: -0.2 };
+  var svg2 = V.$('#v2-svg');
+  V.attr(svg2, { viewBox: '0 0 640 250' });
+  var g2 = V.svg('g', {}, svg2);
+  var arrow2 = V.arrowMarker(svg2, 'ink2', 6), arrowA = V.arrowMarker(svg2, 'accent', 7);
+  function gate(x, y, label, val, sub) {
+    V.svg('rect', { x: x - 34, y: y - 18, width: 68, height: 36, rx: 6, 'class': 'node' }, g2);
+    V.svg('rect', { x: x - 34, y: y + 12, width: 68 * V.clamp(val, 0, 1), height: 6, rx: 2, 'class': 'f-violet' }, g2);
+    V.svg('text', { x: x, y: y + 2, 'text-anchor': 'middle', 'class': 'lbl', text: label + ' = ' + V.fmt(val, 2) }, g2);
+    if (sub) V.svg('text', { x: x, y: y + 34, 'text-anchor': 'middle', 'class': 'lbl-mono', text: sub }, g2);
+  }
+  function op(x, y, sym) {
+    V.svg('circle', { cx: x, cy: y, r: 13, 'class': 'node focal' }, g2);
+    V.svg('text', { x: x, y: y + 5, 'text-anchor': 'middle', 'class': 'lbl', text: sym }, g2);
+  }
+  function draw2() {
+    V.clear(g2);
+    var el = V.$('#v2-verdict');
+    if (s2.cell === 'lstm') {
+      var kept = s2.f * s2.c0, wr = s2.i * s2.ct, c = kept + wr, h = s2.o * Math.tanh(c);
+      var beltY = 50;
+      V.svg('line', { x1: 20, y1: beltY, x2: 600, y2: beltY, 'class': 'curve s-accent', 'stroke-width': 4, 'marker-end': arrowA }, g2);
+      V.svg('text', { x: 24, y: beltY - 12, 'class': 'lbl', text: 'c(t−1) = ' + V.fmt(s2.c0, 2) }, g2);
+      V.svg('text', { x: 600, y: beltY - 12, 'text-anchor': 'end', 'class': 'lbl', text: 'c(t) = ' + V.fmt(c, 3) }, g2);
+      op(190, beltY, '×'); op(360, beltY, '+');
+      V.svg('text', { x: 182, y: beltY + 34, 'text-anchor': 'end', 'class': 'lbl-mono', text: 'kept ' + V.fmt(kept, 3) }, g2);
+      gate(190, 150, 'f', s2.f, 'forget');
+      V.svg('line', { x1: 190, y1: 132, x2: 190, y2: beltY + 15, 'class': 'edge', 'marker-end': arrow2 }, g2);
+      gate(300, 150, 'i', s2.i, 'input');
+      V.svg('rect', { x: 352, y: 132, width: 76, height: 36, rx: 6, 'class': 'node' }, g2);
+      V.svg('text', { x: 390, y: 155, 'text-anchor': 'middle', 'class': 'lbl', text: 'c̃ = ' + V.fmt(s2.ct, 2) }, g2);
+      op(360, 100, '×');
+      V.svg('line', { x1: 300, y1: 132, x2: 350, y2: 108, 'class': 'edge', 'marker-end': arrow2 }, g2);
+      V.svg('line', { x1: 385, y1: 132, x2: 368, y2: 112, 'class': 'edge', 'marker-end': arrow2 }, g2);
+      V.svg('line', { x1: 360, y1: 87, x2: 360, y2: beltY + 15, 'class': 'edge', 'marker-end': arrow2 }, g2);
+      V.svg('text', { x: 372, y: 82, 'class': 'lbl-mono', text: 'write ' + V.fmt(wr, 3) }, g2);
+      // output path
+      V.svg('line', { x1: 500, y1: beltY, x2: 500, y2: 92, 'class': 'edge', 'marker-end': arrow2 }, g2);
+      V.svg('rect', { x: 468, y: 94, width: 64, height: 28, rx: 6, 'class': 'node soft' }, g2);
+      V.svg('text', { x: 500, y: 113, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'tanh' }, g2);
+      op(500, 160, '×');
+      V.svg('line', { x1: 500, y1: 122, x2: 500, y2: 145, 'class': 'edge', 'marker-end': arrow2 }, g2);
+      gate(590, 160, 'o', s2.o, 'output');
+      V.svg('line', { x1: 556, y1: 160, x2: 515, y2: 160, 'class': 'edge', 'marker-end': arrow2 }, g2);
+      V.svg('line', { x1: 500, y1: 173, x2: 500, y2: 218, 'class': 'edge', 'marker-end': arrow2 }, g2);
+      V.svg('text', { x: 500, y: 238, 'text-anchor': 'middle', 'class': 'lbl', text: 'h(t) = ' + V.fmt(h, 3) }, g2);
+      V.svg('text', { x: 24, y: 232, 'class': 'ann', text: 'gates come from [h(t−1), x(t)] via sigmoids' }, g2);
+      V.text('#v2-k1', 'Kept f·c'); V.text('#v2-k2', 'Written i·c̃'); V.text('#v2-k3', 'New memory c'); V.text('#v2-k4', 'Output h = o·tanh(c)'); V.text('#v2-k5', 'Left after 20 steps (f²⁰)');
+      V.text('#v2-r1', V.fmt(kept, 3)); V.text('#v2-r2', V.fmt(wr, 3)); V.text('#v2-r3', V.fmt(c, 3)); V.text('#v2-r4', V.fmt(h, 3)); V.text('#v2-r5', V.num(Math.pow(s2.f, 20), 3));
+      el.className = 'verdict' + (s2.f >= 0.95 ? ' good' : '');
+      V.text(el, 'c = ' + V.fmt(s2.f, 2) + ' × ' + V.fmt(s2.c0, 2) + ' + ' + V.fmt(s2.i, 2) + ' × ' + V.fmt(s2.ct, 2) + ' = ' + V.fmt(c, 3) + '. Along the belt, ∂c(t)/∂c(t−1) = f = ' + V.fmt(s2.f, 2) + ': no W, no squashing. ' + (s2.o < 0.05 ? 'With o near 0 the memory is stored but hidden.' : ''));
+    } else {
+      var hn = s2.z * s2.h0 + (1 - s2.z) * s2.ht;
+      V.svg('line', { x1: 20, y1: 60, x2: 600, y2: 60, 'class': 'curve s-accent', 'stroke-width': 4, 'marker-end': arrowA }, g2);
+      V.svg('text', { x: 24, y: 48, 'class': 'lbl', text: 'h(t−1) = ' + V.fmt(s2.h0, 2) }, g2);
+      V.svg('text', { x: 600, y: 48, 'text-anchor': 'end', 'class': 'lbl', text: 'h(t) = ' + V.fmt(hn, 3) }, g2);
+      op(220, 60, '×'); op(420, 60, '+');
+      gate(220, 160, 'z', s2.z, 'keep z');
+      V.svg('line', { x1: 220, y1: 142, x2: 220, y2: 75, 'class': 'edge', 'marker-end': arrow2 }, g2);
+      gate(340, 160, '1 − z', 1 - s2.z, 'write 1 − z');
+      V.svg('rect', { x: 440, y: 142, width: 84, height: 36, rx: 6, 'class': 'node' }, g2);
+      V.svg('text', { x: 482, y: 165, 'text-anchor': 'middle', 'class': 'lbl', text: 'h̃ = ' + V.fmt(s2.ht, 2) }, g2);
+      op(420, 110, '×');
+      V.svg('line', { x1: 360, y1: 142, x2: 410, y2: 118, 'class': 'edge', 'marker-end': arrow2 }, g2);
+      V.svg('line', { x1: 470, y1: 142, x2: 430, y2: 120, 'class': 'edge', 'marker-end': arrow2 }, g2);
+      V.svg('line', { x1: 420, y1: 97, x2: 420, y2: 75, 'class': 'edge', 'marker-end': arrow2 }, g2);
+      V.svg('text', { x: 24, y: 232, 'class': 'ann', text: 'no separate cell state; the reset gate r shapes h̃' }, g2);
+      V.text('#v2-k1', 'Kept z·h(t−1)'); V.text('#v2-k2', 'Written (1 − z)·h̃'); V.text('#v2-k3', 'New state h'); V.text('#v2-k4', 'Gates'); V.text('#v2-k5', 'Left after 20 steps (z²⁰)');
+      V.text('#v2-r1', V.fmt(s2.z * s2.h0, 3)); V.text('#v2-r2', V.fmt((1 - s2.z) * s2.ht, 3)); V.text('#v2-r3', V.fmt(hn, 3)); V.text('#v2-r4', '2 (z, r)'); V.text('#v2-r5', V.num(Math.pow(s2.z, 20), 3));
+      el.className = 'verdict';
+      V.text(el, 'h = ' + V.fmt(s2.z, 2) + ' × ' + V.fmt(s2.h0, 2) + ' + (1 − ' + V.fmt(s2.z, 2) + ') × ' + V.fmt(s2.ht, 2) + ' = ' + V.fmt(hn, 3) + '. One gate z does the job of the LSTM\'s forget and input gates together.');
+    }
+    drawChart();
+  }
+  var svgC = V.$('#v2-chart');
+  var PC = V.plot(svgC, { w: 640, h: 200, m: { t: 14, r: 16, b: 32, l: 48 }, x: [0, 20], y: [0, 1] });
+  V.axes(PC.layer('axes', true), PC.xs, PC.ys, { xTicks: 10, yTicks: 4, xLabel: 'steps later', yLabel: 'share of memory left' });
+  var cL = V.svg('path', { 'class': 'curve s-accent' }, PC.layer('c'));
+  var cR = V.svg('path', { 'class': 'curve thin dashed s-blue' }, PC.layer('c'));
+  function drawChart() {
+    var k = s2.cell === 'lstm' ? s2.f : s2.z;
+    var pts = [], pr = [];
+    for (var t = 0; t <= 20; t++) { pts.push([PC.xs(t), PC.ys(Math.pow(k, t))]); pr.push([PC.xs(t), PC.ys(Math.pow(0.5, t))]); }
+    cL.setAttribute('d', V.path(pts)); cR.setAttribute('d', V.path(pr));
+  }
+  function bind(id, key, d) { return V.bindSlider('#v2-' + id, { out: '#v2-' + id + '-out', fmt: function (v) { return V.fmt(v, d); }, onInput: function (v) { s2[key] = v; draw2(); } }); }
+  var S2 = { c0: bind('c0', 'c0', 1), f: bind('f', 'f', 2), i: bind('i', 'i', 2), ct: bind('ct', 'ct', 2), o: bind('o', 'o', 2), h0: bind('h0', 'h0', 2), z: bind('z', 'z', 2), ht: bind('ht', 'ht', 2) };
+  function setCell(v) {
+    s2.cell = v;
+    V.$$('.l-only').forEach(function (e) { e.classList.toggle('hidden-ctl', v !== 'lstm'); });
+    V.$$('.g-only').forEach(function (e) { e.classList.toggle('hidden-ctl', v !== 'gru'); });
+    draw2();
+  }
+  var cellR = V.bindRadios('v2-cell', setCell);
+  var TRY2 = {
+    note: { cell: 'lstm', c0: 2, f: 0.9, i: 0.5, ct: 0.6, o: 0.8 },
+    keep: { cell: 'lstm', c0: 2, f: 0.99, i: 0, ct: 0.6, o: 0.8 },
+    erase: { cell: 'lstm', c0: 2, f: 0, i: 1, ct: 0.6, o: 0.8 },
+    quiet: { cell: 'lstm', c0: 2, f: 0.9, i: 0.5, ct: 0.6, o: 0 },
+    gru: { cell: 'gru', h0: 0.5, z: 0.8, ht: -0.2 }
+  };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var t = TRY2[b.getAttribute('data-try2')];
+      Object.keys(t).forEach(function (k) { if (k !== 'cell') { S2[k].set(t[k], true); s2[k] = t[k]; } });
+      cellR.set(t.cell, true); setCell(t.cell);
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  setCell('lstm');
+
+  /* ================= VIZ 3: teacher forcing ================= */
+  var TRUTH = ['two', 'people', 'walking', '<end>'];
+  var s3 = { mode: 'tf', err: false };
+  var svg3 = V.$('#v3-svg');
+  V.attr(svg3, { viewBox: '0 0 640 260' });
+  var g3 = V.svg('g', {}, svg3);
+  var arrow3 = V.arrowMarker(svg3, 'ink2', 6);
+  // toy decoder: next guess given the previous word fed in
+  var NEXT = { '<start>': 'two', 'two': 'people', 'people': 'walking', 'walking': '<end>', 'birds': 'flying', 'flying': 'over', 'over': 'water' };
+  function draw3() {
+    V.clear(g3);
+    // encoder
+    V.svg('rect', { x: 14, y: 96, width: 70, height: 56, rx: 6, 'class': 'node soft' }, g3);
+    V.svg('path', { d: 'M24,140 L40,118 L52,132 L62,112 L76,140 Z', 'class': 'fs-green s-green' }, g3);
+    V.svg('circle', { cx: 66, cy: 106, r: 5, 'class': 'fs-gold s-gold' }, g3);
+    V.svg('text', { x: 49, y: 170, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'image' }, g3);
+    V.svg('rect', { x: 100, y: 104, width: 56, height: 40, rx: 6, 'class': 'node' }, g3);
+    V.svg('text', { x: 128, y: 129, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'CNN' }, g3);
+    V.svg('line', { x1: 84, y1: 124, x2: 98, y2: 124, 'class': 'edge', 'marker-end': arrow3 }, g3);
+    V.svg('line', { x1: 156, y1: 124, x2: 176, y2: 124, 'class': 'edge', 'marker-end': arrow3 }, g3);
+    var inputs = [], outs = [], prev = '<start>';
+    for (var t = 0; t < 4; t++) {
+      var fed = s3.mode === 'tf' ? (t === 0 ? '<start>' : TRUTH[t - 1]) : prev;
+      var guess = NEXT[fed] || '<unk>';
+      if (s3.err && t === 1) guess = 'birds';
+      inputs.push(fed); outs.push(guess); prev = guess;
+    }
+    for (t = 0; t < 4; t++) {
+      var cx = 230 + t * 104;
+      V.svg('rect', { x: cx - 34, y: 104, width: 68, height: 40, rx: 6, 'class': 'node' }, g3);
+      V.svg('text', { x: cx, y: 129, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'LSTM' }, g3);
+      if (t < 3) V.svg('line', { x1: cx + 34, y1: 124, x2: cx + 68, y2: 124, 'class': 'edge', 'marker-end': arrow3 }, g3);
+      var wrongIn = inputs[t] !== (t === 0 ? '<start>' : TRUTH[t - 1]);
+      V.svg('text', { x: cx, y: 212, 'text-anchor': 'middle', 'class': wrongIn ? 'lbl f-red' : 'lbl', text: inputs[t] }, g3);
+      V.svg('line', { x1: cx, y1: 196, x2: cx, y2: 148, 'class': 'edge', 'marker-end': arrow3 }, g3);
+      var wrong = outs[t] !== TRUTH[t];
+      V.svg('text', { x: cx, y: 54, 'text-anchor': 'middle', 'class': wrong ? 'lbl f-red' : 'lbl', text: outs[t] + (wrong ? ' ✗' : '') }, g3);
+      V.svg('text', { x: cx, y: 32, 'text-anchor': 'middle', 'class': 'lbl-mono', text: 'target: ' + TRUTH[t] }, g3);
+      V.svg('line', { x1: cx, y1: 102, x2: cx, y2: 62, 'class': 'edge', 'marker-end': arrow3 }, g3);
+      if (s3.mode === 'free' && t < 3) V.svg('path', { d: 'M' + (cx + 22) + ',50 C' + (cx + 70) + ',50 ' + (cx + 50) + ',230 ' + (cx + 86) + ',222', 'class': 'curve thin dashed s-accent', 'marker-end': V.arrowMarker(svg3, 'accent', 6) }, g3);
+    }
+    V.svg('text', { x: 230, y: 246, 'class': 'ann', text: s3.mode === 'tf' ? 'input row = the true caption, shifted by one' : 'input row = its own previous guess (dashed)' }, g3);
+    var wrongCount = outs.filter(function (w, i) { return w !== TRUTH[i]; }).length;
+    var el = V.$('#v3-verdict');
+    el.className = 'verdict ' + (wrongCount <= 1 ? 'good' : 'bad');
+    V.text(el, 'Output: "' + outs.join(' ') + '". ' + (wrongCount === 0 ? 'All four words right.' : wrongCount === 1 ? 'One wrong word, and the rest stay on track because the true word is fed in next.' : wrongCount + ' wrong words: one early mistake was fed back in and derailed the rest (exposure bias).'));
+  }
+  var modeR = V.bindRadios('v3-mode', function (v) { s3.mode = v; draw3(); });
+  var errC = V.bindCheck('#v3-err', function (b) { s3.err = b; draw3(); });
+  var TRY3 = { tf: ['tf', false], tferr: ['tf', true], freeerr: ['free', true] };
+  V.$$('[data-try3]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var t = TRY3[b.getAttribute('data-try3')];
+      modeR.set(t[0], true); s3.mode = t[0]; errC.set(t[1], true); s3.err = t[1];
+      draw3();
+      V.$('#viz3').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw3();
+})();
+/* ================= GO DEEPER: worked-example steppers and mistake pictures ================= */
+(function () {
+  'use strict';
+
+  /* ---- Example 1: one-number RNN, forward then backward ---- */
+  var W = 0.5, U = 1, B = 0, XS = [1, 0, 0];
+  var H = [], A = [], h = 0;
+  XS.forEach(function (x) { var a = W * h + U * x + B; h = Math.tanh(a); A.push(a); H.push(h); });
+  var D = [null, (1 - H[1] * H[1]) * W, (1 - H[2] * H[2]) * W];   // dh_t / dh_{t-1}
+  var svgA = V.$('#ws1-svg');
+  V.attr(svgA, { viewBox: '0 0 320 230' });
+  var ys = V.scale([0, 1], [180, 40]);
+  V.svg('line', { x1: 20, x2: 305, y1: ys(0), y2: ys(0), 'class': 'ax' }, svgA);
+  var dynA = V.svg('g', {}, svgA);
+  var BX = [40, 135, 230];
+  var arr = V.arrowMarker(svgA, 'violet');
+  function drawA(i) {
+    V.clear(dynA);
+    var shown = Math.min(i + 1, 3);
+    for (var k = 0; k < 3; k++) {
+      var on = k < shown;
+      V.svg('rect', { x: BX[k], y: on ? ys(H[k]) : ys(0) - 1, width: 50, height: on ? ys(0) - ys(H[k]) : 1, rx: 3, 'class': on && k === shown - 1 && i < 3 ? 'f-accent' : 'fs-blue s-blue' }, dynA);
+      if (on) V.svg('text', { x: BX[k] + 25, y: ys(H[k]) - 6, 'text-anchor': 'middle', 'class': 'lbl-sm', text: V.fmt(H[k], 3) }, dynA);
+      V.svg('text', { x: BX[k] + 25, y: 198, 'text-anchor': 'middle', 'class': 'lbl-math', text: 'h' + V.subText(k + 1) }, dynA);
+      V.svg('text', { x: BX[k] + 25, y: 216, 'text-anchor': 'middle', 'class': 'tick', text: 'x = ' + XS[k] }, dynA);
+    }
+    if (i >= 3) {
+      [1, 2].forEach(function (k) {
+        if (k === 2 && i < 4) return;
+        V.svg('line', { x1: BX[k] - 4, x2: BX[k - 1] + 54, y1: 24, y2: 24, 'class': 'curve thin s-violet', 'marker-end': arr }, dynA);
+        V.svg('text', { x: (BX[k] + BX[k - 1] + 50) / 2, y: 18, 'text-anchor': 'middle', 'class': 'lbl-mono f-violet', text: '× ' + V.fmt(D[k], 3) }, dynA);
+      });
+    }
+    var cap = ['h₁ = ' + V.fmt(H[0], 3), 'h₂ = ' + V.fmt(H[1], 3), 'h₃ = ' + V.fmt(H[2], 3), 'one step back: × ' + V.fmt(D[1], 3),
+      'two steps back: ' + V.fmt(D[1], 3) + ' × ' + V.fmt(D[2], 3) + ' = ' + V.fmt(D[1] * D[2], 3),
+      '10 steps: 0.9 → ' + V.fmt(Math.pow(0.9, 10), 3) + ', 0.5 → ' + V.num(Math.pow(0.5, 10), 2) + ', 1.1 → ' + V.fmt(Math.pow(1.1, 10), 2)];
+    V.text('#ws1-cap', cap[i]);
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Example 2: one LSTM step ---- */
+  var C0 = 2, F = 0.9, I = 0.5, CT = 0.6, O = 0.8;
+  var KEEP = F * C0, WRITE = I * CT, C1 = KEEP + WRITE, H1 = O * Math.tanh(C1);
+  var BARS = [{ n: 'kept f·c', v: KEEP }, { n: 'written i·c̃', v: WRITE }, { n: 'new c', v: C1 }, { n: 'output h', v: H1 }];
+  var SHOW = [1, 2, 3, 4, 4];
+  var svgB = V.$('#ws2-svg');
+  V.attr(svgB, { viewBox: '0 0 320 230' });
+  var yb = V.scale([0, 2.4], [180, 30]);
+  V.svg('line', { x1: 14, x2: 310, y1: yb(0), y2: yb(0), 'class': 'ax' }, svgB);
+  V.svg('line', { x1: 14, x2: 310, y1: yb(C0), y2: yb(C0), 'class': 'curve thin dashed s-muted' }, svgB);
+  V.svg('text', { x: 310, y: yb(C0) - 5, 'text-anchor': 'end', 'class': 'tick', text: 'old c = 2' }, svgB);
+  var dynB = V.svg('g', {}, svgB);
+  function drawB(i) {
+    V.clear(dynB);
+    BARS.forEach(function (b, k) {
+      if (k >= SHOW[i]) return;
+      var x = 24 + k * 72, cur = k === SHOW[i] - 1 && i < 4;
+      V.svg('rect', { x: x, y: yb(b.v), width: 48, height: yb(0) - yb(b.v), rx: 3, 'class': cur ? 'f-accent' : (k === 3 ? 'fs-violet s-violet' : 'fs-blue s-blue') }, dynB);
+      V.svg('text', { x: x + 24, y: yb(b.v) - 6, 'text-anchor': 'middle', 'class': 'lbl-sm', text: V.fmt(b.v, 3) }, dynB);
+      V.svg('text', { x: x + 24, y: 198, 'text-anchor': 'middle', 'class': 'lbl-sm', text: b.n }, dynB);
+    });
+    var cap = ['keep 0.9 × 2 = ' + V.fmt(KEEP, 1), 'write 0.5 × 0.6 = ' + V.fmt(WRITE, 1), 'c = ' + V.fmt(C1, 1), 'h = 0.8 × tanh(2.1) = ' + V.fmt(H1, 3),
+      'cell-path gradient over 10 steps: ' + V.fmt(Math.pow(F, 10), 3)];
+    V.text('#ws2-cap', cap[i]);
+  }
+  V.stepper('#ws2', { onStep: drawB });
+
+  /* ---- Mistake picture 3: gradient left after k steps ---- */
+  var svgM = V.$('#mk3-svg');
+  V.attr(svgM, { viewBox: '0 0 420 160' });
+  var xs = V.scale([0, 10], [50, 400]), yl = V.scale([-3.2, 0], [140, 14]);
+  V.svg('line', { x1: 50, x2: 400, y1: 140, y2: 140, 'class': 'ax' }, svgM);
+  V.svg('line', { x1: 50, x2: 50, y1: 14, y2: 140, 'class': 'ax' }, svgM);
+  [0, -1, -2, -3].forEach(function (e) { V.svg('text', { x: 44, y: yl(e) + 4, 'text-anchor': 'end', 'class': 'tick', text: e === 0 ? '1' : '10' + V.supText(e) }, svgM); });
+  [0, 5, 10].forEach(function (k) { V.svg('text', { x: xs(k), y: 154, 'text-anchor': 'middle', 'class': 'tick', text: String(k) }, svgM); });
+  [[0.5, 's-red'], [0.9, 's-green']].forEach(function (q) {
+    var pts = []; for (var k = 0; k <= 10; k++) pts.push([xs(k), yl(k * Math.log10(q[0]))]);
+    V.svg('path', { 'class': 'curve ' + q[1], d: V.path(pts) }, svgM);
+    V.svg('text', { x: xs(10) - 4, y: yl(10 * Math.log10(q[0])) - 8, 'text-anchor': 'end', 'class': 'lbl-sm', text: '× ' + q[0] + ' per step: ' + V.num(Math.pow(q[0], 10), 2) }, svgM);
+  });
+})();
+</script>
+</body>
+</html>

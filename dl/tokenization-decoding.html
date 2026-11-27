@@ -1,0 +1,824 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tokenization &amp; decoding · Visual DL notes</title>
+<meta name="description" content="How text is cut into sub-word tokens with byte pair encoding, and how a model turns next-token probabilities back into text: greedy, beam search, temperature, top-k and top-p.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+.bpe-words { display: grid; gap: 6px; margin: 4px 0 0; }
+.bpe-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-family: var(--mono); font-size: 0.9rem; }
+.bpe-row .cnt { color: var(--muted); min-width: 3em; }
+.tok { display: inline-block; padding: 3px 7px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--surface); }
+.tok.new { border-color: var(--accent); background: var(--accent-soft); }
+.panel2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.panel2 h4 { margin: 0 0 6px; font-size: 0.9rem; }
+.mini { width: 100%; font-size: 0.85rem; }
+.mini td, .mini th { padding: 4px 8px; }
+.vocab { display: flex; flex-wrap: wrap; gap: 4px; }
+.vocab .tok { font-family: var(--mono); font-size: 0.8rem; }
+.textin { width: 100%; font-family: var(--mono); }
+@media (max-width: 760px) { .panel2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="index.html" aria-current="page">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Deep learning &amp; generative AI</a></li>
+    <li aria-current="page">Tokenization &amp; decoding</li>
+  </ol>
+</nav>
+
+<main id="main">
+<header class="hero">
+  <p class="kicker">Deep learning · Topic 13 of 17 · Language &amp; Transformers</p>
+  <h1>Tokenization &amp; decoding</h1>
+  <p class="big-idea">Text goes in as <em>sub-word pieces</em>, and comes out by <em>picking one next piece at a time</em> from a list of probabilities. How you cut and how you pick both change the result.</p>
+  <div class="hero-meta"><span>About 25 minutes</span><span>Needs: softmax, word embeddings</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Think of Lego. You do not own a special piece for every object in the world. You own a set of common bricks, and you build anything from them. A word-sized vocabulary is like owning one piece per object: new things have no piece. Single letters are like owning only 1×1 bricks: possible, but every model takes forever to build. Sub-words are the sensible middle: common words are one brick, rare words are a few.</p>
+  </div>
+  <ul>
+    <li>Cutting text into pieces is <span class="t">tokenization</span>. Each piece is a <span class="t">token</span> with its own ID and embedding.</li>
+    <li>The Lego middle way is <span class="t">sub-word tokenization</span>: "unhappiness" → un, happi, ness. Nothing is ever "unknown".</li>
+    <li>The most common recipe for building the brick set is <span class="t">byte pair encoding</span> (BPE): keep gluing together the pair of pieces you see most often.</li>
+    <li>Turning the model's probabilities back into words is <span class="t">decoding</span>: always take the top choice, keep a few candidates, or roll a weighted die.</li>
+  </ul>
+</section>
+
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Train a tiny BPE tokenizer, one merge at a time</h3>
+    <p>Type a small corpus (repeat a word to make it more frequent). Each press of Merge counts every neighbouring pair, glues the most frequent pair into a new token, and adds it to the vocabulary.</p>
+  </div>
+  <div class="control grow" style="margin-bottom:10px">
+    <label for="v1-text">Corpus</label>
+    <input type="text" class="textin" id="v1-text" value="low low low low low lower lower lowest lowest lowest" spellcheck="false">
+  </div>
+  <div class="bpe-words" id="v1-words" aria-live="polite"></div>
+  <div class="panel2">
+    <div>
+      <h4>Most frequent neighbouring pairs</h4>
+      <table class="mini"><thead><tr><th>pair</th><th class="num">count</th></tr></thead><tbody id="v1-pairs"></tbody></table>
+    </div>
+    <div>
+      <h4>Vocabulary (<span id="v1-vn">0</span> tokens)</h4>
+      <div class="vocab" id="v1-vocab"></div>
+    </div>
+  </div>
+  <div class="controls">
+    <div class="btn-row">
+      <button class="btn primary" type="button" id="v1-step">Merge once</button>
+      <button class="btn" type="button" id="v1-reset">Start over</button>
+    </div>
+    <div class="control grow">
+      <label for="v1-new">Tokenize a new word</label>
+      <input type="text" id="v1-new" value="slowest" spellcheck="false" style="width:9em">
+      <output id="v1-new-out" for="v1-new"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Merges so far</span><span class="v" id="v1-m">0</span></div>
+    <div class="readout"><span class="k">Base characters</span><span class="v" id="v1-b">0</span></div>
+    <div class="readout accent"><span class="k">Tokens in the corpus</span><span class="v" id="v1-t">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>The worked example.</strong> Press Merge twice. (l, o) and (o, w) are tied at 10; the first one seen wins, so "lo" comes first, then "low".</span><button class="btn small" type="button" data-try="ex">Set it up</button></li>
+    <li><span><strong>A word it never saw.</strong> After 3 merges, "slowest" is built from known pieces: s, lowe, s, t. No "unknown" token needed.</span><button class="btn small" type="button" data-try="new">Set it up</button></li>
+    <li><span><strong>Fewer tokens per word.</strong> Keep merging. The corpus shrinks from 43 single characters to 10 tokens, one per word: more merges = bigger vocabulary = shorter sequences.</span><button class="btn small" type="button" data-try="all">Set it up</button></li>
+    <li><span><strong>Your own text.</strong> Try "the then there these those that" and watch "th" appear first.</span><button class="btn small" type="button" data-try="th">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> the corpus is split into lowercase words on spaces; each word starts as single characters. Pair counts are weighted by how often each word appears. Ties go to the pair seen first when reading the corpus left to right. Vocabulary size = base characters + number of merges.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Start from characters (or bytes).</strong> Split every word into single symbols. That is the base vocabulary.</li>
+    <li><strong>Count neighbouring pairs.</strong> Weighted by how often each word appears.</li>
+    <li><strong>Merge the most frequent pair.</strong> It becomes one new symbol, added to the vocabulary.</li>
+    <li><strong>Repeat</strong> until you reach the number of merges you want. GPT-2 did 50,000: 256 byte tokens + 1 end-of-text token + 50,000 merges = 50,257 tokens. Because it starts from all 256 bytes, any string at all can be encoded.</li>
+  </ol>
+  <p>Two cousins. <span class="t">WordPiece</span> (BERT, 30,522 tokens) picks the merge that most raises the likelihood of the training data, roughly freq(ab) / (freq(a) · freq(b)), not the raw count. In words: WordPiece prefers pairs that appear together much more often than chance would suggest, not just the most common pair. Its continuation pieces start with "##": "playing" → play, ##ing. <span class="t">SentencePiece</span> with the <span class="t">Unigram</span> method (T5, about 32k tokens) works on raw text and treats the space as a normal symbol "▁", so it suits any language. Marking the space lets the tokenizer tell "the" at the start of a word from "the" inside "other". Unigram starts with a big vocabulary and trims the pieces whose removal hurts the training data's likelihood least.</p>
+  <div class="callout warn"><span class="callout-label">Watch out</span><p>Sub-words do not replace embeddings and do not encode grammar. They only let unseen words be built from known pieces, such as "athazagoraphobia" → ▁ath, az, agor, aphobia.</p></div>
+</section>
+
+<section class="story" aria-labelledby="s-dec">
+  <h2 id="s-dec"><span class="num">03</span>Decoding: from probabilities to words</h2>
+  <p>At every step the model gives a probability to every token in the vocabulary. A <span class="t">decoding strategy</span> picks one, appends it, and repeats. The model's raw scores before softmax are called <span class="t">logits</span>. Three dials shape the choice:</p>
+  <ul>
+    <li><span class="t">Temperature</span> <i>T</i>: divide the logits by <i>T</i> before softmax. <i>T</i> &lt; 1 sharpens (more predictable), <i>T</i> &gt; 1 flattens (more surprising), <i>T</i> → 0 is the same as always taking the top token.</li>
+    <li><span class="t">Top-k</span>: keep only the <i>k</i> most likely tokens. <i>k</i> is fixed however sure the model is.</li>
+    <li><span class="t">Top-p</span> (nucleus): keep the smallest set whose probabilities add up to at least <i>p</i>. The set shrinks when the model is sure and grows when it is unsure.</li>
+  </ul>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Shape the next-token probabilities</h3>
+    <p>Grey bars are dropped by top-k or top-p. Orange bars are the final probabilities the sampler draws from. Press Sample to draw 20 next tokens.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Bar chart of next-token probabilities after temperature, top-k and top-p."></svg>
+  </div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-set-label">Example</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-set-label">
+        <input type="radio" name="v2-set" id="v2-set-cat" value="cat" checked><label for="v2-set-cat">"The cat sat on the …"</label>
+        <input type="radio" name="v2-set" id="v2-set-3" value="three"><label for="v2-set-3">Logits [2, 1, 0]</label>
+        <input type="radio" name="v2-set" id="v2-set-5" value="five"><label for="v2-set-5">5 tokens</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v2-T">Temperature <span class="m"><i>T</i></span></label>
+      <input type="range" id="v2-T" min="0.1" max="3" step="0.05" value="1">
+      <output id="v2-T-out" for="v2-T"></output>
+    </div>
+    <div class="control grow">
+      <label for="v2-k">Top-<span class="m"><i>k</i></span></label>
+      <input type="range" id="v2-k" min="1" max="8" step="1" value="8">
+      <output id="v2-k-out" for="v2-k"></output>
+    </div>
+    <div class="control grow">
+      <label for="v2-p">Top-<span class="m"><i>p</i></span></label>
+      <input type="range" id="v2-p" min="0.05" max="1" step="0.05" value="1">
+      <output id="v2-p-out" for="v2-p"></output>
+    </div>
+    <div class="btn-row"><button class="btn primary" type="button" id="v2-sample">Sample 20</button></div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Tokens kept</span><span class="v" id="v2-r1">—</span></div>
+    <div class="readout accent"><span class="k">Top token's final probability</span><span class="v" id="v2-r2">—</span></div>
+    <div class="readout"><span class="k">Greedy would pick</span><span class="v" id="v2-r3">—</span></div>
+    <div class="readout"><span class="k">20 samples</span><span class="v" id="v2-r4">—</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Cool it down.</strong> Logits [2, 1, 0] at T = 0.5: [0.867, 0.117, 0.016]. Sharper than [0.665, 0.245, 0.090] at T = 1.</span><button class="btn small" type="button" data-try2="cold">Set it up</button></li>
+    <li><span><strong>Heat it up.</strong> Same logits at T = 2: [0.506, 0.307, 0.186]. Flatter, so samples vary more.</span><button class="btn small" type="button" data-try2="hot">Set it up</button></li>
+    <li><span><strong>Nucleus.</strong> 5 tokens [0.5, 0.2, 0.15, 0.1, 0.05] with p = 0.8: 0.5 → 0.7 → 0.85 ≥ 0.8, so keep three, renormalised to [0.588, 0.235, 0.176].</span><button class="btn small" type="button" data-try2="topp">Set it up</button></li>
+    <li><span><strong>Top-k.</strong> Same 5 tokens with k = 2: [0.714, 0.286].</span><button class="btn small" type="button" data-try2="topk">Set it up</button></li>
+    <li><span><strong>No more "banana".</strong> The cat sentence at T = 2 gives silly tokens a real chance. Add p = 0.9 and they are cut off.</span><button class="btn small" type="button" data-try2="banana">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> order of operations: divide logits by T, softmax, keep the top k, then keep the smallest top set reaching p, then renormalise. Cat-sentence logits: mat 3.0, floor 2.2, sofa 2.0, bed 1.6, chair 1.2, roof 0.8, moon −0.5, banana −1.5 (made up). The 5-token example uses logits ln(0.5), ln(0.2), … so that T = 1 gives exactly those probabilities. Samples use a seeded random generator.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-beam">
+  <h2 id="s-beam"><span class="num">04</span>Greedy vs beam search</h2>
+  <p><span class="t">Greedy decoding</span> always takes the most probable token. It is fast and repeatable, but the best word now is not always part of the best sentence. <span class="t">Beam search</span> keeps the <i>B</i> best partial sentences (the <span class="t">beam width</span>), extends each, and keeps the best <i>B</i> again, ranked by summed log-probability. <i>B</i> = 1 is greedy. Beam search suits translation and summarisation but tends to give bland text in open-ended writing. Longer sentences add up more negative log-probabilities, so scores are usually <span class="t">length-normalised</span>.</p>
+</section>
+
+<figure class="viz" id="viz3" aria-labelledby="viz3-title">
+  <div class="viz-head">
+    <h3 id="viz3-title">Watch greedy miss the best sentence</h3>
+    <p>Each branch shows the probability of the next word. Step through with beam width 1 (greedy) and then 2.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v3-svg" role="img" aria-label="A tree of next-word choices after the word The. Kept beams are highlighted at each step."></svg>
+  </div>
+  <div class="controls">
+    <div class="control grow">
+      <label for="v3-B">Beam width <span class="m"><i>B</i></span></label>
+      <input type="range" id="v3-B" min="1" max="3" step="1" value="1">
+      <output id="v3-B-out" for="v3-B"></output>
+    </div>
+    <div class="btn-row">
+      <button class="btn primary" type="button" id="v3-step">Step</button>
+      <button class="btn" type="button" id="v3-reset">Reset</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Step</span><span class="v" id="v3-r1">0</span></div>
+    <div class="readout"><span class="k">Beams kept</span><span class="v" id="v3-r2">—</span></div>
+    <div class="readout accent"><span class="k">Best sentence</span><span class="v" id="v3-r3">—</span></div>
+  </div>
+  <p class="verdict" id="v3-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Greedy.</strong> B = 1, step twice: "The nice woman", probability 0.5 × 0.4 = 0.2 (log −1.609).</span><button class="btn small" type="button" data-try3="1">Set it up</button></li>
+    <li><span><strong>Beam of 2.</strong> B = 2 keeps "dog" alive at step 1. At step 2, "The dog has" scores 0.4 × 0.9 = 0.36 (log −1.022) and wins.</span><button class="btn small" type="button" data-try3="2">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> a made-up two-step tree. After "The": nice 0.5, dog 0.4, car 0.1. After "nice": woman 0.4, house 0.3, guy 0.3. After "dog": has 0.9, runs 0.05, and 0.05. After "car": drives 0.5, is 0.3, turns 0.2. Score = sum of natural-log probabilities.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">05</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Tokenization</dt><dd>Cutting text into the pieces (tokens) the model sees.</dd></div>
+    <div><dt>Token</dt><dd>One piece: a word, part of a word, a character or a byte. Each has an ID and an embedding.</dd></div>
+    <div><dt>Word-level vocabulary</dt><dd>One token per word. New or rare words become "unknown".</dd></div>
+    <div><dt>Character-level vocabulary</dt><dd>One token per character. Nothing is unknown, but sequences get very long.</dd></div>
+    <div><dt>Sub-word tokenization</dt><dd>Frequent words stay whole, rare words split into known pieces.</dd></div>
+    <div><dt>BPE (byte pair encoding)</dt><dd>Repeatedly merge the most frequent neighbouring pair. Used by GPT-2.</dd></div>
+    <div><dt>Merge</dt><dd>Gluing a pair of symbols into one new vocabulary entry.</dd></div>
+    <div><dt>Byte-level BPE</dt><dd>BPE that starts from all 256 bytes, so any string can be encoded.</dd></div>
+    <div><dt>WordPiece</dt><dd>BERT's tokenizer: merges chosen by likelihood gain; continuation pieces marked "##".</dd></div>
+    <div><dt>SentencePiece</dt><dd>Works on raw text and treats the space as a symbol "▁" (T5).</dd></div>
+    <div><dt>Unigram</dt><dd>Starts with a large vocabulary and removes the least useful pieces.</dd></div>
+    <div><dt>Decoding</dt><dd>Turning the model's next-token probabilities into actual text.</dd></div>
+    <div><dt>Logits</dt><dd>The raw scores before softmax.</dd></div>
+    <div><dt>Greedy decoding</dt><dd>Always take the most probable token. Fast, deterministic, can be repetitive.</dd></div>
+    <div><dt>Beam search</dt><dd>Keep the B best partial sentences by summed log-probability at every step.</dd></div>
+    <div><dt>Beam width B</dt><dd>How many candidates beam search keeps. B = 1 is greedy.</dd></div>
+    <div><dt>Length normalisation</dt><dd>Divide a beam's score by its length so long sentences are not unfairly penalised.</dd></div>
+    <div><dt>Sampling</dt><dd>Draw the next token at random from the probabilities: more varied text.</dd></div>
+    <div><dt>Temperature T</dt><dd>Divide logits by T before softmax: T &lt; 1 sharper, T &gt; 1 flatter.</dd></div>
+    <div><dt>Top-k sampling</dt><dd>Keep the k most likely tokens, renormalise, sample.</dd></div>
+    <div><dt>Top-p (nucleus) sampling</dt><dd>Keep the smallest set reaching total probability p, renormalise, sample.</dd></div>
+    <div><dt>Renormalise</dt><dd>Divide the kept probabilities by their sum so they add up to 1 again.</dd></div>
+    <div><dt>Repetition penalty, stop tokens</dt><dd>Other common controls: discourage repeats; end generation at a chosen token.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">06</span>The maths, gently</h2>
+  <h3>Vocabulary size</h3>
+  <div class="math">vocabulary size = base vocabulary + number of merges</div>
+  <p>GPT-2: 256 bytes + 1 end-of-text token + 50,000 merges = 50,257.</p>
+
+  <h3>Temperature</h3>
+  <div class="math"><i>p</i><sub><i>i</i></sub> = exp(<i>z</i><sub><i>i</i></sub> / <i>T</i>) / Σ<sub><i>j</i></sub> exp(<i>z</i><sub><i>j</i></sub> / <i>T</i>)</div>
+  <dl class="where">
+    <div><dt><i>z</i><sub><i>i</i></sub></dt><dd>the logit (raw score) of token <i>i</i></dd></div>
+    <div><dt><i>T</i></dt><dd>the temperature; <i>T</i> = 1 leaves softmax unchanged</dd></div>
+    <div><dt><i>p</i><sub><i>i</i></sub></dt><dd>the probability of choosing token <i>i</i></dd></div>
+  </dl>
+  <p>Logits [2, 1, 0]. At <i>T</i> = 0.5 they become [4, 2, 0]: e<sup>4</sup> = 54.60, e<sup>2</sup> = 7.389, e<sup>0</sup> = 1, sum 62.99, so [0.867, 0.117, 0.016]. At <i>T</i> = 2 they become [1, 0.5, 0]: 2.718, 1.649, 1, sum 5.367, so [0.506, 0.307, 0.186].</p>
+
+  <h3>Top-p and top-k</h3>
+  <p>Probabilities [0.5, 0.2, 0.15, 0.1, 0.05]. Top-p with <i>p</i> = 0.8: running totals 0.5, 0.7, 0.85. The third reaches 0.8, so keep three and divide by 0.85: [0.588, 0.235, 0.176]. Top-k with <i>k</i> = 2: keep {0.5, 0.2}, divide by 0.7: [0.714, 0.286].</p>
+
+  <h3>Beam score</h3>
+  <div class="math">score(<i>y</i><sub>1</sub> … <i>y</i><sub><i>t</i></sub>) = Σ<sub><i>s</i>=1…<i>t</i></sub> log <i>P</i>(<i>y</i><sub><i>s</i></sub> | <i>y</i><sub>1</sub> … <i>y</i><sub><i>s</i>−1</sub>)</div>
+  <dl class="where">
+    <div><dt><i>y</i><sub><i>s</i></sub></dt><dd>the token chosen at step <i>s</i></dd></div>
+    <div><dt><i>P</i>(<i>y</i><sub><i>s</i></sub> | …)</dt><dd>the model's probability for it, given everything before</dd></div>
+    <div><dt>log</dt><dd>natural log; adding logs is the same as multiplying probabilities, but safer for tiny numbers</dd></div>
+  </dl>
+  <div class="callout warn"><span class="callout-label">Watch out</span><p>Use low temperature for factual or exact tasks (question answering, code, extraction) and higher temperature for creative tasks. Greedy and beam search pick high-probability text; only sampling adds randomness.</p></div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">07</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>Sub-word tokenizers (BPE, WordPiece, SentencePiece/Unigram) keep common words whole and split rare ones, so nothing is unknown.</li>
+      <li>BPE repeatedly merges the most frequent neighbouring pair; vocabulary = base + merges.</li>
+      <li>Greedy takes the top token each step; beam search keeps B candidates and can find a better whole sentence.</li>
+      <li>Divide logits by T before softmax: T &lt; 1 sharper, T &gt; 1 flatter.</li>
+      <li>Top-k keeps a fixed number of tokens; top-p keeps a set that adapts to how sure the model is.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">08</span>Go deeper</h2>
+  <p>BPE merges, beam search and sampling worked through by hand, every formula in one place, and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" id="ws1" role="group" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: two BPE merges</h4>
+      <p>Corpus: "low" × 5, "lower" × 2, "lowest" × 3.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="The three words drawn as rows of token boxes with their counts. After each merge, neighbouring boxes join into one."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Split into characters: l o w (×5), l o w e r (×2), l o w e s t (×3). Base vocabulary {l, o, w, e, r, s, t}: 7 symbols.</div>
+          <p class="step-why">Every word starts as single characters. The corpus holds 3×5 + 5×2 + 6×3 = 43 symbols.</p></li>
+        <li><div class="step-work">Pair counts: (l, o) = 5 + 2 + 3 = 10, (o, w) = 10, (w, e) = 2 + 3 = 5, (e, r) = 2, (e, s) = 3, (s, t) = 3.</div>
+          <p class="step-why">Each pair is counted once per word, times how often the word appears.</p></li>
+        <li><div class="step-work">Merge 1: (l, o) → "lo" (tied with (o, w) at 10; the first seen wins).</div>
+          <p class="step-why">The most frequent pair becomes one new symbol. Vocabulary: 8. Symbols in the corpus: 43 − 10 = 33.</p></li>
+        <li><div class="step-work">Recount: (lo, w) = 10, (w, e) = 5, (e, s) = 3, (s, t) = 3, (e, r) = 2.</div>
+          <p class="step-why">The old pairs (l, o) and (o, w) are gone. A new pair, (lo, w), appears in every word.</p></li>
+        <li><div class="step-work">Merge 2: (lo, w) → "low". Now low = [low], lower = [low, e, r], lowest = [low, e, s, t].</div>
+          <p class="step-why">"low" is one token. Vocabulary: 7 + 2 = 9. Symbols in the corpus: 33 − 10 = 23.</p></li>
+        <li><div class="step-work">Unseen word "slow" → s + low. No "unknown" token is needed.</div>
+          <p class="step-why">A new word is built from pieces the tokenizer already has. That is the whole point of sub-words.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" id="ws2" role="group" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: beam search with <i>B</i> = 2 beats greedy</h4>
+      <p>After "The": nice 0.5, dog 0.4, car 0.1. After "nice": woman 0.4, house 0.3, guy 0.3. After "dog": has 0.9, runs 0.05, and 0.05. Score = sum of natural logs.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="A tree of next-word choices after The. Kept beams are drawn in orange, dropped ones fade."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Step 1 scores: ln 0.5 = −0.693 (nice), ln 0.4 = −0.916 (dog), ln 0.1 = −2.303 (car).</div>
+          <p class="step-why">Logs turn "multiply probabilities" into "add scores". Closer to 0 is better.</p></li>
+        <li><div class="step-work">Keep the best 2: "The nice" and "The dog". Greedy (<i>B</i> = 1) would keep only "The nice".</div>
+          <p class="step-why">Beam search gives the runner-up a second chance.</p></li>
+        <li><div class="step-work">Extend "nice": woman −0.693 − 0.916 = −1.609; house and guy −0.693 − 1.204 = −1.897.</div>
+          <p class="step-why">Add each next word's log-probability to the running score of its beam.</p></li>
+        <li><div class="step-work">Extend "dog": has −0.916 − 0.105 = −1.022; runs and "and" −0.916 − 2.996 = −3.912.</div>
+          <p class="step-why">"has" is almost certain after "dog" (0.9), so this beam barely loses any score.</p></li>
+        <li><div class="step-work">Keep the best 2 of 6: "The dog has" (−1.022, probability 0.36) and "The nice woman" (−1.609, 0.2).</div>
+          <p class="step-why">The winner is "The dog has". Greedy got "The nice woman": best word first, worse sentence overall. Here we stop after two words; in practice each beam stops when it emits an end-of-sentence token, and the best finished beam (usually length-normalised) wins.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws3-title">
+    <div class="stepper-head">
+      <h4 id="ws3-title">Example 3: temperature, then top-p and top-k</h4>
+      <p>Logits [2, 1, 0]; then probabilities [0.5, 0.2, 0.15, 0.1, 0.05].</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work"><i>T</i> = 1: e<sup>2</sup>, e<sup>1</sup>, e<sup>0</sup> = 7.389, 2.718, 1; sum 11.107; <i>p</i> = [0.665, 0.245, 0.090].</div>
+          <p class="step-why">Plain softmax. This is the reference point.</p></li>
+        <li><div class="step-work"><i>T</i> = 0.5: logits become [4, 2, 0]; 54.60, 7.389, 1; sum 62.99; <i>p</i> = [0.867, 0.117, 0.016].</div>
+          <p class="step-why">Dividing by a small <i>T</i> stretches the gaps, so the top token takes more. Sharper, more predictable.</p></li>
+        <li><div class="step-work"><i>T</i> = 2: logits become [1, 0.5, 0]; 2.718, 1.649, 1; sum 5.367; <i>p</i> = [0.506, 0.307, 0.186].</div>
+          <p class="step-why">A large <i>T</i> squeezes the gaps. Flatter, more random.</p></li>
+        <li><div class="step-work">Top-p, <i>p</i> = 0.8: running totals 0.5, 0.7, 0.85. Keep 3 tokens; divide by 0.85: [0.588, 0.235, 0.176].</div>
+          <p class="step-why">The total first reaches or passes 0.8 at the third token (0.85), so the third token is kept; overshooting 0.8 is fine. Then rescale the survivors to add up to 1.</p></li>
+        <li><div class="step-work">Top-k, <i>k</i> = 2: keep 0.5 and 0.2; divide by 0.7: [0.714, 0.286].</div>
+          <p class="step-why">Top-k always keeps a fixed number, however sure or unsure the model is.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Vocabulary size</h4>
+      <div class="math">vocabulary = base vocabulary + number of merges</div>
+      <dl class="where">
+        <div><dt>base vocabulary</dt><dd>starting symbols: characters or the 256 bytes (plus special tokens)</dd></div>
+        <div><dt>merges</dt><dd>one new token each</dd></div>
+      </dl>
+      <p class="use-when">you size a BPE vocabulary: GPT-2 = 256 + 1 + 50,000 = 50,257.</p>
+    </li>
+    <li class="formula-card">
+      <h4>WordPiece merge score</h4>
+      <div class="math">score(<i>a</i>, <i>b</i>) ≈ freq(<i>ab</i>) / (freq(<i>a</i>) · freq(<i>b</i>))</div>
+      <dl class="where">
+        <div><dt>freq(<i>ab</i>)</dt><dd>how often the pair appears together</dd></div>
+        <div><dt>freq(<i>a</i>), freq(<i>b</i>)</dt><dd>how often each part appears on its own</dd></div>
+      </dl>
+      <p class="use-when">you want pairs that stick together more than chance, not just the most common pair (BERT).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Temperature softmax</h4>
+      <div class="math"><i>p</i><sub><i>i</i></sub> = exp(<i>z</i><sub><i>i</i></sub> / <i>T</i>) / Σ<sub><i>j</i></sub> exp(<i>z</i><sub><i>j</i></sub> / <i>T</i>)</div>
+      <dl class="where">
+        <div><dt><i>z</i><sub><i>i</i></sub></dt><dd>logit of token <i>i</i></dd></div>
+        <div><dt><i>T</i></dt><dd>temperature: below 1 sharper, above 1 flatter</dd></div>
+      </dl>
+      <p class="use-when">you tune how adventurous sampling is: low for code and facts, higher for stories.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Top-k and top-p renormalising</h4>
+      <div class="math"><i>p</i>′<sub><i>i</i></sub> = <i>p</i><sub><i>i</i></sub> / Σ<sub><i>j</i> ∈ kept</sub> <i>p</i><sub><i>j</i></sub></div>
+      <dl class="where">
+        <div><dt>kept (top-k)</dt><dd>the <i>k</i> most likely tokens</dd></div>
+        <div><dt>kept (top-p)</dt><dd>the smallest top set whose total reaches <i>p</i></dd></div>
+      </dl>
+      <p class="use-when">you cut off the unlikely tail before sampling.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Beam score</h4>
+      <div class="math">score(<i>y</i><sub>1</sub> … <i>y</i><sub><i>t</i></sub>) = Σ<sub><i>s</i>=1…<i>t</i></sub> log <i>P</i>(<i>y</i><sub><i>s</i></sub> | <i>y</i><sub>1</sub> … <i>y</i><sub><i>s</i>−1</sub>)</div>
+      <dl class="where">
+        <div><dt><i>y</i><sub><i>s</i></sub></dt><dd>token chosen at step <i>s</i></dd></div>
+        <div><dt>log</dt><dd>natural log; summing logs = multiplying probabilities</dd></div>
+      </dl>
+      <p class="use-when">you rank partial sentences in beam search (Example 2); divide by length to compare different lengths fairly.</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Greedy finds the most likely sentence"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Taking the best word at every step gives the best sentence.</p></div>
+        <div class="mistake-right"><p>Not always. Greedy picks "nice" (0.5) and ends at "The nice woman", 0.2. "The dog has" scores 0.4 × 0.9 = 0.36. Beam search with <i>B</i> = 2 finds it.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Two paths compared as bars: The nice woman with probability 0.2 and The dog has with probability 0.36."></svg>
+        <figcaption>The better first word (nice, 0.5) leads to the worse sentence.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"Higher temperature makes the model smarter"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Raise <i>T</i> to get better answers.</p></div>
+        <div class="mistake-right"><p><i>T</i> only reshapes the same probabilities. At <i>T</i> = 2 the top token drops from 0.665 to 0.506, so the output is more varied, not more correct.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Top-p keeps a fixed number of tokens"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Top-p with <i>p</i> = 0.8 is like top-k with some fixed <i>k</i>.</p></div>
+        <div class="mistake-right"><p>The set size adapts. A confident model may need 1 token to reach 0.8; an unsure one may need dozens. Top-k always keeps exactly <i>k</i>.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Forget to renormalise"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>After top-k with <i>k</i> = 2, sample with 0.5 and 0.2.</p></div>
+        <div class="mistake-right"><p>Those only add to 0.7. Divide by 0.7 to get [0.714, 0.286], which adds to 1.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Sub-words teach the model grammar"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Splitting "playing" into play + ##ing means the tokenizer understands tenses.</p></div>
+        <div class="mistake-right"><p>The split is just frequency statistics. It lets unseen words be built from known pieces; meaning still has to be learned by the embeddings and the model.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="pretraining-finetuning.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Pretraining (BERT/GPT/T5), finetuning &amp; LoRA</span><span class="lead-why">Models trained to predict these tokens over huge text, then adapted to tasks.</span></a></li>
+    <li><a class="lead-card" href="word-embeddings.html"><span class="lead-kicker">Look back</span><span class="lead-title">Word embeddings</span><span class="lead-why">Each token ID picks one row of the embedding table; the vocabulary size sets how many rows.</span></a></li>
+    <li><a class="lead-card" href="loss-functions.html"><span class="lead-kicker">Look back</span><span class="lead-title">Loss functions</span><span class="lead-why">Softmax and cross-entropy: the same softmax that temperature reshapes.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="transformer.html"><small>← Previous</small><span class="title">The Transformer</span></a>
+  <a class="next" href="pretraining-finetuning.html"><small>Next →</small><span class="title">Pretraining (BERT/GPT/T5), finetuning &amp; LoRA</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var SEP = '\u0001';
+
+  /* ================= VIZ 1: BPE ================= */
+  var st = null, lastNew = null;
+  function init(text) {
+    var words = text.toLowerCase().split(/\s+/).filter(Boolean), order = [], cnt = {};
+    words.forEach(function (w) { if (!(w in cnt)) { cnt[w] = 0; order.push(w); } cnt[w]++; });
+    var base = [];
+    order.join('').split('').forEach(function (c) { if (base.indexOf(c) < 0) base.push(c); });
+    return { words: order.map(function (w) { return { w: w, c: cnt[w], t: w.split('') }; }), merges: [], base: base };
+  }
+  function pairs() {
+    var keys = [], m = {};
+    st.words.forEach(function (o) {
+      for (var i = 0; i + 1 < o.t.length; i++) {
+        var k = o.t[i] + SEP + o.t[i + 1];
+        if (!(k in m)) { m[k] = 0; keys.push(k); }
+        m[k] += o.c;
+      }
+    });
+    return keys.map(function (k) { return [k.split(SEP), m[k]]; });
+  }
+  function bestPair() {
+    var b = null; pairs().forEach(function (p) { if (!b || p[1] > b[1]) b = p; }); return b;
+  }
+  function applyMerge(t, a, b) {
+    var o = [];
+    for (var i = 0; i < t.length; i++) {
+      if (i + 1 < t.length && t[i] === a && t[i + 1] === b) { o.push(a + b); i++; } else o.push(t[i]);
+    }
+    return o;
+  }
+  function encode(word) {
+    var t = word.toLowerCase().split('');
+    st.merges.forEach(function (m) { t = applyMerge(t, m[0], m[1]); });
+    return t;
+  }
+  function step1() {
+    var b = bestPair();
+    if (!b) return false;
+    st.merges.push(b[0]);
+    lastNew = b[0][0] + b[0][1];
+    st.words.forEach(function (o) { o.t = applyMerge(o.t, b[0][0], b[0][1]); });
+    draw1('Merged (' + b[0][0] + ', ' + b[0][1] + ') → "' + lastNew + '", which appeared ' + b[1] + ' times.');
+    return true;
+  }
+  function draw1(msg) {
+    var wEl = V.$('#v1-words'); V.clear(wEl);
+    var total = 0;
+    st.words.forEach(function (o) {
+      var row = V.el('div', { 'class': 'bpe-row' }, wEl);
+      V.el('span', { 'class': 'cnt', text: '×' + o.c }, row);
+      o.t.forEach(function (t) { V.el('span', { 'class': 'tok' + (t === lastNew ? ' new' : ''), text: t }, row); });
+      total += o.t.length * o.c;
+    });
+    var ps = pairs().slice().sort(function (a, b) { return b[1] - a[1]; }).slice(0, 6);
+    var tb = V.$('#v1-pairs'); V.clear(tb);
+    ps.forEach(function (p, i) {
+      var tr = V.el('tr', {}, tb);
+      V.el('td', { html: (i === 0 ? '<strong>' : '') + '(' + p[0][0] + ', ' + p[0][1] + ')' + (i === 0 ? '</strong>' : '') }, tr);
+      V.el('td', { 'class': 'num', text: String(p[1]) }, tr);
+    });
+    if (!ps.length) { var tr = V.el('tr', {}, tb); V.el('td', { text: 'none left: every word is one token', colspan: 2 }, tr); }
+    var vEl = V.$('#v1-vocab'); V.clear(vEl);
+    st.base.concat(st.merges.map(function (m) { return m[0] + m[1]; })).forEach(function (t) { V.el('span', { 'class': 'tok' + (t === lastNew ? ' new' : ''), text: t }, vEl); });
+    V.text('#v1-vn', String(st.base.length + st.merges.length));
+    V.text('#v1-m', String(st.merges.length));
+    V.text('#v1-b', String(st.base.length));
+    V.text('#v1-t', String(total));
+    var nw = V.$('#v1-new').value.trim();
+    V.text('#v1-new-out', nw ? encode(nw).join(' · ') : '');
+    var el = V.$('#v1-verdict');
+    V.text(el, msg || (ps.length ? 'Press "Merge once". The next merge will be (' + ps[0][0][0] + ', ' + ps[0][0][1] + ').' : 'Nothing left to merge.'));
+    V.$('#v1-step').disabled = !ps.length;
+  }
+  function reset1() { st = init(V.$('#v1-text').value || 'low'); lastNew = null; draw1(); }
+  V.$('#v1-step').addEventListener('click', function () { step1(); });
+  V.$('#v1-reset').addEventListener('click', reset1);
+  V.$('#v1-text').addEventListener('input', V.debounce(reset1, 250));
+  V.$('#v1-new').addEventListener('input', function () { draw1(V.$('#v1-verdict').textContent); });
+  var DEF = 'low low low low low lower lower lowest lowest lowest';
+  var TRY1 = { ex: [DEF, 0, 'slowest'], 'new': [DEF, 3, 'slowest'], all: [DEF, 20, 'lowest'], th: ['the then there these those that', 0, 'other'] };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY1[b.getAttribute('data-try')];
+      V.$('#v1-text').value = p[0]; V.$('#v1-new').value = p[2];
+      reset1();
+      for (var i = 0; i < p[1]; i++) if (!step1()) break;
+    });
+  });
+  reset1();
+
+  /* ================= VIZ 2: temperature, top-k, top-p ================= */
+  var SETS = {
+    cat: { w: ['mat', 'floor', 'sofa', 'bed', 'chair', 'roof', 'moon', 'banana'], z: [3.0, 2.2, 2.0, 1.6, 1.2, 0.8, -0.5, -1.5] },
+    three: { w: ['A', 'B', 'C'], z: [2, 1, 0] },
+    five: { w: ['t1', 't2', 't3', 't4', 't5'], z: [0.5, 0.2, 0.15, 0.1, 0.05].map(Math.log) }
+  };
+  var svg2 = V.$('#v2-svg');
+  V.attr(svg2, { viewBox: '0 0 640 270' });
+  var s2 = { set: 'cat', T: 1, k: 8, p: 1, tally: null, seed: 1 };
+  function dist() {
+    var S = SETS[s2.set], n = S.z.length;
+    var pT = V.softmax(S.z, s2.T);
+    var idx = V.range(n).sort(function (a, b) { return pT[b] - pT[a]; });
+    var keep = {}, cum = 0;
+    for (var r = 0; r < n; r++) {
+      var i = idx[r];
+      if (r >= s2.k) break;
+      keep[i] = true; cum += pT[i];
+      if (cum >= s2.p - 1e-9) break;
+    }
+    var tot = 0; V.range(n).forEach(function (i) { if (keep[i]) tot += pT[i]; });
+    var fin = pT.map(function (p, i) { return keep[i] ? p / tot : 0; });
+    return { S: S, pT: pT, keep: keep, fin: fin, n: n };
+  }
+  function draw2() {
+    var D = dist();
+    V.clear(svg2);
+    var g = V.svg('g', {}, svg2);
+    var x0 = 40, base = 210, hmax = 170, slot = (640 - x0 - 10) / D.n, bw = Math.min(56, slot * 0.38);
+    [0, 0.5, 1].forEach(function (v) {
+      V.svg('line', { x1: x0, x2: 630, y1: base - hmax * v + 0.5, y2: base - hmax * v + 0.5, 'class': v ? 'grid' : 'ax' }, g);
+      V.svg('text', { x: x0 - 6, y: base - hmax * v + 4, 'text-anchor': 'end', 'class': 'tick', text: V.fmt(v, 1) }, g);
+    });
+    for (var i = 0; i < D.n; i++) {
+      var cx = x0 + slot * i + slot / 2;
+      var h1 = hmax * D.pT[i], h2 = hmax * D.fin[i];
+      V.svg('rect', { x: cx - bw - 1, y: base - h1, width: bw, height: Math.max(h1, 0.5), rx: 2, 'class': D.keep[i] ? 'f-blue' : 'f-line', 'fill-opacity': D.keep[i] ? 0.45 : 1 }, g);
+      if (D.keep[i]) V.svg('rect', { x: cx + 1, y: base - h2, width: bw, height: Math.max(h2, 0.5), rx: 2, 'class': 'f-accent' }, g);
+      V.svg('text', { x: cx, y: base - Math.max(h1, h2) - 6, 'text-anchor': 'middle', 'class': 'tick', text: D.keep[i] ? V.fmt(D.fin[i], 3) : V.fmt(D.pT[i], 3) }, g);
+      V.svg('text', { x: cx, y: base + 18, 'text-anchor': 'middle', 'class': 'lbl-sm', text: D.S.w[i] }, g);
+      if (s2.tally) V.svg('text', { x: cx, y: base + 36, 'text-anchor': 'middle', 'class': 'lbl-mono', text: '×' + (s2.tally[i] || 0) }, g);
+    }
+    V.svg('text', { x: 630, y: 16, 'text-anchor': 'end', 'class': 'lbl-muted', text: 'pale blue: after temperature · orange: final' }, g);
+    var kept = Object.keys(D.keep).length;
+    var top = D.fin.indexOf(Math.max.apply(null, D.fin));
+    V.text('#v2-r1', kept + ' of ' + D.n);
+    V.text('#v2-r2', V.fmt(D.fin[top], 3));
+    V.text('#v2-r3', D.S.w[D.pT.indexOf(Math.max.apply(null, D.pT))]);
+    V.text('#v2-r4', s2.tally ? D.S.w.map(function (w, i) { return s2.tally[i] ? w + ' ' + s2.tally[i] : null; }).filter(Boolean).join(', ') : 'press Sample');
+    var el = V.$('#v2-verdict');
+    V.text(el, s2.T < 0.6 ? 'Low temperature: the top token dominates. Good for factual answers and code.' : s2.T > 1.4 ? 'High temperature: unlikely tokens get a real chance. More creative, more mistakes.' : 'Temperature near 1: the model\'s own probabilities, mostly unchanged.');
+  }
+  function sample() {
+    var D = dist(), rng = V.rng(s2.seed++), tally = {};
+    for (var n = 0; n < 20; n++) {
+      var u = rng(), c = 0;
+      for (var i = 0; i < D.n; i++) { c += D.fin[i]; if (u < c || i === D.n - 1) { if (D.fin[i] > 0) { tally[i] = (tally[i] || 0) + 1; break; } } }
+    }
+    s2.tally = tally; draw2();
+  }
+  function setK(n) { var el = V.$('#v2-k'); el.max = n; }
+  var set2 = V.bindRadios('v2-set', function (v) { s2.set = v; setK(SETS[v].z.length); kS.set(SETS[v].z.length, true); s2.k = SETS[v].z.length; s2.tally = null; draw2(); });
+  var TS = V.bindSlider('#v2-T', { out: '#v2-T-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s2.T = v; s2.tally = null; draw2(); } });
+  var kS = V.bindSlider('#v2-k', { out: '#v2-k-out', fmt: function (v) { return String(v); }, onInput: function (v) { s2.k = v; s2.tally = null; draw2(); } });
+  var pS = V.bindSlider('#v2-p', { out: '#v2-p-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s2.p = v; s2.tally = null; draw2(); } });
+  V.$('#v2-sample').addEventListener('click', sample);
+  var TRY2 = { cold: ['three', 0.5, 3, 1], hot: ['three', 2, 3, 1], topp: ['five', 1, 5, 0.8], topk: ['five', 1, 2, 1], banana: ['cat', 2, 8, 0.9] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY2[b.getAttribute('data-try2')];
+      set2.set(p[0], true); s2.set = p[0]; setK(SETS[p[0]].z.length);
+      TS.set(p[1], true); s2.T = p[1];
+      kS.set(p[2], true); s2.k = p[2];
+      pS.set(p[3], true); s2.p = p[3];
+      s2.tally = null; draw2();
+    });
+  });
+  draw2();
+
+  /* ================= VIZ 3: greedy vs beam ================= */
+  var TREE = { nice: [0.5, { woman: 0.4, house: 0.3, guy: 0.3 }], dog: [0.4, { has: 0.9, runs: 0.05, and: 0.05 }], car: [0.1, { drives: 0.5, is: 0.3, turns: 0.2 }] };
+  var L1 = ['nice', 'dog', 'car'];
+  var svg3 = V.$('#v3-svg');
+  V.attr(svg3, { viewBox: '0 0 640 360' });
+  var s3 = { B: 1, step: 0 };
+  function beams() {
+    var b1 = L1.map(function (w) { return { path: [w], lp: Math.log(TREE[w][0]) }; }).sort(function (a, b) { return b.lp - a.lp; }).slice(0, s3.B);
+    var all2 = [];
+    b1.forEach(function (b) { var ch = TREE[b.path[0]][1]; Object.keys(ch).forEach(function (w) { all2.push({ path: [b.path[0], w], lp: b.lp + Math.log(ch[w]) }); }); });
+    var b2 = all2.sort(function (a, b) { return b.lp - a.lp; }).slice(0, s3.B);
+    return { b1: b1, b2: b2, all2: all2 };
+  }
+  function draw3() {
+    var R = beams();
+    V.clear(svg3);
+    var g = V.svg('g', {}, svg3);
+    var rootX = 40, rootY = 180, x1 = 220, x2 = 440;
+    V.svg('rect', { x: rootX - 30, y: rootY - 16, width: 60, height: 32, rx: 6, 'class': 'node' }, g);
+    V.svg('text', { x: rootX, y: rootY + 5, 'text-anchor': 'middle', 'class': 'lbl', text: 'The' }, g);
+    var y1 = { nice: 60, dog: 180, car: 300 };
+    function kept1(w) { return s3.step >= 1 && R.b1.some(function (b) { return b.path[0] === w; }); }
+    function kept2(a, w) { return s3.step >= 2 && R.b2.some(function (b) { return b.path[0] === a && b.path[1] === w; }); }
+    L1.forEach(function (w) {
+      var k = kept1(w);
+      V.svg('line', { x1: rootX + 30, y1: rootY, x2: x1 - 34, y2: y1[w], 'class': k ? 'curve s-accent' : 'edge' }, g);
+      var lx = (rootX + 30 + x1 - 34) / 2, ly = (rootY + y1[w]) / 2;
+      V.svg('rect', { x: lx - 18, y: ly - 10, width: 36, height: 18, rx: 3, 'class': 'f-surface' }, g);
+      V.svg('text', { x: lx, y: ly + 4, 'text-anchor': 'middle', 'class': 'lbl-mono', text: V.fmt(TREE[w][0], 1) }, g);
+      V.svg('rect', { x: x1 - 34, y: y1[w] - 16, width: 68, height: 32, rx: 6, 'class': k ? 'node focal' : 'node' }, g);
+      V.svg('text', { x: x1, y: y1[w] + 5, 'text-anchor': 'middle', 'class': 'lbl', text: w }, g);
+      var ch = TREE[w][1], names = Object.keys(ch);
+      names.forEach(function (c, i) {
+        var yy = y1[w] - 36 + i * 36, k2 = kept2(w, c), show = s3.step >= 2 && k;
+        V.svg('line', { x1: x1 + 34, y1: y1[w], x2: x2 - 34, y2: yy, 'class': k2 ? 'curve s-accent' : 'edge', 'stroke-opacity': show || s3.step < 2 ? 1 : 0.35 }, g);
+        var mx2 = x2 - 80, my2 = y1[w] + (yy - y1[w]) * (mx2 - x1 - 34) / (x2 - 34 - x1 - 34);
+        V.svg('rect', { x: mx2 - 18, y: my2 - 9, width: 36, height: 17, rx: 3, 'class': 'f-surface' }, g);
+        V.svg('text', { x: mx2, y: my2 + 4, 'text-anchor': 'middle', 'class': 'tick', text: V.fmt(ch[c], 2) }, g);
+        V.svg('rect', { x: x2 - 34, y: yy - 13, width: 68, height: 26, rx: 5, 'class': k2 ? 'node focal' : 'node soft' }, g);
+        V.svg('text', { x: x2, y: yy + 5, 'text-anchor': 'middle', 'class': 'lbl-sm', text: c }, g);
+        if (show) {
+          var lp = Math.log(TREE[w][0]) + Math.log(ch[c]);
+          V.svg('text', { x: x2 + 42, y: yy + 5, 'class': 'lbl-mono', text: 'log ' + V.fmt(lp, 3) }, g);
+        }
+      });
+    });
+    V.text('#v3-r1', String(s3.step));
+    var cur = s3.step === 0 ? [] : s3.step === 1 ? R.b1 : R.b2;
+    V.text('#v3-r2', cur.length ? cur.map(function (b) { return b.path.join(' ') + ' (' + V.fmt(Math.exp(b.lp), 2) + ')'; }).join('; ') : '"The"');
+    var el = V.$('#v3-verdict');
+    if (s3.step < 2) { V.text('#v3-r3', '—'); el.className = 'verdict'; V.text(el, s3.step === 0 ? 'Press Step to extend the sentence by one word.' : (s3.B === 1 ? 'Greedy keeps only "nice" (0.5). "dog" (0.4) is thrown away for good.' : 'Beam width ' + s3.B + ' keeps the top ' + s3.B + ' first words, including "dog".')); }
+    else {
+      var best = R.b2[0];
+      V.text('#v3-r3', 'The ' + best.path.join(' ') + ' (' + V.fmt(Math.exp(best.lp), 2) + ', log ' + V.fmt(best.lp, 3) + ')');
+      el.className = 'verdict ' + (best.path[0] === 'dog' ? 'good' : 'bad');
+      V.text(el, best.path[0] === 'dog' ? 'Beam search found "The dog has" (0.36): a weaker first word led to a much stronger second word.' : 'Greedy ends with "The nice woman" (0.2). The better sentence "The dog has" (0.36) was never explored.');
+    }
+    V.$('#v3-step').disabled = s3.step >= 2;
+  }
+  var B3 = V.bindSlider('#v3-B', { out: '#v3-B-out', fmt: function (v) { return String(v); }, onInput: function (v) { s3.B = v; s3.step = 0; draw3(); } });
+  V.$('#v3-step').addEventListener('click', function () { if (s3.step < 2) { s3.step++; draw3(); } });
+  V.$('#v3-reset').addEventListener('click', function () { s3.step = 0; draw3(); });
+  V.$$('[data-try3]').forEach(function (b) {
+    b.addEventListener('click', function () { B3.set(+b.getAttribute('data-try3')); });
+  });
+  draw3();
+})();
+/* ================= GO DEEPER: worked-example steppers and mistake picture ================= */
+(function () {
+  'use strict';
+
+  /* ---- Example 1: BPE merges as token boxes ---- */
+  var WORDS = [['low', 5], ['lower', 2], ['lowest', 3]];
+  function split(w, merges) {
+    var t = w.split('');
+    merges.forEach(function (m) {
+      var out = [];
+      for (var i = 0; i < t.length; i++) {
+        if (i + 1 < t.length && t[i] === m[0] && t[i + 1] === m[1]) { out.push(m[0] + m[1]); i++; } else out.push(t[i]);
+      }
+      t = out;
+    });
+    return t;
+  }
+  var STATE = [[], [], [['l', 'o']], [['l', 'o']], [['l', 'o'], ['lo', 'w']], [['l', 'o'], ['lo', 'w']]];
+  var HIL = ['', 'lo', 'lo', 'low', 'low', 'low'];
+  var svgA = V.$('#ws1-svg');
+  V.attr(svgA, { viewBox: '0 0 320 230' });
+  var gA = V.svg('g', {}, svgA);
+  function drawA(i) {
+    V.clear(gA);
+    var rows = WORDS.slice();
+    if (i === 5) rows = rows.concat([['slow', 0]]);
+    var total = 0;
+    rows.forEach(function (wc, r) {
+      var toks = split(wc[0], STATE[i]), x = 14, y = 20 + r * 50;
+      if (wc[1]) total += toks.length * wc[1];
+      toks.forEach(function (t) {
+        var w = 16 + 10 * t.length, hot = (i === 1 || i === 3) ? false : t === HIL[i];
+        V.svg('rect', { x: x, y: y, width: w, height: 30, rx: 4, 'class': hot ? 'node focal' : 'node' }, gA);
+        V.svg('text', { x: x + w / 2, y: y + 20, 'text-anchor': 'middle', 'class': 'lbl-mono', text: t }, gA);
+        x += w + 4;
+      });
+      V.svg('text', { x: 306, y: y + 20, 'text-anchor': 'end', 'class': 'lbl-sm', text: wc[1] ? '× ' + wc[1] : 'new word' }, gA);
+    });
+    var vocab = 7 + STATE[i].length;
+    V.text('#ws1-cap', 'vocabulary ' + vocab + ', symbols in corpus ' + total);
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Example 2: beam tree ---- */
+  var TREE = [['nice', 0.5, [['woman', 0.4], ['house', 0.3], ['guy', 0.3]]], ['dog', 0.4, [['has', 0.9], ['runs', 0.05], ['and', 0.05]]], ['car', 0.1, [['drives', 0.5], ['is', 0.3], ['turns', 0.2]]]];
+  var svgB = V.$('#ws2-svg');
+  V.attr(svgB, { viewBox: '0 0 320 230' });
+  var gB = V.svg('g', {}, svgB);
+  // per step: which first words are kept, which leaves are scored, which leaves are kept
+  var KEEP1 = [[], ['nice', 'dog'], ['nice', 'dog'], ['nice', 'dog'], ['nice', 'dog']];
+  var SHOW2 = [[], [], ['nice'], ['nice', 'dog'], ['nice', 'dog']];
+  function drawB(i) {
+    V.clear(gB);
+    var rx = 34, ry = 115, x1 = 130, x2 = 228;
+    V.svg('text', { x: rx, y: ry + 4, 'text-anchor': 'middle', 'class': 'lbl', text: 'The' }, gB);
+    var leaves = [];
+    TREE.forEach(function (n, a) {
+      var y1 = 40 + a * 75, kept = KEEP1[i].indexOf(n[0]) >= 0, s1 = Math.log(n[1]);
+      V.svg('line', { x1: rx + 18, y1: ry, x2: x1 - 4, y2: y1, 'class': 'curve thin ' + (kept ? 's-accent' : 's-line') }, gB);
+      V.svg('text', { x: x1, y: y1 + 4, 'class': kept ? 'lbl' : 'lbl-muted', text: n[0] + ' ' + V.fmt(s1, 3) }, gB);
+      if (SHOW2[i].indexOf(n[0]) < 0) return;
+      n[2].forEach(function (c, b) {
+        var y2 = y1 - 22 + b * 22, sc = s1 + Math.log(c[1]);
+        leaves.push({ name: n[0] + ' ' + c[0], sc: sc, y: y2, x1: x1 + 76, y1: y1 });
+      });
+    });
+    var best = leaves.slice().sort(function (p, q) { return q.sc - p.sc; }).slice(0, 2).map(function (l) { return l.name; });
+    leaves.forEach(function (l) {
+      var kept = i === 4 && best.indexOf(l.name) >= 0;
+      V.svg('line', { x1: l.x1, y1: l.y1, x2: x2 - 4, y2: l.y - 4, 'class': 'curve thin ' + (kept ? 's-accent' : 's-line') }, gB);
+      V.svg('text', { x: x2, y: l.y, 'class': kept ? 'lbl-sm' : 'lbl-muted', 'font-weight': kept ? 700 : null, text: l.name.split(' ')[1] + ' ' + V.fmt(l.sc, 3) }, gB);
+    });
+    var cap = ['step 1: three scores', 'kept: The nice, The dog', 'extended "nice"', 'extended "dog"', 'best: The dog has (−1.022)'][i];
+    V.text('#ws2-cap', cap);
+  }
+  V.stepper('#ws2', { onStep: drawB });
+
+  /* ---- Mistake picture: greedy vs beam result ---- */
+  var m = V.$('#mk1-svg');
+  V.attr(m, { viewBox: '0 0 420 150' });
+  [['The nice woman (greedy)', 0.5 * 0.4, 'f-muted'], ['The dog has (beam, B = 2)', 0.4 * 0.9, 'f-accent']].forEach(function (r, k) {
+    var y = 30 + k * 60, w = 600 * r[1];
+    V.svg('text', { x: 10, y: y - 6, 'class': 'lbl-sm', text: r[0] }, m);
+    V.svg('rect', { x: 10, y: y, width: w, height: 22, rx: 3, 'class': r[2] }, m);
+    V.svg('text', { x: 16 + w, y: y + 16, 'class': 'lbl-sm', text: 'P = ' + V.fmt(r[1], 2) }, m);
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,806 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI code completion · System design</title>
+<meta name="description" content="Design an AI code completion assistant, answered as you would say it in a 45-minute round: a sub-300 ms latency budget, fill-in-the-middle prompts, repo context, debouncing and cancellation, a model cascade, telemetry and privacy.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+<style>
+.sd-spine{margin:1.6rem 0 .75rem;padding:14px 18px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--radius);background:var(--surface)}
+.sd-spine ol{margin:.5rem 0 .7rem;padding-left:1.5rem}
+.sd-spine li{margin:.25rem 0}
+.sd-spine .ph{font-size:.72rem;font-weight:600;color:var(--muted);margin-left:.35rem;white-space:nowrap}
+.sd-spine .depth-note{font-size:.9rem;color:var(--muted);margin:0}
+.sd-words{margin:.5rem 0 .6rem;padding:8px 12px;list-style:none;border:1px dashed var(--line-strong);border-radius:var(--radius-sm);font-size:.88rem;color:var(--ink-2)}
+.sd-words li{margin:.2rem 0}
+.sd-words b{color:var(--ink)}
+.sd-words-label{display:block;font-size:.72rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-top:.4rem}
+.depth-rule{display:flex;align-items:center;gap:12px;margin:1.25rem 0 1.5rem;font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.depth-rule::before,.depth-rule::after{content:"";flex:1;border-top:1px dashed var(--line-strong)}
+.nd{font-size:.72rem;font-weight:600;color:var(--gold);background:var(--gold-soft);border-radius:var(--radius-sm);padding:1px 6px}
+.depth-tag{font-size:.68rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border:1px solid var(--line-strong);border-radius:var(--radius-sm);padding:1px 6px;margin-left:.4rem;vertical-align:middle}
+.sd-push{list-style:none;padding:0;margin:0;display:grid;gap:12px}
+.sd-push li{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);padding:12px 16px}
+.sd-push .pq{font-weight:650;margin:0 0 .35rem}
+.sd-push .pa{margin:0;color:var(--ink-2)}
+</style>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">AI code completion</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+<header class="hero">
+  <p class="kicker">System design · AI-era design 7 of 16</p>
+  <h1>Design an AI code completion assistant</h1>
+  <p class="big-idea">Ghost text that arrives late is ignored. The whole design is a <em>latency budget of about 300 ms</em>, spent on a small model, a tight prompt, and never computing a suggestion nobody will see.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: mid to senior</span><span>Uses: <a href="autocomplete.html">autocomplete</a>, <a href="caching.html">caching</a>, <a href="llm-gateway.html">LLM gateway</a>, <a href="rag-system.html">RAG</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design an AI code completion feature for an IDE. As the developer types, it shows a grey suggestion of the next few lines, which they accept with Tab. It should feel instant and use context from the rest of the repository.</p>
+    <p class="sd-q-meta">Looks like search autocomplete with a model behind it. The difference is a 300 ms budget with a GPU in the middle.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Can you build a latency budget, line by line, and design to it?</li>
+      <li>Do you avoid wasted work: debounce, cancellation, reusing a suggestion the user is typing through?</li>
+      <li>Can you pick context under a token budget, and measure quality with real acceptance data, while respecting code privacy?</li>
+    </ul>
+  </div>
+</section>
+
+<section class="sd-sec" id="spine" aria-labelledby="h-spine">
+  <div class="sd-spine">
+    <span class="sd-label" id="h-spine">The spine: the 12 lines to actually say, in order</span>
+    <span class="sd-words-label">Words you need first</span>
+    <ul class="sd-words">
+      <li><b>FIM</b>: fill-in-the-middle: the prompt is <code>&lt;PRE&gt;</code> prefix <code>&lt;SUF&gt;</code> suffix <code>&lt;MID&gt;</code>, and the model was trained to write the middle.</li>
+      <li><b>Debounce</b>: wait until typing pauses before sending a request.</li>
+      <li><b>TTFT</b>: time to first token: how long until the model starts answering.</li>
+      <li><b>Prefix cache</b>: KV cache of an identical prompt start, kept on the GPU, so that part of prefill is skipped.</li>
+    </ul>
+    <ol>
+      <li>Scope: inline completions in the IDE. Target: a suggestion within about 300 ms of the pause. <span class="ph">clarify</span></li>
+      <li>Scale: 1 million daily developers, about 400 requests each, so about 14,000 requests a second at peak. <span class="ph">estimate</span></li>
+      <li>The IDE plugin waits about 75 ms after the last key before it sends anything. <span class="ph">design</span></li>
+      <li>A new key cancels the request in flight, so the GPU stops work nobody will see. <span class="ph">design</span></li>
+      <li>If the user types the start of the suggestion, I keep showing the rest. No new request. <span class="ph">deep dive</span></li>
+      <li>The prompt is fill-in-the-middle: code before the cursor, code after it, and a few related snippets. <span class="ph">deep dive</span></li>
+      <li>Snippets come from open tabs and imports, picked by similarity, inside a budget of about 2,000 tokens. <span class="ph">deep dive</span></li>
+      <li>A small model, 1-3 billion parameters, serves every keystroke. A larger model handles multi-line and chat. <span class="ph">design</span></li>
+      <li>Sticky routing per developer keeps the prompt prefix cached on the GPU, so most prefill is skipped. <span class="ph">deep dive</span></li>
+      <li>Output is trimmed to the end of the block and never repeats the code after the cursor. <span class="ph">deep dive</span></li>
+      <li>I measure acceptance, and how much accepted code is still there 30 seconds later. <span class="ph">trade-offs</span></li>
+      <li>Privacy: no prompt logging by default, secrets filtered on the laptop, no training without consent. <span class="ph">trade-offs</span></li>
+    </ol>
+    <p class="depth-note">Everything below the spine is depth. Say the spine first, then open the part the interviewer digs into.</p>
+  </div>
+</section>
+
+<p class="depth-rule">Depth below</p>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Let me scope it to inline completion first, since that's the latency-critical part.</p>
+      <ul class="req">
+        <li><b>F1</b> Inline suggestions as the developer types: single line, and multi-line blocks such as a function body.</li>
+        <li><b>F2</b> Use context beyond the current file: open tabs, imported code, and optionally the whole repository.</li>
+        <li><b>F3</b> Accept with Tab, accept a word, or dismiss by typing something else.</li>
+        <li><b>F4</b> Telemetry: shown, accepted, and kept, so we can compare models.</li>
+        <li><b>F5</b> Enterprise controls: no retention of code, no training on customer code, admin opt-outs.</li>
+        <li class="out"><b>—</b> Out of scope for now: chat, agent mode, code review. I'll mention where they plug in.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> <span class="hl">Latency: p50 about 200 ms, p95 under 400 ms from pause to ghost text.</span></li>
+        <li><b>N2</b> Scale: <strong>1 million daily active developers</strong>, many regions.</li>
+        <li><b>N3</b> Quality: measured by acceptance and retention, not offline scores alone.</li>
+        <li><b>N4</b> Cost: GPU time per developer must stay well under the price of a seat.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>N1 drives everything: model size, prompt size, regions, even the client logic.</li>
+        <li><b>Draw now</b>"300 ms" in big letters at the top of the board.</li>
+        <li><b>Seniority signal</b>Defining quality as acceptance plus retention, from the start.</li>
+        <li><b>Common mistake</b>Designing chat. Inline completion is a different, much tighter problem.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Load, GPUs and the latency budget</h2><span class="phase-time">min 5-10</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Two tables: load and GPUs, then the latency budget.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Day = 86,400 s, peak = 3 × average. 400 requests per developer per day after debouncing. Prompt ≈ 2,000 tokens, output ≈ 40 tokens. A 3B model on one H100-class GPU: prefill ≈ 66k tokens/s (990 TFLOPS × 40% utilisation ÷ 2 × 3 B FLOPs per token), batched decode ≈ 3,000-6,000 tokens/s. GPU ≈ $2.5/hour. All rough.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Requests, average</td><td>1 M × 400 ÷ 86,400</td><td>≈ 4,600 /s</td></tr>
+            <tr><td>Requests, peak</td><td>4,630 × 3</td><td>≈ 14,000 /s</td></tr>
+            <tr><td>Prefill tokens, peak</td><td>13,900 × 2,000</td><td>≈ 28 M /s</td></tr>
+            <tr><td>Prefill GPUs, no reuse</td><td>27.8 M ÷ 66k</td><td>≈ 420</td></tr>
+            <tr><td>Prefill GPUs, 70% prefix reuse</td><td>420 × 0.3</td><td>≈ 125</td></tr>
+            <tr><td>Decode tokens, peak</td><td>13,900 × 40</td><td>≈ 560k /s</td></tr>
+            <tr><td>Decode GPUs</td><td>556k ÷ 3,000-6,000</td><td>≈ 90-185</td></tr>
+            <tr class="total"><td>GPUs at peak</td><td>125 + 90-185</td><td>≈ 220-310</td></tr>
+            <tr><td>GPU cost per developer</td><td>300 × $2.5 × 24 × 30 ÷ 1 M</td><td>≈ $0.54 /month</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The big lever is <strong>prefix reuse</strong>. Consecutive requests from one developer share most of the prompt. If the same GPU still holds that prefix's KV cache, prefill drops by about 70%. That cuts the fleet by 300 GPUs.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Latency budget from the developer's pause to ghost text, p50, rough. Decode at ≈ 6 ms per token for a 3B model in a busy batch.</caption>
+          <thead><tr><th scope="col">Stage</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Debounce</td><td>wait after last key</td><td>75 ms</td></tr>
+            <tr><td>Context + prompt on laptop</td><td>local index, cached</td><td>10 ms</td></tr>
+            <tr><td>Network round trip</td><td>nearest region</td><td>40 ms</td></tr>
+            <tr><td>Gateway, auth, routing</td><td>in memory</td><td>5 ms</td></tr>
+            <tr><td>Queue wait</td><td>continuous batching</td><td>10 ms</td></tr>
+            <tr><td>Prefill</td><td>2,000 tokens, mostly cached</td><td>20 ms</td></tr>
+            <tr><td>Decode</td><td>16 tokens × 6 ms</td><td>96 ms</td></tr>
+            <tr><td>Post-process + render</td><td>trim, show</td><td>5 ms</td></tr>
+            <tr class="total"><td>Total</td><td>sum</td><td>≈ 260 ms</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Decode is the biggest piece. So I cap single-line suggestions at about 16 tokens and stream multi-line ones. A 70B model fails this budget: even on 8 GPUs, 2,000 tokens of prefill is about 90 ms, and each token is still about 10-20 ms. At 16 tokens plus prefill, that misses 300 ms.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>The budget table is the answer's backbone. Every later choice points back to a row.</li>
+        <li><b>Draw now</b>A horizontal bar split into the eight stages, decode the widest.</li>
+        <li><b>Seniority signal</b>Computing prefill from FLOPs, and naming prefix reuse as the biggest cost lever.</li>
+        <li><b>Common mistake</b>"Use the best model." Model size is set by the budget, not by taste.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The API contract</h2><span class="phase-time">min 10-13</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>One streaming completion call over HTTP/2, plus a telemetry call. HTTP/2 lets the client cancel one stream without closing the connection.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>Completion and telemetry</figcaption>
+        <pre><code>POST /v1/completions                         // HTTP/2, one long-lived connection
+Authorization: Bearer &lt;device token&gt;
+{ "request_id": "c-81f2", "session": "dev-1:calc.py", "language": "python",
+  "prefix": "...code before cursor...", "suffix": "...code after cursor...",
+  "snippets": [{"path": "utils.py", "text": "def add(a, b): ..."}],
+  "mode": "line",                            // line | block
+  "max_tokens": 16 }
+
+HTTP/1.1 200 OK                              // streamed; client sends RST_STREAM to cancel
+data: {"text": "return a"}
+data: {"text": " + b", "done": true, "model": "fim-3b@12"}
+
+POST /v1/telemetry                           // batched every 30 s, no code content
+[{"request_id": "c-81f2", "event": "shown", "latency_ms": 214},
+ {"request_id": "c-81f2", "event": "accepted", "chars": 12},
+ {"request_id": "c-81f2", "event": "retained_30s", "ratio": 1.0}]</code></pre>
+      </figure>
+      <p>The client builds most of the prompt, because it has the files. The server finalises it and adds repository context if the tenant enabled it.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>Cancellation is part of the protocol, not an afterthought.</li>
+        <li><b>Draw now</b>Two lines: completions (stream, cancel), telemetry (batched, content-free).</li>
+        <li><b>Seniority signal</b>Keeping code out of telemetry by design.</li>
+        <li><b>Common mistake</b>A new TLS connection per keystroke. The handshake alone eats 50-100 ms.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">What we store, and what we don't</h2><span class="phase-time">min 13-16</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>The main design choice here is what <strong>not</strong> to store. Prompts and completions are processed in memory and dropped.</p>
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>Stored data: telemetry and the optional repo index</figcaption>
+        <pre><code>-- Telemetry (ClickHouse): content-free, about 160 GB/day at 800 M events of 200 B
+CREATE TABLE completion_events (
+  ts DateTime, tenant String, user_hash String, request_id String,
+  model String, language String, mode String,      -- line | block
+  event String,                                     -- shown | accepted | dismissed | retained_30s
+  latency_ms UInt16, chars UInt16, experiment String
+) ENGINE = MergeTree ORDER BY (tenant, ts);
+
+-- Optional server-side repo index (tenant opted in), per tenant, encrypted at rest
+CREATE TABLE code_chunks (
+  tenant TEXT, repo TEXT, commit_sha TEXT, path TEXT, start_line INT,
+  symbols TEXT[],                 -- defined names, for exact lookups
+  embedding VECTOR(768),          -- code embedding model
+  PRIMARY KEY (tenant, repo, path, start_line)
+);</code></pre>
+      </figure>
+      <p>The local index on the laptop is just in memory: symbols and recently edited windows for open files. It rebuilds in seconds.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>Enterprise buyers ask "do you store my code?" first. Have a crisp no.</li>
+        <li><b>Draw now</b>Two boxes: telemetry (no code), repo index (opt-in, per tenant).</li>
+        <li><b>Seniority signal</b>Hashing user ids in telemetry and partitioning by tenant.</li>
+        <li><b>Common mistake</b>Logging prompts "for debugging". That is a data breach waiting to happen.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+
+  <div class="beat full">
+    <div class="say">
+      <p>Half of this design runs on the laptop. I'll start there, then go to the region, then the models.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">AI code completion: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 136 880 316" role="img" aria-label="On the developer laptop, the editor sends key events to a context engine, which feeds a prompt builder. The prompt goes over HTTP/2 to an edge gateway in the nearest region, then to a completion service, which sends every request to a small fill-in-the-middle model and multi-line or chat requests to a large model. The completion service can add snippets from a server-side repo index. The ghost text streams back to the laptop. Content-free telemetry goes from the laptop to a telemetry stream and on to analytics.">
+      <g data-step="1">
+        <g class="sd-zone" transform="translate(16 150)"><rect width="248" height="176" rx="8"/><text x="10" y="18">Developer laptop · IDE plugin</text></g>
+        <g class="sd-client" transform="translate(28 180)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Editor</text><text class="sd-ts" x="52" y="40">debounce 75 ms</text></g>
+        <g class="sd-svc" transform="translate(148 180)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Context</text><text class="sd-ts" x="52" y="40">tabs · symbols</text></g>
+        <g class="sd-svc" transform="translate(88 256)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Prompt builder</text><text class="sd-ts" x="60" y="40">FIM · 2k tokens</text></g>
+        <path class="sd-arrow" d="M132 206 H148"/>
+        <path class="sd-arrow" d="M200 232 V256"/>
+        <g class="sd-num" transform="translate(140 194)"><circle r="8"/><text>1</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-lb" transform="translate(304 256)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Edge gateway</text><text class="sd-ts" x="60" y="40">auth · HTTP/2</text></g>
+        <g class="sd-svc" transform="translate(464 256)"><rect width="136" height="52" rx="6"/><text class="sd-t" x="68" y="23">Completion svc</text><text class="sd-ts" x="68" y="40">filters · cascade</text></g>
+        <path class="sd-arrow focal" d="M208 274 H304"/>
+        <text class="sd-elabel mid" x="270" y="266">prompt</text>
+        <path class="sd-arrow focal" d="M424 282 H464"/>
+        <g class="sd-num" transform="translate(226 262)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(444 270)"><circle r="9"/><text>3</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc focal" transform="translate(656 256)"><rect width="148" height="52" rx="6"/><text class="sd-t" x="74" y="23">Small FIM model</text><text class="sd-ts" x="74" y="40">1-3B · vLLM</text></g>
+        <g class="sd-svc" transform="translate(656 148)"><rect width="148" height="52" rx="6"/><text class="sd-t" x="74" y="23">Large model</text><text class="sd-ts" x="74" y="40">multi-line · chat</text></g>
+        <path class="sd-arrow focal" d="M600 282 H656"/>
+        <path class="sd-arrow" d="M560 256 V174 H656"/>
+        <text class="sd-elabel start" x="568" y="214">block / chat</text>
+        <text class="sd-ann" x="656" y="326">sticky per developer: prefix KV cache hits</text>
+        <path class="sd-arrow reply focal" d="M304 296 H208"/>
+        <text class="sd-elabel mid" x="272" y="316">ghost text</text>
+        <g class="sd-num" transform="translate(628 270)"><circle r="9"/><text>4</text></g>
+        <g class="sd-num" transform="translate(226 312)"><circle r="9"/><text>5</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-store" transform="translate(656 346)"><path d="M0 12 V56 A74 12 0 0 0 148 56 V12"/><ellipse cx="74" cy="12" rx="74" ry="12"/><text class="sd-t" x="74" y="40">Repo index</text><text class="sd-ts" x="74" y="56">embeddings · tenant</text></g>
+        <path class="sd-arrow" d="M580 308 V380 H656"/>
+        <text class="sd-elabel start" x="588" y="346">snippets</text>
+      </g>
+      <g data-step="5">
+        <g class="sd-queue" transform="translate(304 396)"><rect width="140" height="44" rx="6"/><line x1="112" y1="8" x2="112" y2="36"/><line x1="122" y1="8" x2="122" y2="36"/><line x1="132" y1="8" x2="132" y2="36"/><text class="sd-t" x="56" y="20">Telemetry</text><text class="sd-ts" x="56" y="35">no code</text></g>
+        <g class="sd-svc" transform="translate(468 396)"><rect width="104" height="44" rx="6"/><text class="sd-t" x="52" y="20">Analytics</text><text class="sd-ts" x="52" y="35">accept · A/B</text></g>
+        <path class="sd-arrow async" d="M60 326 V418 H304"/>
+        <text class="sd-elabel mid" x="180" y="410">shown · accepted · kept</text>
+        <path class="sd-arrow async" d="M444 418 H468"/>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="On the laptop"><b>On the laptop.</b> (1) The editor debounces keys. The context engine keeps symbols and recent windows of open files. The prompt builder assembles a fill-in-the-middle prompt within about 2,000 tokens.</li>
+      <li data-title="Into the region"><b>Into the region.</b> (2) The prompt goes over a warm HTTP/2 connection to the nearest region's edge gateway. (3) The completion service applies filters and picks a model.</li>
+      <li data-title="The model cascade"><b>The model cascade.</b> (4) Every keystroke request goes to a small FIM model on vLLM, routed sticky per developer so the prefix cache hits. Block and chat requests go to a large model. (5) Text streams back as ghost text.</li>
+      <li data-title="Repo context"><b>Repo context.</b> For tenants that opt in, the service adds snippets from a server-side repo index, prefetched when a file opens, not per keystroke.</li>
+      <li data-title="Telemetry"><b>Telemetry.</b> The plugin batches content-free events: shown, accepted, kept after 30 seconds. Analytics turns them into acceptance by model and experiment.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / reply</li><li><i class="focal"></i>hot path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>One keystroke, end to end. The developer types <code>ret</code> and pauses. 75 ms later the plugin builds the prompt from the current file and two snippets from <code>utils.py</code>.</p>
+      <p>The request reaches the region in about 20 ms. The router sends it to the same GPU as this developer's last request. Its KV cache already holds most of the prefix, so prefill is a few milliseconds.</p>
+      <p>The model streams <code>urn a + b</code>. The plugin trims it and shows it. Around 260 ms in total.</p>
+      <p>For serving, I'd use <strong>vLLM</strong> or <strong>SGLang</strong>, for continuous batching and automatic prefix caching. TensorRT-LLM is an option if we want the last 20-30% of throughput on NVIDIA hardware.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Narrating with milliseconds ties the diagram back to the budget table.</li>
+        <li><b>Draw now</b>The laptop as a dashed box. Most candidates forget the client is half the system.</li>
+        <li><b>Seniority signal</b>Sticky routing for prefix cache hits: a routing decision that saves GPUs.</li>
+        <li><b>Common mistake</b>Putting a vector search in the per-keystroke path. It blows the budget.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Three hard parts: <strong>not wasting requests</strong>, <strong>context under a token budget</strong>, and <strong>the model cascade with quality measurement</strong>. Which first? <span class="stage">If no preference, start with requests.</span></p>
+      <h3>Deep dive A: debounce, cancel, typed-through <span class="depth-tag">depth</span></h3>
+      <p>People type 5-10 characters a second. Sending a request per key would multiply our GPU bill by 5 or more. Three client rules stop that.</p>
+      <ol>
+        <li><strong>Debounce.</strong> Wait about 75 ms after the last key. Fast typing sends nothing.</li>
+        <li><strong>Cancel.</strong> A key that arrives while a request is in flight cancels it. The server aborts generation and frees the batch slot.</li>
+        <li><strong>Typed-through.</strong> If the user types characters that match the start of the shown suggestion, I shrink the suggestion. No new request.</li>
+      </ol>
+      <p>Why 75 ms and not 150? The budget below is about 260 ms with 75 ms of debounce; 150 ms would push p50 past 300 ms. 75 ms still skips most keys inside a fast burst, and cancel plus typed-through catch the rest. I'd A/B test 50, 75 and 100 ms on acceptance per GPU-second.</p>
+      <p><strong>Say-it version</strong> (in a 45-minute HLD round, say these four words and write the code only if asked): debounce, cancel, reuse the ghost, drop stale results.</p>
+      <p>The server adds two more. <strong>Sticky routing</strong> by session, so the prefix cache hits. And a short-lived <strong>result cache</strong> keyed by a hash of the prompt, for undo and re-type patterns.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard version: <code>trigger.py</code> · the core to write first</figcaption>
+        <pre><code>DEBOUNCE_MS = 75
+
+class Trigger:
+    """IDE side: debounce keys, cancel stale requests, keep a ghost the user types through."""
+    def __init__(self, send, cancel) -&gt; None:
+        self.send, self.cancel = send, cancel
+        self.prefix, self.ghost, self.inflight, self.due = "", "", None, None
+    def on_key(self, now_ms: int, prefix: str) -&gt; None:
+        typed = prefix[len(self.prefix):] if prefix.startswith(self.prefix) else None
+        self.prefix = prefix
+        if typed and self.ghost.startswith(typed) and self.ghost != typed:
+            self.ghost = self.ghost[len(typed):]          # typed through: no new request
+            return
+        self.ghost = ""
+        if self.inflight is not None:
+            self.cancel(self.inflight)                    # server aborts, GPU slot freed
+            self.inflight = None
+        self.due = now_ms + DEBOUNCE_MS                   # restart the timer on every key
+    def on_tick(self, now_ms: int) -&gt; None:
+        if self.due is not None and now_ms &gt;= self.due:
+            self.inflight, self.due = self.send(self.prefix), None
+    def on_result(self, req_id, prefix: str, text: str) -&gt; None:
+        if req_id == self.inflight and prefix == self.prefix:     # drop stale answers
+            self.ghost, self.inflight = text, None</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Quick check: <code>trigger_check.py</code> · save next to trigger.py, run <code>python3 trigger_check.py</code></figcaption>
+        <pre><code>from trigger import Trigger
+
+sent, cancelled = [], []
+t = Trigger(lambda p: sent.append(p) or len(sent), cancelled.append)   # request ids 1, 2, ...
+t.on_key(0, "ret"); t.on_tick(74); assert sent == []          # debounce: nothing before +75 ms
+t.on_tick(75); assert sent == ["ret"]                          # fires at +75 ms
+t.on_key(80, "retx"); assert cancelled == [1]                  # a new key cancels the request in flight
+t.on_result(1, "ret", "urn a"); assert t.ghost == ""           # stale result dropped
+t.on_tick(155); t.on_result(2, "retx", "yz"); assert t.ghost == "yz"
+t.on_key(200, "retxy"); assert t.ghost == "z" and len(sent) == 2   # typed through: no new request
+print("trigger ok")</code></pre>
+      </figure>
+      <details class="more">
+        <summary>Full runnable file: completion_sim.py (virtual-time simulation: trigger, FIM prompt, snippets, post-processing, prefix-cache estimate, telemetry)</summary>
+        <figure class="sd-code" data-lang="python" data-collapse="60">
+          <figcaption>completion_sim.py · runnable: <code>python3 completion_sim.py</code> (FakeCodeModel; deterministic, no sleeps)</figcaption>
+          <pre><code>"""Code completion, client and server, in virtual time (deterministic, no sleeps):
+debounce, cancellation, typed-through reuse, a fill-in-the-middle prompt built
+from the cursor plus snippets of open files, post-processing, a prefix-cache
+estimate on the server, and acceptance telemetry. FakeCodeModel only."""
+from __future__ import annotations
+
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+
+DEBOUNCE_MS = 75
+MODEL_MS = 120                       # queue + prefill + ~15 tokens of decode, small model
+PROMPT_BUDGET = 2048                 # tokens; the cursor window always wins
+WINDOW = 12                          # lines per snippet window
+
+
+def tokens(text: str) -&gt; int:
+    return max(1, len(text) // 4)    # stand-in for the model's tokenizer (≈ 4 chars/token)
+
+
+# ---------- context: snippets from open files (Jaccard over identifiers) ----------
+IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def jaccard(a: set[str], b: set[str]) -&gt; float:
+    return len(a &amp; b) / len(a | b) if a and b else 0.0
+
+
+def best_snippets(cursor_text: str, open_files: dict[str, str], k: int = 2) -&gt; list[tuple[str, str]]:
+    want = set(IDENT.findall(cursor_text[-400:]))
+    scored = []
+    for path, src in open_files.items():
+        lines = src.splitlines()
+        for i in range(0, max(1, len(lines) - WINDOW + 1), WINDOW // 2):
+            chunk = "\n".join(lines[i:i + WINDOW])
+            scored.append((jaccard(want, set(IDENT.findall(chunk))), path, chunk))
+    scored.sort(key=lambda s: -s[0])
+    return [(p, c) for score, p, c in scored[:k] if score &gt; 0.05]
+
+
+def build_fim_prompt(path: str, prefix: str, suffix: str, open_files: dict[str, str]) -&gt; str:
+    """Prefix gets most of the budget, then suffix, then retrieved snippets."""
+    pre_budget, suf_budget = int(PROMPT_BUDGET * 0.6), int(PROMPT_BUDGET * 0.15)
+    prefix = prefix[-pre_budget * 4:]
+    suffix = suffix[:suf_budget * 4]
+    left = PROMPT_BUDGET - tokens(prefix) - tokens(suffix)
+    ctx = []
+    for p, chunk in best_snippets(prefix, open_files):
+        block = f"# file: {p}\n{chunk}\n"
+        if tokens(block) &gt; left:
+            break
+        ctx.append(block)
+        left -= tokens(block)
+    return f"&lt;fim_prefix&gt;{''.join(ctx)}# file: {path}\n{prefix}&lt;fim_suffix&gt;{suffix}&lt;fim_middle&gt;"
+
+
+def postprocess(completion: str, suffix: str, multiline: bool) -&gt; str:
+    if not multiline:
+        completion = completion.split("\n", 1)[0]
+    else:
+        completion = completion.split("\n\n", 1)[0]        # stop at the end of the block
+    first_suffix_line = suffix.lstrip("\n").split("\n", 1)[0].strip()
+    if first_suffix_line and completion.rstrip().endswith(first_suffix_line):
+        completion = completion.rstrip()[: -len(first_suffix_line)]   # don't repeat the suffix
+    return completion.rstrip()
+
+
+# ---------- the fake model and a server with a prefix-cache estimate ----------
+class FakeCodeModel:
+    """Deterministic: the longest rule whose key ends the prefix wins."""
+    RULES = {"    ret": "urn a + b", "return": " a + b", "total = ": "add(price, tax)\nprint(total)"}
+
+    def complete(self, prompt: str) -&gt; str:
+        prefix = prompt.split("&lt;fim_suffix&gt;")[0]
+        hits = [k for k in self.RULES if prefix.endswith(k)]
+        return self.RULES[max(hits, key=len)] if hits else ""
+
+
+@dataclass
+class Server:
+    model: FakeCodeModel = field(default_factory=FakeCodeModel)
+    last_prompt: dict[str, str] = field(default_factory=dict)   # per session (sticky routing)
+    prefill_tokens: int = 0
+    cached_tokens: int = 0
+
+    def run(self, session: str, prompt: str) -&gt; str:
+        prev = self.last_prompt.get(session, "")
+        common = 0
+        for a, b in zip(prev, prompt):
+            if a != b:
+                break
+            common += 1
+        self.cached_tokens += tokens(prompt[:common]) if common else 0
+        self.prefill_tokens += tokens(prompt[common:]) if prompt[common:] else 0
+        self.last_prompt[session] = prompt
+        return self.model.complete(prompt)
+
+
+# ---------- client trigger (same logic as the whiteboard version) ----------
+@dataclass
+class Telemetry:
+    counts: Counter = field(default_factory=Counter)
+
+
+class Client:
+    def __init__(self, server: Server, path: str, suffix: str, open_files: dict[str, str]) -&gt; None:
+        self.server, self.path, self.suffix, self.open_files = server, path, suffix, open_files
+        self.prefix, self.ghost, self.inflight, self.due = "", "", None, None
+        self.pending: dict[int, tuple[int, str, str]] = {}     # req id -&gt; (ready_at, prefix, text)
+        self.next_id, self.tel = 0, Telemetry()
+
+    def on_key(self, now: int, prefix: str) -&gt; None:
+        typed = prefix[len(self.prefix):] if prefix.startswith(self.prefix) else None
+        self.prefix = prefix
+        if typed and self.ghost.startswith(typed) and self.ghost != typed:
+            self.ghost = self.ghost[len(typed):]
+            self.tel.counts["typed_through"] += 1
+            return
+        if self.ghost:
+            self.tel.counts["dismissed"] += 1
+        self.ghost = ""
+        if self.inflight is not None:
+            self.pending.pop(self.inflight, None)             # HTTP/2 RST_STREAM in real life
+            self.tel.counts["cancelled"] += 1
+            self.inflight = None
+        self.due = now + DEBOUNCE_MS
+
+    def on_tick(self, now: int) -&gt; None:
+        if self.due is not None and now &gt;= self.due:
+            self.due = None
+            self.next_id += 1
+            prompt = build_fim_prompt(self.path, self.prefix, self.suffix, self.open_files)
+            text = self.server.run("dev-1", prompt)
+            self.pending[self.next_id] = (now + MODEL_MS, self.prefix, text)
+            self.inflight = self.next_id
+            self.tel.counts["sent"] += 1
+        for rid, (ready, prefix, text) in list(self.pending.items()):
+            if now &gt;= ready:
+                del self.pending[rid]
+                if rid == self.inflight and prefix == self.prefix:
+                    self.inflight = None
+                    self.ghost = postprocess(text, self.suffix, multiline=True)
+                    if self.ghost:
+                        self.tel.counts["shown"] += 1
+
+    def accept(self) -&gt; str:
+        accepted, self.ghost = self.ghost, ""
+        self.prefix += accepted
+        self.tel.counts["accepted"] += 1
+        return accepted
+
+
+def simulate(client: Client, keys: list[tuple[int, str]], until: int) -&gt; None:
+    """keys = (time_ms, char); '\\t' means accept the ghost text."""
+    events = dict(keys)
+    for now in range(0, until + 1):
+        if now in events:
+            ch = events[now]
+            if ch == "\t":
+                client.accept()
+            else:
+                client.on_key(now, client.prefix + ch)
+        client.on_tick(now)
+
+
+if __name__ == "__main__":
+    utils = "def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n"
+    open_files = {"utils.py": utils, "README.md": "Project notes."}
+    prompt = build_fim_prompt("calc.py", "from utils import add\nprice, tax = 10, 2\ntotal = ",
+                              "\n", open_files)
+    assert "# file: utils.py" in prompt and prompt.endswith("&lt;fim_middle&gt;")
+    assert tokens(prompt) &lt;= PROMPT_BUDGET
+
+    server = Server()
+    c = Client(server, "calc.py", "\n", open_files)
+    text = "def add(a, b):\n    ret"
+    keys = [(i * 40, ch) for i, ch in enumerate(text)]        # 40 ms per key: faster than debounce
+    t = keys[-1][0]
+    keys += [(t + 300, "u"), (t + 340, "r"), (t + 380, "n"), (t + 500, "\t")]
+    simulate(c, keys, until=t + 600)
+    assert c.tel.counts["sent"] == 1, c.tel.counts                # one request for 22 keystrokes
+    assert c.tel.counts["typed_through"] == 3                     # "urn" reused the ghost
+    assert c.prefix.endswith("return a + b") and c.tel.counts["accepted"] == 1
+
+    c2 = Client(Server(), "calc.py", "\n", open_files)
+    simulate(c2, [(0, "x"), (100, "=")], until=400)      # a key lands while the request is in flight
+    assert c2.tel.counts["cancelled"] == 1 and c2.tel.counts["sent"] == 2
+
+    s = Server()
+    base = build_fim_prompt("calc.py", "x = 1\n" * 200, "\n", {})
+    s.run("dev-1", base)
+    s.run("dev-1", base.replace("&lt;fim_suffix&gt;", "y&lt;fim_suffix&gt;"))
+    share = s.cached_tokens / (s.cached_tokens + s.prefill_tokens)
+    assert share &gt; 0.45, share                                    # second prompt mostly cached
+    assert postprocess("return a + b\n\nmore", "\n", True) == "return a + b"
+    assert postprocess("foo(x))", ")", False) == "foo(x)"
+    print("ok:", dict(c.tel.counts), f"prefix cache share {share:.0%}")</code></pre>
+        </figure>
+      </details>
+      <p>In the demo, 22 fast keystrokes produce one request, and typing <code>urn</code> reuses the suggestion three times. The debounce value is a trade-off: shorter feels faster but costs GPUs. I'd A/B test 50, 75 and 100 ms against acceptance.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-30</span></p>
+      <ul>
+        <li><b>Why say this</b>Wasted work is the main cost driver. These three rules are cheap and large.</li>
+        <li><b>Draw now</b>A timeline of keys with a 75 ms gap, then one request, then "u r n" typed through.</li>
+        <li><b>Seniority signal</b>Server-side abort on cancel. Without it, cancellation only hides work.</li>
+        <li><b>Common mistake</b>Debouncing on the server. The request already crossed the network.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: context and the fill-in-the-middle prompt <span class="depth-tag">depth</span></h3>
+      <p>Code models are trained with a <strong>fill-in-the-middle</strong> objective. The prompt has special sentinel tokens: <code>&lt;PRE&gt;</code> prefix <code>&lt;SUF&gt;</code> suffix <code>&lt;MID&gt;</code>, and the model writes the middle. That is how it knows where the cursor is. Without the suffix, it would happily duplicate the next line.</p>
+      <p>The budget is about 2,000 tokens for the small model. I split it roughly 60% prefix, 15% suffix, 25% snippets. The prefix always wins, because the nearest code matters most.</p>
+      <p>For snippets I use a cheap trick that works well: slide a 12-line window over open tabs and recent files, score each window by <strong>Jaccard similarity</strong> of identifiers with the code near the cursor, and take the top 2. It runs on the laptop in a few milliseconds.</p>
+      <p>Definitions of imported names come from the language server or a parser like tree-sitter <span class="nd">only if you can explain it in 2 sentences</span>. For repo-wide context, the server-side embedding index finds related files. But it is <strong>prefetched when a file opens</strong>, because a vector search per keystroke would add 20-50 ms.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 30-34</span></p>
+      <ul>
+        <li><b>Why say this</b>Context selection is where quality comes from. The model is mostly fixed.</li>
+        <li><b>Draw now</b>A prompt bar: [snippets 25%][prefix 60%][cursor][suffix 15%].</li>
+        <li><b>Seniority signal</b>Prefetching repo context per file, not per keystroke.</li>
+        <li><b>Common mistake</b>"Put the whole repo in a long context." It is slow, costly, and dilutes the useful part.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: model cascade, quality and privacy <span class="depth-tag">depth</span></h3>
+      <p>Two tiers. A <strong>small model</strong>, 1-3 billion parameters, for every keystroke. A <strong>large model</strong> for explicit requests, long pauses and multi-line edits, where 1-2 seconds is fine.</p>
+      <p>Output goes through <strong>post-processing</strong>: stop at the end of the block, never repeat the suffix, balance brackets, and drop suggestions that don't parse.</p>
+      <p>Quality is measured online. <strong>Acceptance rate</strong> is shown versus accepted; a rough healthy range is 25-35%. <strong>Retention</strong> is the share of accepted characters still present 30 seconds later. A model that wins acceptance but loses retention is suggesting plausible junk.</p>
+      <p>New models ship through an A/B test bucketed by developer. Offline, I score them on held-out open-source repos: mask a span, generate, run the tests.</p>
+      <p>Privacy: prompts are processed in memory and dropped. Secrets are filtered on the laptop by pattern before sending. Telemetry carries no code. Customer code is never used for training without an explicit contract. Enterprises can pin processing to a region.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 34-38</span></p>
+      <ul>
+        <li><b>Why say this</b>Retention as a metric shows you've thought about bad suggestions that look good.</li>
+        <li><b>Seniority signal</b>Offline evals that run tests, not just compare text.</li>
+        <li><b>Common mistake</b>Using exact match against the original code as the only quality metric.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>What breaks, worst first.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">GPU region overloaded</th><td>p95 latency over budget</td><td>Shed by shortening max_tokens, then route to the next region, then skip suggestions</td></tr>
+            <tr><th scope="row">Prefix cache misses</th><td>Prefill cost triples</td><td>Consistent hashing on session; rebalance slowly on scale events</td></tr>
+            <tr><th scope="row">Slow network</th><td>Late, useless suggestions</td><td>Adaptive debounce; drop results older than the current cursor state</td></tr>
+            <tr><th scope="row">Secret in prompt</th><td>Leak risk</td><td>Client-side filter, no logging, short in-memory lifetime</td></tr>
+            <tr><th scope="row">Bad model release</th><td>Acceptance drops</td><td>Canary to 1% of developers, automatic rollback on acceptance and latency</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs I chose: <strong>a small model on the hot path</strong>, giving up some quality for latency. <strong>Client-side context</strong>, giving up repo-wide recall per keystroke for speed and privacy. <strong>Sticky routing</strong>, accepting less even load for cache hits.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>Graceful degradation, in order, is how latency-bound systems survive load.</li>
+        <li><b>Common mistake</b>Queuing requests under load. A late suggestion is worth nothing; drop it.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>To sum up. A 300 ms budget sets the model size and the prompt size. The client debounces, cancels, and reuses suggestions, and builds a fill-in-the-middle prompt from local context. A small model with sticky routing and prefix caching serves the hot path. A large model handles blocks and chat. Acceptance and retention decide which model ships.</p>
+      <p>Next: "next edit" suggestions that predict changes away from the cursor, speculative decoding with a tiny draft model to cut decode time, and an on-device mode for strict-privacy customers.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>Speculative decoding attacks the largest row in your budget. It shows you know where the time goes.</li>
+        <li><b>Common mistake</b>Ending with "add more GPUs". End with the metric that decides.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== PUSH BACK ===================== -->
+<section class="sd-sec" id="push-back" aria-labelledby="h-push">
+  <div class="sd-sec-head"><span class="sd-label">Hold your ground</span><h2 id="h-push">They push back</h2><p>Three challenges to the main choices, each with a two-sentence reply.</p></div>
+  <ul class="sd-push">
+    <li><p class="pq">"Why not just use the biggest, smartest model?"</p><p class="pa">A 70B model spends about 90 ms on prefill and 20-30 ms per token even on 8 GPUs, so it misses 300 ms, and costs roughly 20 times more per request. Suggestions that arrive late are not seen, so a fast small model gets more accepted code.</p></li>
+    <li><p class="pq">"Why not retrieve from the whole repo with embeddings on every request?"</p><p class="pa">A vector search per keystroke adds 20-50 ms and most of the value is in nearby code and open tabs. I prefetch repo context when a file opens, so we get the gain without paying it per key.</p></li>
+    <li><p class="pq">"Why not run it all on the laptop and skip the GPUs?"</p><p class="pa">A laptop can run a 1-3B model, but slower and with worse battery and quality on most machines. I'd offer it as a privacy mode, and keep the server path as the default.</p></li>
+  </ul>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How would speculative decoding help here?</summary><div class="ans"><p>A tiny draft model guesses the next few tokens, and the main model checks them all in one forward pass. When guesses are right, we get several tokens for the cost of one step. Code is repetitive, so acceptance of drafts is high, and decode time can drop by roughly 1.5-2x.</p></div></details>
+    <details><summary>How do you handle a 5 million line monorepo?</summary><div class="ans"><p>The laptop only indexes open and recent files, so size doesn't matter there. The server-side index updates incrementally from pushes, re-embedding only changed chunks. Queries are scoped to the current package first, then the repo.</p></div></details>
+    <details><summary>What if a developer is on a slow connection, 200 ms away?</summary><div class="ans"><p>The budget is gone before the model starts. I'd serve from more regions, and lengthen debounce adaptively so we send fewer, better-timed requests. For those users, an on-device small model is the real answer.</p></div></details>
+    <details><summary>How do you stop it suggesting secrets or licensed code?</summary><div class="ans"><p>Secrets: filter training data and post-filter outputs with the same patterns as secret scanners. Licensed code: an optional filter that checks long suggestions against an index of public code, and blocks close matches. Both run in a few milliseconds on the output.</p></div></details>
+    <details><summary>How do you know a new model is better?</summary><div class="ans"><p>Offline first: mask spans in held-out repos and run their tests. Then a 1% canary watching latency and errors. Then an A/B test by developer for a week, comparing acceptance and 30-second retention. A model must not lose on latency to win on quality.</p></div></details>
+    <details><summary>Where does chat or agent mode fit?</summary><div class="ans"><p>They share the edge, auth and repo index, but use the large model through the LLM gateway. Their budget is seconds, not milliseconds, so they can afford retrieval per request and longer contexts.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"It needs to be fast."</p><p class="yes">"About 260 ms at p50: 75 debounce, 40 network, 20 prefill, about 100 decode."</p></li>
+    <li><p class="no">"Send the request on every keystroke."</p><p class="yes">"Debounce 75 ms, cancel in-flight requests, and reuse a suggestion the user types through."</p></li>
+    <li><p class="no">"We'll give the model the whole file."</p><p class="yes">"Fill-in-the-middle within 2,000 tokens: 60% prefix, 15% suffix, 25% snippets by similarity."</p></li>
+    <li><p class="no">"Measure accuracy."</p><p class="yes">"Measure acceptance rate and 30-second retention, by model, in an A/B test."</p></li>
+    <li><p class="no">"Load balance requests across GPUs."</p><p class="yes">"Route sticky per developer, so the prefix KV cache cuts prefill by about 70%."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>The budget is about 300 ms from pause to ghost text; 14,000 requests a second at peak.</li>
+      <li>The client debounces 75 ms, cancels stale requests, and reuses suggestions the user types through.</li>
+      <li>A fill-in-the-middle prompt of about 2,000 tokens uses prefix, suffix and snippets from open tabs.</li>
+      <li>A 1-3B model on vLLM with sticky routing and prefix caching serves the hot path on 220-310 GPUs.</li>
+      <li>Acceptance and 30-second retention, in A/B tests, decide what ships; prompts are never stored.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="llm-gateway.html"><small>← Previous</small><span class="title">Design an LLM gateway</span></a>
+  <a class="next" href="recommendation-system.html"><small>Next →</small><span class="title">Design a recommendation system</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

@@ -1,0 +1,828 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>In-memory KV store · System design</title>
+<meta name="description" content="How to answer the LLD question &#x27;design an in-memory key-value store with TTL and transactions&#x27;: lazy and active expiry, nested transactions, optimistic concurrency control, with runnable Python.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">In-memory KV store</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD question 10 of 14</p>
+  <h1>Design an in-memory key-value store with TTL and transactions</h1>
+  <p class="big-idea">Expire keys <em>lazily on read and actively from a min-heap</em>, and run transactions <em>optimistically</em>: buffer writes in a stack of layers, remember the version of every key you read, and at commit apply everything only if none of those versions moved.</p>
+  <div class="hero-meta"><span>60-minute LLD round</span><span>Level: mid to senior</span><span>Uses: <a href="databases.html">isolation levels</a>, <a href="caching.html">TTL</a>, <a href="concurrency.html">locks</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Build an in-memory key-value store. Support get, set and delete, a TTL on keys, and transactions with begin, commit and rollback, including nested ones. It will be used from many threads.</p>
+    <p class="sd-q-meta">A machine-coding classic, often posed as a tiny command language (SET, GET, BEGIN, ROLLBACK, COMMIT). The jump from "single-user undo stack" to "isolated across threads" is where most answers stop.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Data structures with the right costs: a hash map for O(1) access, a heap for expiry, a stack for nested transactions.</li>
+      <li>Do you know isolation: what happens when two threads' transactions touch the same key, and can you name optimistic vs pessimistic concurrency control?</li>
+      <li>Testability: injecting the clock so TTL is tested without sleeping.</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 60-minute LLD round">
+  <span class="sd-label"><span>Time budget</span><span>60 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:10"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">10-20</span></a></li>
+    <li style="--m:5"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">20-25</span></a></li>
+    <li style="--m:20"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">25-45</span></a></li>
+    <li style="--m:7"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Concurrency</span><span class="tb-min">45-52</span></a></li>
+    <li style="--m:5"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">52-57</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">57-60</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">What "transaction" means here</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>"Transactions" can mean an undo stack for one user, or real isolation between threads. Those are different designs, so let me check which one you want.</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> <code>get</code>, <code>set</code>, <code>delete</code> on string keys, any value.</li>
+        <li><b>F2</b> <code>set(key, value, ttl)</code>; an expired key is never returned; <code>ttl(key)</code> reports time left.</li>
+        <li><b>F3</b> <code>begin</code> / <code>commit</code> / <code>rollback</code>, nestable: rolling back an inner level undoes only that level.</li>
+        <li><b>F4</b> Transactions are isolated across threads: a commit is all or nothing, and two transactions can't silently overwrite each other (<strong>serializable</strong>).</li>
+        <li><b>N1</b> <code>get</code> O(1); <code>set</code> with TTL O(log n); expired keys are freed even if nobody reads them again.</li>
+        <li><b>N2</b> Deterministic tests: time comes from an injected clock.</li>
+        <li class="out"><b>—</b> Out of scope: persistence (snapshots, append-only file), eviction under a memory limit, replication and sharding (see the distributed KV page).</li>
+      </ul>
+      <p>Questions that change the code:</p>
+      <ol>
+        <li><strong>Isolation</strong>: "Is F4 wanted, or only a single-client undo stack?" I'll assume F4.</li>
+        <li><strong>Conflict behaviour</strong>: "On a conflict, fail and let the caller retry, or block?" I'll fail fast, like Redis's WATCH.</li>
+        <li><strong>Read-your-writes</strong>: "Inside a transaction, does <code>get</code> see my own uncommitted writes?" Yes.</li>
+        <li><strong>TTL in a transaction</strong>: "Does the TTL start at <code>set</code> or at commit?" At commit, when the key becomes visible.</li>
+      </ol>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>The undo-stack version takes 20 lines; the isolated version is the real question. Ask, so you build the right one.</li>
+        <li><b>Draw now</b>The requirement list and the API: six methods on the store, six on a transaction.</li>
+        <li><b>Seniority signal</b>Naming "serializable" and "read-your-writes" as requirements, not just "transactions".</li>
+        <li><b>Common mistake</b>Using one global lock held from <code>begin</code> to <code>commit</code>. It is correct and serialises every client.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">Entities and the two design choices</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Nouns: <strong>Entry</strong> (value object: value, version, expires_at), <strong>KVStore</strong> (the shared map, the expiry heap, one lock), <strong>Transaction</strong> (a stack of write layers and a read set), <strong>Clock</strong> (interface, with a real and a fake one), and two errors, <strong>TxnConflict</strong> and <strong>TxnClosed</strong>.</p>
+      <p>Choice one: <strong>how keys expire</strong>.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Expiry</th><th scope="col">How</th><th scope="col">Cost</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Lazy only</th><td>Check <code>expires_at</code> on read</td><td><span class="mark bad">Leaks</span> keys nobody reads again</td></tr>
+            <tr><th scope="row">Timer per key</th><td>One timer thread or callback per key</td><td><span class="mark bad">Millions of timers</span></td></tr>
+            <tr><th scope="row">Random sampling</th><td>Redis: 10 times a second, test 20 random keys with a TTL; repeat if over 25% expired</td><td><span class="mark meh">Probabilistic</span>, no extra memory</td></tr>
+            <tr class="pick"><th scope="row">Lazy + heap sweep</th><td>Check on read, and a sweeper pops a min-heap of <code>(expires_at, key, version)</code></td><td><span class="mark good">Exact</span>; O(log n) per TTL write, stale heap entries skipped</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Choice two: <strong>how transactions stay isolated</strong>.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Control</th><th scope="col">How</th><th scope="col">Cost</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Pessimistic (2PL)</th><td>Lock each key on first touch, release at commit</td><td><span class="mark meh">Blocking, deadlocks</span>; needs ordering or detection</td></tr>
+            <tr><th scope="row">MVCC snapshots</th><td>Keep old versions; each transaction reads its snapshot</td><td><span class="mark meh">Memory</span>, garbage collection; snapshot isolation allows write skew</td></tr>
+            <tr class="pick"><th scope="row">Optimistic (OCC)</th><td>Buffer writes; record read versions; validate and apply under one short lock at commit</td><td><span class="mark good">No blocking</span>; retries under heavy contention</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul class="script">
+        <li>I'll take optimistic concurrency, because in-memory transactions are short and conflicts are rare. It's the same idea as Redis's WATCH plus MULTI/EXEC, and it costs retries when many clients fight over one key.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>Two small tables, two decisions. This is the content the interviewer will grade the rest of the hour against.</li>
+        <li><b>Draw now</b>The nouns, then one line per option with your pick circled.</li>
+        <li><b>Seniority signal</b>Knowing that snapshot isolation allows write skew, and that version validation over the <em>read</em> set prevents it.</li>
+        <li><b>Common mistake</b>A <code>threading.Timer</code> per key.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Class diagram, built up in four steps</h2><span class="phase-time">min 10-20</span></div>
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">In-memory KV store: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 490" role="img" aria-label="Class diagram. KVStore composes many Entry value objects and uses a Clock interface, implemented by MonotonicClock and FakeClock. KVStore creates Transactions; each Transaction holds a stack of write layers and a read set, and commits back into the KVStore. Commit can raise TxnConflict; using a finished transaction raises TxnClosed."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Store and Entry"><b>Store and Entry.</b> A dict from key to a frozen Entry, a min-heap for expiry, one lock, and a global version counter.</li>
+      <li data-title="Clock"><b>Clock.</b> Time is an interface. Production uses <code>time.monotonic</code>, which never jumps backwards; tests use FakeClock and call <code>advance</code>.</li>
+      <li data-title="Transaction"><b>Transaction.</b> Writes go to the top layer; <code>begin</code> pushes a layer, <code>rollback</code> pops one. Reads record the version they saw.</li>
+      <li data-title="Errors"><b>Errors.</b> TxnConflict when validation fails; TxnClosed when a finished transaction is used again.</li>
+    </ol>
+  </figure>
+
+  <figure class="sd-fig" aria-labelledby="layers-title">
+    <p class="sd-fig-title" id="layers-title">One transaction, mid-way: layers on top of the store</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Transaction layers diagram, scrollable">
+      <svg class="sd-diagram" viewBox="0 0 880 300" role="img" aria-label="A transaction has two write layers on top of the shared store. Layer 1, from the outer begin, holds a equals 1. Layer 2, from a nested begin, holds a equals 2 and a delete of plan. A get searches from the top layer down and falls through to the store, recording the version it read in the read set. Rollback pops layer 2 only. Commit merges the layers, then under the store lock checks that every version in the read set is unchanged, and applies the writes, or raises TxnConflict.">
+        <g class="sd-zone" transform="translate(16 12)"><rect width="520" height="276" rx="8"/><text x="12" y="20">TRANSACTION (one client, not shared)</text></g>
+        <g class="sd-svc focal" transform="translate(40 44)"><rect width="300" height="52" rx="6"/><text class="sd-t" x="150" y="23">Layer 2 (nested begin)</text><text class="sd-ts" x="150" y="40">a = 2 · plan = DELETED</text></g>
+        <g class="sd-svc" transform="translate(40 108)"><rect width="300" height="52" rx="6"/><text class="sd-t" x="150" y="23">Layer 1 (begin)</text><text class="sd-ts" x="150" y="40">a = 1</text></g>
+        <g class="sd-note" transform="translate(392 44)"><rect width="128" height="40" rx="3"/><text x="8" y="16">read set</text><text x="8" y="32">{ plan: v7 }</text></g>
+        <g class="sd-store" transform="translate(40 196)"><path d="M0 10 V62 A150 10 0 0 0 300 62 V10"/><ellipse cx="150" cy="10" rx="150" ry="10"/><text class="sd-t" x="150" y="40">KVStore (shared)</text><text class="sd-ts" x="150" y="56">plan = "pro" (v7) · no key a</text></g>
+        <path class="sd-arrow" d="M356 70 V212 H340"/>
+        <text class="sd-elabel start" x="362" y="140">get: top layer down,</text>
+        <text class="sd-elabel start" x="362" y="156">then the store</text>
+        <path class="sd-arrow muted" d="M340 240 H500 V84"/>
+        <text class="sd-elabel start" x="384" y="256">version noted</text>
+        <g class="sd-svc" transform="translate(600 44)"><rect width="264" height="52" rx="6"/><text class="sd-t" x="132" y="23">rollback()</text><text class="sd-ts" x="132" y="40">pop layer 2 · layer 1 stays</text></g>
+        <g class="sd-svc" transform="translate(600 124)"><rect width="264" height="68" rx="6"/><text class="sd-t" x="132" y="23">commit()</text><text class="sd-ts" x="132" y="40">1. merge layers · 2. lock store</text><text class="sd-ts" x="132" y="56">3. versions unchanged? apply : conflict</text></g>
+        <g class="sd-svc fail" transform="translate(600 220)"><rect width="264" height="44" rx="6"/><text class="sd-t" x="132" y="20">TxnConflict</text><text class="sd-ts" x="132" y="35">caller retries the whole transaction</text></g>
+        <path class="sd-arrow" d="M536 158 H600"/>
+        <path class="sd-arrow bad" d="M732 192 V220"/>
+        <g class="sd-num" transform="translate(356 100)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(500 160)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(568 146)"><circle r="9"/><text>3</text></g>
+      </svg>
+    </div>
+    <figcaption>1: reads see my own writes first. 2: a read from the store records its version. 3: commit is the only moment the transaction takes the store's lock.</figcaption>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Every write to the store gets a new number from one counter, the <strong>version</strong>. A missing key has version 0, and a delete simply removes the key, so after a delete it reads as version 0 again: "missing" is the state, and versions are only monotonic while a key exists. That is safe for validation, because a read of "missing" that is still true at commit is still a valid read. That one integer gives me three things: conflict detection, safe expiry (the heap entry carries the version it was made for, so an overwritten key isn't deleted by its old timer), and a cheap change check.</p>
+      <ul class="script">
+        <li>The transaction is a client-side object: its layers belong to one thread. Only commit touches shared state, and only for microseconds.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-20</span></p>
+      <ul>
+        <li><b>Why say this</b>One monotonically increasing version solving three problems is the elegant core of this design. Say it as one sentence.</li>
+        <li><b>Draw now</b>The class diagram, then the layers picture: interviewers follow the stack drawing more easily than code.</li>
+        <li><b>Common mistake</b>Rollback implemented by undoing writes in the shared map: other threads saw them in the meantime.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">Patterns and techniques</h2><span class="phase-time">min 20-25</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Technique</th><th scope="col">Requirement</th><th scope="col">Where</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">Optimistic concurrency</th><td>F4: serializable without blocking</td><td><code>Transaction.commit</code> validates <code>_reads</code></td></tr>
+            <tr class="pick"><th scope="row">Stack of write layers</th><td>F3: nested rollback</td><td><code>Transaction._layers</code></td></tr>
+            <tr class="pick"><th scope="row">Lazy + active expiry</th><td>F2, N1: never return expired, never leak</td><td><code>_live</code> and <code>sweep</code></td></tr>
+            <tr class="pick"><th scope="row">Dependency injection</th><td>N2: testable time</td><td><code>Clock</code> passed to <code>KVStore</code></td></tr>
+            <tr><th scope="row">Context manager</th><td>Commit on success, discard on exception</td><td><code>with store.begin() as tx:</code></td></tr>
+            <tr><th scope="row">Command (if asked)</th><td>A text protocol: SET, GET, BEGIN...</td><td>One small class per command over this API</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul class="script">
+        <li>I'm not adding a Command class per operation unless you want the text protocol; for a Python API, methods are clearer. If you do, each command is a class with <code>execute(store)</code> and the parser maps names to classes.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 20-25</span></p>
+      <ul>
+        <li><b>Why say this</b>If the prompt is the text-command variant, Command plus a parser is expected. Offer it; don't force it.</li>
+        <li><b>Seniority signal</b>Injecting the clock. Without it, TTL tests sleep and flake.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code</h2><span class="phase-time">min 25-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Order: <strong>errors → Clock → Entry → KVStore single-key API → expiry → Transaction → a retry helper → demo</strong>. The store works without transactions first.</p>
+      <ul class="script">
+        <li>Commit validates the read set and applies the writes inside one critical section. That makes the whole commit atomic and the history serializable: anything I read is still true at the moment I write.</li>
+      </ul>
+      <p class="core-lead"><strong>Type this first</strong> (56 lines, about 15 minutes). I build this in three runnable stages. Stage 1 is a dict plus a stack of write layers: BEGIN pushes a layer, ROLLBACK drops it, COMMIT merges it into the one below. Stage 2 adds TTL (lazy expiry plus a heap); stage 3 adds versions and the optimistic commit for many threads. <em>Snapshot isolation</em>: each transaction reads one consistent moment. <em>Serializable</em>: the result equals running the transactions one at a time. Full reference version below.</p>
+      <figure class="sd-code core" data-lang="python">
+        <figcaption>kv_core.py · stage 1: one client, nested transactions · runnable: <code>python3 kv_core.py</code></figcaption>
+        <pre><code>"""Stage 1: one client, nested transactions as a stack of write layers."""
+_DELETED = object()                                  # "deleted in this layer", not "untouched"
+
+
+class KV:
+    def __init__(self) -&gt; None:
+        self.data: dict[str, str] = {}
+        self.layers: list[dict[str, object]] = []    # one dict per open BEGIN
+
+    def get(self, key: str) -&gt; str | None:
+        for layer in reversed(self.layers):          # newest layer wins: read-your-writes
+            if key in layer:
+                v = layer[key]
+                return None if v is _DELETED else v  # type: ignore[return-value]
+        return self.data.get(key)
+
+    def set(self, key: str, value: str) -&gt; None:
+        (self.layers[-1] if self.layers else self.data)[key] = value
+
+    def delete(self, key: str) -&gt; None:
+        if self.layers:
+            self.layers[-1][key] = _DELETED
+        else:
+            self.data.pop(key, None)
+
+    def begin(self) -&gt; None:
+        self.layers.append({})
+
+    def rollback(self) -&gt; None:
+        if not self.layers:
+            raise RuntimeError("no transaction")
+        self.layers.pop()                            # just drop the layer
+
+    def commit(self) -&gt; None:
+        if not self.layers:
+            raise RuntimeError("no transaction")
+        top = self.layers.pop()                      # merge into the parent (or the store)
+        for k, v in top.items():
+            if v is _DELETED:
+                self.delete(k)
+            else:
+                self.set(k, v)                       # type: ignore[arg-type]
+        # stage 2: TTL with lazy expiry + a min-heap; stage 3: versions, optimistic commit
+
+
+if __name__ == "__main__":
+    kv = KV()
+    kv.set("a", "1")
+    kv.begin(); kv.set("a", "2")
+    kv.begin(); kv.delete("a")
+    assert kv.get("a") is None
+    kv.rollback()                                    # inner undone
+    assert kv.get("a") == "2"
+    kv.commit()                                      # outer applied
+    assert kv.get("a") == "2" and kv.layers == []
+    print("stage 1 ok")</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="60">
+        <figcaption>kvstore.py · stages 2 and 3, full reference (TTL heap, versions, optimistic commit, sweeper) · complete and runnable: <code>python3 kvstore.py</code></figcaption>
+        <pre><code>"""In-memory key-value store with TTL and optimistic transactions.
+
+Run:  python3 kvstore.py
+"""
+from __future__ import annotations
+
+import heapq
+import threading
+import time
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import Any, Callable
+
+
+# ---------- errors ----------
+class TxnConflict(Exception):
+    """A key this transaction read was changed by someone else before commit."""
+
+
+class TxnClosed(Exception):
+    pass
+
+
+# ---------- time is injected, so TTL is testable without sleeping ----------
+class Clock(ABC):
+    @abstractmethod
+    def now(self) -&gt; float: ...
+
+
+class MonotonicClock(Clock):
+    def now(self) -&gt; float:
+        return time.monotonic()                     # never jumps back, unlike time.time()
+
+
+class FakeClock(Clock):
+    def __init__(self, t: float = 0.0) -&gt; None:
+        self.t = t
+
+    def now(self) -&gt; float:
+        return self.t
+
+    def advance(self, s: float) -&gt; None:
+        self.t += s
+
+
+@dataclass(frozen=True)
+class Entry:
+    value: Any
+    version: int
+    expires_at: float | None = None
+
+    def alive(self, now: float) -&gt; bool:
+        return self.expires_at is None or now &lt; self.expires_at
+
+
+_DELETED = object()                                  # tombstone inside a transaction layer
+
+
+class KVStore:
+    def __init__(self, clock: Clock | None = None) -&gt; None:
+        self._clock = clock or MonotonicClock()
+        self._data: dict[str, Entry] = {}
+        self._expiry: list[tuple[float, str, int]] = []   # min-heap (expires_at, key, version)
+        self._lock = threading.Lock()
+        self._version = 0
+
+    # ---- single-key API: each call is atomic ----
+    def get(self, key: str, default: Any = None) -&gt; Any:
+        with self._lock:
+            e = self._live(key)
+            return default if e is None else e.value
+
+    def set(self, key: str, value: Any, ttl: float | None = None) -&gt; None:
+        with self._lock:
+            self._write(key, value, ttl)
+
+    def delete(self, key: str) -&gt; bool:
+        with self._lock:
+            return self._live(key) is not None and self._data.pop(key) is not None
+
+    def ttl(self, key: str) -&gt; float | None:
+        """Seconds left, None if no expiry. Raises KeyError if missing."""
+        with self._lock:
+            e = self._live(key)
+            if e is None:
+                raise KeyError(key)
+            return None if e.expires_at is None else e.expires_at - self._clock.now()
+
+    def __len__(self) -&gt; int:
+        with self._lock:
+            now = self._clock.now()
+            return sum(1 for e in self._data.values() if e.alive(now))
+
+    def begin(self) -&gt; Transaction:
+        return Transaction(self)
+
+    # ---- expiry: lazy on read + active sweep from a heap ----
+    def sweep(self, budget: int = 1000) -&gt; int:
+        """Remove up to `budget` expired keys. Cheap: O(k log n) for k expired."""
+        removed = 0
+        with self._lock:
+            now = self._clock.now()
+            while self._expiry and self._expiry[0][0] &lt;= now and removed &lt; budget:
+                _, key, version = heapq.heappop(self._expiry)
+                e = self._data.get(key)
+                if e is not None and e.version == version:   # skip stale heap entries
+                    del self._data[key]
+                    removed += 1
+        return removed
+
+    def start_sweeper(self, every_s: float = 0.1) -&gt; threading.Event:
+        stop = threading.Event()
+
+        def loop() -&gt; None:
+            while not stop.wait(every_s):
+                self.sweep()
+        threading.Thread(target=loop, name="kv-sweeper", daemon=True).start()
+        return stop
+
+    # ---- internals (caller holds the lock) ----
+    def _live(self, key: str) -&gt; Entry | None:
+        e = self._data.get(key)
+        if e is not None and not e.alive(self._clock.now()):
+            del self._data[key]                     # lazy expiry: an expired key is never returned
+            return None
+        return e
+
+    def _write(self, key: str, value: Any, ttl: float | None) -&gt; None:
+        if ttl is not None and ttl &lt;= 0:
+            raise ValueError("ttl must be positive")
+        self._version += 1
+        exp = None if ttl is None else self._clock.now() + ttl
+        self._data[key] = Entry(value, self._version, exp)
+        if exp is not None:
+            heapq.heappush(self._expiry, (exp, key, self._version))
+
+    def _version_of(self, key: str) -&gt; int:
+        e = self._live(key)
+        return 0 if e is None else e.version
+
+
+class Transaction:
+    """Optimistic: reads record versions, writes are buffered in a stack of layers
+    (one per nested begin). Commit validates the read set, then applies atomically."""
+
+    def __init__(self, store: KVStore) -&gt; None:
+        self._store = store
+        self._layers: list[dict[str, tuple[Any, float | None]]] = [{}]
+        self._reads: dict[str, int] = {}
+        self._open = True
+
+    def get(self, key: str, default: Any = None) -&gt; Any:
+        self._check_open()
+        for layer in reversed(self._layers):        # newest write wins: read-your-writes
+            if key in layer:
+                v = layer[key][0]
+                return default if v is _DELETED else v
+        with self._store._lock:
+            e = self._store._live(key)
+            self._reads.setdefault(key, 0 if e is None else e.version)
+            return default if e is None else e.value
+
+    def set(self, key: str, value: Any, ttl: float | None = None) -&gt; None:
+        self._check_open()
+        self._layers[-1][key] = (value, ttl)
+
+    def delete(self, key: str) -&gt; None:
+        self._check_open()
+        self._layers[-1][key] = (_DELETED, None)
+
+    def begin(self) -&gt; None:                       # nested savepoint
+        self._check_open()
+        self._layers.append({})
+
+    def rollback(self) -&gt; None:
+        """Undo the innermost level; rolling back the outermost ends the transaction."""
+        self._check_open()
+        self._layers.pop()
+        if not self._layers:
+            self._open = False
+
+    def commit(self) -&gt; None:
+        self._check_open()
+        merged: dict[str, tuple[Any, float | None]] = {}
+        for layer in self._layers:
+            merged.update(layer)
+        self._open = False
+        with self._store._lock:
+            for key, seen in self._reads.items():   # validate: nobody changed what I read
+                if self._store._version_of(key) != seen:
+                    raise TxnConflict(key)
+            for key, (value, ttl) in merged.items():
+                if value is _DELETED:
+                    self._store._data.pop(key, None)
+                else:
+                    self._store._write(key, value, ttl)
+
+    def __enter__(self) -&gt; Transaction:
+        return self
+
+    def __exit__(self, exc_type: Any, *_: Any) -&gt; None:
+        if self._open:
+            if exc_type is None:
+                self.commit()
+            else:
+                self._open = False
+
+    def _check_open(self) -&gt; None:
+        if not self._open:
+            raise TxnClosed("transaction already committed or rolled back")
+
+
+def transfer(store: KVStore, a: str, b: str, amount: int, retries: int = 50) -&gt; None:
+    """Retry loop: the standard way to use optimistic transactions."""
+    for _ in range(retries):
+        try:
+            with store.begin() as tx:
+                tx.set(a, tx.get(a, 0) - amount)
+                tx.set(b, tx.get(b, 0) + amount)
+            return
+        except TxnConflict:
+            continue
+    raise TxnConflict(f"gave up after {retries} retries")
+
+
+def run_threads(n: int, fn: Callable[[], None]) -&gt; None:
+    ts = [threading.Thread(target=fn) for _ in range(n)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+
+
+if __name__ == "__main__":
+    clock = FakeClock()
+    kv = KVStore(clock)
+    kv.set("session:42", "asha", ttl=30)
+    kv.set("plan", "pro")
+    clock.advance(29.5)
+    assert kv.get("session:42") == "asha" and abs(kv.ttl("session:42") - 0.5) &lt; 1e-9
+    clock.advance(1)
+    assert kv.get("session:42") is None and len(kv) == 1           # lazy expiry
+
+    for i in range(100):
+        kv.set(f"tmp:{i}", i, ttl=5)
+    kv.set("tmp:0", "kept")                                         # overwrite: no TTL now
+    clock.advance(6)
+    assert kv.sweep() == 99 and kv.get("tmp:0") == "kept"          # stale heap entry skipped
+
+    # Nested transaction: inner rollback undoes only the inner level.
+    tx = kv.begin()
+    tx.set("a", 1)
+    tx.begin()
+    tx.set("a", 2)
+    tx.delete("plan")
+    assert tx.get("a") == 2 and tx.get("plan") is None
+    tx.rollback()
+    assert tx.get("a") == 1 and tx.get("plan") == "pro"
+    tx.commit()
+    assert kv.get("a") == 1
+
+    # Conflict: someone writes a key I read, so my commit must fail.
+    t1 = kv.begin()
+    t1.set("a", t1.get("a") + 10)
+    kv.set("a", 100)
+    try:
+        t1.commit()
+        raise AssertionError("expected a conflict")
+    except TxnConflict:
+        pass
+    assert kv.get("a") == 100
+
+    # 8 threads x 200 transfers with retries: money is never created or lost.
+    bank = KVStore()
+    bank.set("x", 2000)
+    bank.set("y", 2000)
+    def worker() -&gt; None:
+        for _ in range(200):
+            transfer(bank, "x", "y", 1)
+    run_threads(8, worker)
+    assert (bank.get("x"), bank.get("y")) == (2000 - 1600, 2000 + 1600)
+    print("x", bank.get("x"), "y", bank.get("y"))
+    print("all checks passed")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-45</span></p>
+      <ul>
+        <li><b>Why say this</b>The <code>transfer</code> retry loop shows you know how optimistic transactions are actually used.</li>
+        <li><b>Seniority signal</b>Using a tombstone object for deletes inside a layer, so "deleted in this transaction" differs from "never touched".</li>
+        <li><b>If short on time</b>Skip the sweeper thread and the context manager; keep validation.</li>
+        <li><b>Common mistake</b>Using <code>None</code> as the delete marker, so storing <code>None</code> as a value breaks.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. CONCURRENCY ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">Concurrency and the next requirement</h2><span class="phase-time">min 45-52</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul>
+        <li><strong>One store lock</strong> guards the dict, the heap and the version counter. Every critical section is a few dictionary operations, microseconds long. In CPython that's the right grain; the GIL alone does not make read-modify-write sequences atomic.</li>
+        <li><strong>Transactions take the lock only to read one key and to commit</strong>. Between those moments they hold nothing, so a slow client never blocks others. The price: two reads in one transaction can come from different moments, so before commit it may compute on an inconsistent pair. The commit check guarantees nothing inconsistent is ever <em>written</em>; if the app must not even compute on such reads, reads should come from an MVCC snapshot.</li>
+        <li><strong>Validation covers the read set</strong>, including keys read as missing (version 0). That blocks lost updates and write skew: two transactions that each read a and b and write the other can't both commit.</li>
+        <li><strong>The sweeper</strong> takes the lock per pass with a budget of 1,000 keys, so a mass expiry can't stall readers.</li>
+        <li><strong>Retries</strong>: the demo runs 8 threads × 200 transfers between two keys, all on the same hot pair; with retries, the totals come out exact.</li>
+      </ul>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Next requirement</th><th scope="col">What changes</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">"More throughput"</th><td>Lock striping: 64 locks chosen by <code>hash(key) % 64</code>; commit takes its keys' stripes in sorted order, so it can't deadlock.</td></tr>
+            <tr><th scope="row">"Cap memory at 1 GB"</th><td>Eviction policy as a strategy: LRU with an <code>OrderedDict</code>, or approximate LRU by sampling as Redis does.</td></tr>
+            <tr><th scope="row">"Survive restarts"</th><td>Append each committed write set to a log file (fsync every second or every write), plus periodic snapshots; replay on start.</td></tr>
+            <tr><th scope="row">"Text protocol"</th><td>A parser and one Command class per verb, calling this API.</td></tr>
+            <tr><th scope="row">"Watch a key"</th><td>Observers notified after commit, outside the lock.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 45-52</span></p>
+      <ul>
+        <li><b>Why say this</b>"Validated reads, including absent keys" is the detail that makes OCC actually serializable. Most candidates validate only the written keys.</li>
+        <li><b>Seniority signal</b>Lock striping with sorted acquisition for multi-key commits.</li>
+        <li><b>Common mistake</b>"Python has a GIL, so no locks." Check-then-act still races.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 52-57</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Edge cases: <strong>expiry exactly at the TTL boundary</strong>; an <strong>overwrite without TTL</strong> must cancel the old expiry; <strong>rollback of the outermost level</strong> closes the transaction; a <strong>read of a missing key</strong> must conflict if someone creates it (the classic double booking); the <strong>context manager</strong> commits or discards; and <strong>bad TTLs</strong> are refused.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_kvstore.py · <code>python3 -m unittest test_kvstore</code></figcaption>
+        <pre><code>import unittest
+
+from kvstore import FakeClock, KVStore, TxnClosed, TxnConflict
+
+
+class KVStoreTest(unittest.TestCase):
+    def setUp(self) -&gt; None:
+        self.clock = FakeClock()
+        self.kv = KVStore(self.clock)
+
+    def test_key_expires_exactly_at_ttl(self) -&gt; None:
+        self.kv.set("k", "v", ttl=10)
+        self.clock.advance(9.999)
+        self.assertEqual(self.kv.get("k"), "v")
+        self.clock.advance(0.001)
+        self.assertIsNone(self.kv.get("k"))
+
+    def test_overwrite_without_ttl_clears_expiry(self) -&gt; None:
+        self.kv.set("k", 1, ttl=1)
+        self.kv.set("k", 2)
+        self.clock.advance(5)
+        self.assertEqual(self.kv.sweep(), 0)
+        self.assertIsNone(self.kv.ttl("k"))
+
+    def test_rollback_outermost_discards_everything(self) -&gt; None:
+        tx = self.kv.begin()
+        tx.set("k", 1)
+        tx.rollback()
+        self.assertIsNone(self.kv.get("k"))
+        with self.assertRaises(TxnClosed):
+            tx.set("k", 2)
+
+    def test_read_of_missing_key_conflicts_if_someone_creates_it(self) -&gt; None:
+        tx = self.kv.begin()
+        self.assertIsNone(tx.get("seat:12A"))
+        tx.set("seat:12A", "asha")
+        self.kv.set("seat:12A", "ben")
+        with self.assertRaises(TxnConflict):
+            tx.commit()
+        self.assertEqual(self.kv.get("seat:12A"), "ben")
+
+    def test_context_manager_commits_or_discards(self) -&gt; None:
+        with self.kv.begin() as tx:
+            tx.set("a", 1)
+        with self.assertRaises(RuntimeError):
+            with self.kv.begin() as tx:
+                tx.set("a", 2)
+                raise RuntimeError("boom")
+        self.assertEqual(self.kv.get("a"), 1)
+
+    def test_bad_ttl_rejected(self) -&gt; None:
+        with self.assertRaises(ValueError):
+            self.kv.set("k", 1, ttl=0)
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 52-57</span></p>
+      <ul>
+        <li><b>Why say this</b>The seat test shows why reads of absent keys must be validated, in four lines.</li>
+        <li><b>Common mistake</b><code>time.sleep(1)</code> in a TTL test.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up</h2><span class="phase-time">min 57-60</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>A dict of versioned entries gives O(1) access. Expiry is lazy on read plus a heap sweep, so expired keys are never returned and never leak. Transactions buffer writes in layers for nesting and commit optimistically: validate read versions, apply, all under one short lock. Next: lock striping and persistence.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 57-60</span></p>
+      <ul>
+        <li><b>Why say this</b>Tick F1-F4 and both non-functionals; name what you'd do with another hour.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why optimistic and not locks per key?</summary><div class="ans"><p>In-memory transactions are short and most don't overlap, so OCC never blocks and never deadlocks. Pessimistic locking wins under heavy contention on a few keys, where OCC would retry a lot. If the retry rate passed, say, 10%, I'd switch those keys to locks taken in sorted order.</p></div></details>
+    <details><summary>What isolation level is this?</summary><div class="ans"><p>Serializable. Every key a transaction read is checked unchanged at commit, and validation plus apply happen in one critical section, so the result equals running the transactions one at a time in commit order. Snapshot isolation would check only writes and allow write skew.</p></div></details>
+    <details><summary>Why monotonic time and not wall-clock time?</summary><div class="ans"><p>Wall-clock time can jump when NTP corrects it, which would expire keys early or keep them forever. <code>time.monotonic()</code> only moves forward. If TTLs must survive a restart, I'd store absolute wall-clock deadlines on disk and convert on load.</p></div></details>
+    <details><summary>The heap keeps stale entries after overwrites. Is that a leak?</summary><div class="ans"><p>Bounded, not a leak: each stale entry is skipped and dropped when it reaches the top. If a key's TTL is updated very often, the heap can hold many dead entries; I'd rebuild it when it grows past twice the number of live TTL keys, which is O(n) and rare.</p></div></details>
+    <details><summary>How does Redis do this?</summary><div class="ans"><p>Expiry: lazy on access, plus an active cycle that samples 20 keys with a TTL ten times a second and repeats while more than 25% were expired. Transactions: MULTI queues commands, EXEC runs them atomically on its single thread, and WATCH makes EXEC fail if a watched key changed, which is optimistic concurrency.</p></div></details>
+    <details><summary>Can a long transaction starve?</summary><div class="ans"><p>Yes: under contention it can keep losing. I'd cap retries, add jittered backoff between them, and after N failures fall back to taking locks on its keys in sorted order so it is guaranteed to finish.</p></div></details>
+  </div>
+</section>
+
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"I'll start a timer for each key."</p><p class="yes">"Lazy expiry on read, plus a sweeper popping a min-heap of (expires_at, key, version)."</p></li>
+    <li><p class="no">"BEGIN takes a global lock until COMMIT."</p><p class="yes">"Writes are buffered per transaction; commit validates read versions and applies under one short lock."</p></li>
+    <li><p class="no">"Rollback undoes the changes in the map."</p><p class="yes">"Nothing touches the shared map before commit, so rollback just pops a layer."</p></li>
+    <li><p class="no">"I'll test TTL with sleep(2)."</p><p class="yes">"The clock is injected; the test advances a FakeClock by 9.999 and then 0.001 seconds."</p></li>
+    <li><p class="no">"Two transactions conflict if they write the same key."</p><p class="yes">"They conflict if one changed a key the other read, including a key it read as missing."</p></li>
+  </ul>
+</section>
+
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>A dict from key to a frozen Entry with value, version and expiry gives O(1) get and set.</li>
+      <li>Expiry is lazy on read plus a sweeper over a min-heap; if a key is overwritten, its old heap entry is stale, and I skip it because the version doesn't match.</li>
+      <li>A transaction is a stack of write layers: begin pushes, rollback pops, reads check my layers first.</li>
+      <li>Commit is optimistic: under one short lock, check that every key I read still has the version I saw, then apply.</li>
+      <li>Conflicts raise and the caller retries; time is injected for tests; next come lock striping and persistence.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="pub-sub.html"><small>← Previous</small><span class="title">Design an in-memory pub-sub / message queue</span></a>
+  <a class="next" href="library.html"><small>Next →</small><span class="title">Design a library management system</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: store and entry
+  var store = box({ x: 300, y: 20, w: 280, name: 'KVStore', focal: true, fields: ['-data: dict[str, Entry]', '-expiry: list[(float, str, int)]', '-lock: Lock', '-version: int'], methods: ['+get(key, default) Any', '+set(key, value, ttl)', '+delete(key) bool', '+ttl(key) float | None', '+sweep(budget) int', '+begin() Transaction'], step: 1 });
+  var entry = box({ x: 20, y: 20, w: 210, name: 'Entry', stereo: '«value object»', fields: ['value: Any', 'version: int', 'expires_at: float | None'], methods: ['+alive(now) bool'], step: 1 });
+  SD.relate(svg, store, entry, { kind: 'compose', from: 'left', ft: (entry.cy - store.y) / store.h, to: 'right', m2: '*', step: 1 });
+  // Step 2: clock
+  var clock = box({ x: 640, y: 20, w: 220, name: 'Clock', kind: 'interface', methods: ['+now() float'], step: 2 });
+  var mono = box({ x: 640, y: 140, w: 220, name: 'MonotonicClock', methods: ['+now() float'], step: 2 });
+  var fake = box({ x: 640, y: 240, w: 220, name: 'FakeClock', fields: ['t: float'], methods: ['+now() float', '+advance(s)'], step: 2 });
+  SD.relate(svg, store, clock, { kind: 'assoc', from: 'right', ft: (clock.cy - store.y) / store.h, to: 'left', step: 2 });
+  SD.relate(svg, mono, clock, { kind: 'implement', from: 'top', ft: 0.3, to: 'bottom', tt: 0.3, step: 2 });
+  SD.relate(svg, fake, clock, { kind: 'implement', from: 'right', ft: 0.3, to: 'right', tt: 0.7, via: [[872, 240 + fake.h * 0.3], [872, 20 + clock.h * 0.7]], step: 2 });
+  // Step 3: transaction
+  var tx = box({ x: 300, y: 300, w: 280, name: 'Transaction', fields: ['-store: KVStore', '-layers: list[dict]', '-reads: dict[str, int]', '-open: bool'], methods: ['+get / set / delete', '+begin()', '+rollback()', '+commit()'], step: 3 });
+  SD.relate(svg, tx, store, { kind: 'assoc', from: 'top', ft: 0.3, to: 'bottom', tt: 0.3, label: 'commits into', step: 3 });
+  SD.relate(svg, store, tx, { kind: 'depend', from: 'bottom', ft: 0.7, to: 'top', tt: 0.7, label: 'creates', step: 3 });
+  // Step 4: errors
+  var conflict = box({ x: 20, y: 300, w: 210, name: 'TxnConflict', stereo: '«exception»', fields: ['key: str'], step: 4 });
+  var closed = box({ x: 20, y: 380, w: 210, name: 'TxnClosed', stereo: '«exception»', step: 4 });
+  SD.relate(svg, tx, conflict, { kind: 'depend', from: 'left', ft: (conflict.cy - 300) / tx.h, to: 'right', label: 'raises', step: 4 });
+  SD.relate(svg, tx, closed, { kind: 'depend', from: 'left', ft: (closed.cy - 300) / tx.h, to: 'right', step: 4 });
+})();
+</script>
+</body>
+</html>

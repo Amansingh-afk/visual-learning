@@ -1,0 +1,609 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Distributed transactions · System design</title>
+<meta name="description" content="Distributed transactions for system design interviews: two-phase commit, sagas with orchestration or choreography, compensation and idempotency keys.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Distributed transactions</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · Fundamentals 9 of 10</p>
+  <h1>Distributed transactions: 2PC, sagas and idempotency keys</h1>
+  <p class="big-idea">Across services you usually can't have atomicity, so you design for <em>retries and undo</em>: every step idempotent, every step with a compensation, and a durable record of how far you got.</p>
+  <div class="hero-meta"><span>Concept question · ≈ 10 min of talk</span><span>Level: senior</span><span>Uses: <a href="messaging.html">messaging</a>, <a href="payment.html">payments</a>, <a href="ticket-booking.html">ticket booking</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Placing an order has to reserve inventory, charge the customer and book shipping, and each of those is a separate service with its own database. How do you keep them consistent? Talk about two-phase commit, sagas, and idempotency.</p>
+    <p class="sd-q-meta">The core of every e-commerce, booking and payments design. Interviewers listen for "compensation", "pivot" and "idempotency key".</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know how 2PC works and exactly why it's avoided between microservices (blocking, coupling, availability)?</li>
+      <li>Can you design a saga: step order, compensations, the pivot step, and orchestration vs choreography?</li>
+      <li>Do you make every call safe to retry with idempotency keys, including the client-facing API?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar" aria-label="Talk time for this topic, about 10 minutes">
+  <span class="sd-label"><span>Talk time</span><span>≈ 10 min</span></span>
+  <ol>
+    <li style="--m:1.5"><a href="#p-answer"><span class="tb-n">1</span><span class="tb-name">The answer</span><span class="tb-min">1.5</span></a></li>
+    <li style="--m:4.5"><a href="#p-how"><span class="tb-n">2</span><span class="tb-name">How it works</span><span class="tb-min">4.5</span></a></li>
+    <li style="--m:2"><a href="#p-use"><span class="tb-n">3</span><span class="tb-name">In a design</span><span class="tb-min">2</span></a></li>
+    <li style="--m:1"><a href="#p-compare"><span class="tb-n">4</span><span class="tb-name">Compare</span><span class="tb-min">1</span></a></li>
+    <li style="--m:1"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">In code</span><span class="tb-min">1</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. THE ANSWER ===================== -->
+<section class="phase" id="p-answer" aria-labelledby="h-answer">
+  <div class="phase-head"><span class="phase-tag">1 · The answer</span><h2 id="h-answer">The crisp version</h2><span class="phase-time">≈ 1.5 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>First I'd ask whether it needs to be distributed at all. If inventory and orders can live in one database, a local ACID transaction is simpler than anything below.</p>
+      <p>If not, there are two families. <strong>Two-phase commit</strong> gives real atomicity: a coordinator asks every participant to prepare, and commits only if all vote yes. But participants hold locks while they wait, and if the coordinator dies after they've voted, they're stuck <strong>in doubt</strong> until it recovers. It also needs every participant up at once. That's why I don't use it between microservices.</p>
+      <p>Instead I use a <strong>saga</strong>: a sequence of local transactions, one per service, where each step has a <strong>compensating action</strong> that semantically undoes it: release the stock, refund the charge. If step 3 fails, I run the compensations for steps 2 and 1 in reverse. A saga is <span class="hl">atomic in the end, but not isolated</span>: others can see the intermediate state, so I design for that.</p>
+      <p>Since every step will be retried at some point, every step must be <strong>idempotent</strong>, and the client-facing API takes an <strong>idempotency key</strong>, so a retried "place order" never charges twice.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>"Can we avoid it?" first is the most senior sentence in this topic.</li>
+        <li><b>Seniority signal</b>"Atomic eventually, not isolated" names the saga's real weakness.</li>
+        <li><b>Common mistake</b>"Sagas roll back." They don't; they compensate. A sent email can't be unsent, only followed by another email.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. HOW IT WORKS ===================== -->
+<section class="phase" id="p-how" aria-labelledby="h-how">
+  <div class="phase-head"><span class="phase-tag">2 · How it works</span><h2 id="h-how">2PC step by step, then sagas</h2><span class="phase-time">≈ 4.5 min</span></div>
+
+  <figure class="sd-fig" aria-labelledby="tpc-title">
+    <p class="sd-fig-title" id="tpc-title">Two-phase commit, and the window where it blocks</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Two-phase commit sequence diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 720 340" role="img" aria-label="Sequence: the coordinator sends PREPARE to the inventory and payments databases. Each writes its changes and a prepare record durably, keeps its locks and votes yes. The coordinator durably logs the commit decision, then sends COMMIT to both and collects acknowledgements. If the coordinator crashes between the votes and the commit, the participants are in doubt and must keep their locks until it recovers.">
+      <g class="sd-svc focal" transform="translate(16 8)"><rect width="140" height="34" rx="6"/><text class="sd-t" x="70" y="22">Coordinator</text></g>
+      <g class="sd-store" transform="translate(300 4)"><path d="M0 8 V34 A70 8 0 0 0 140 34 V8"/><ellipse cx="70" cy="8" rx="70" ry="8"/><text class="sd-t" x="70" y="31">Inventory DB</text></g>
+      <g class="sd-store" transform="translate(560 4)"><path d="M0 8 V34 A70 8 0 0 0 140 34 V8"/><ellipse cx="70" cy="8" rx="70" ry="8"/><text class="sd-t" x="70" y="31">Payments DB</text></g>
+      <line class="sd-lifeline" x1="86" y1="44" x2="86" y2="332"/>
+      <line class="sd-lifeline" x1="370" y1="46" x2="370" y2="332"/>
+      <line class="sd-lifeline" x1="630" y1="46" x2="630" y2="332"/>
+      <rect class="sd-act" x="365" y="76" width="10" height="168"/>
+      <rect class="sd-act" x="625" y="100" width="10" height="168"/>
+      <path class="sd-arrow" d="M86 76 H365"/><text class="sd-elabel mid" x="226" y="70">PREPARE</text>
+      <path class="sd-arrow" d="M86 100 H625"/><text class="sd-elabel mid" x="500" y="94">PREPARE</text>
+      <path class="sd-arrow reply" d="M365 128 H86"/><text class="sd-elabel mid" x="226" y="122">YES (logged, locks held)</text>
+      <path class="sd-arrow reply" d="M625 152 H86"/><text class="sd-elabel mid" x="500" y="146">YES</text>
+      <g class="sd-note" transform="translate(96 162)"><rect width="190" height="22" rx="3"/><text x="8" y="15">log decision: COMMIT (fsync)</text></g>
+      <g class="sd-note" transform="translate(386 190)"><rect width="230" height="38" rx="3"/><text x="8" y="15">If the coordinator dies now, both</text><text x="8" y="31">are in doubt and keep their locks.</text></g>
+      <path class="sd-arrow focal" d="M86 244 H365"/><text class="sd-elabel mid" x="226" y="238">COMMIT</text>
+      <path class="sd-arrow focal" d="M86 268 H625"/><text class="sd-elabel mid" x="500" y="262">COMMIT</text>
+      <path class="sd-arrow reply" d="M365 294 H86"/><text class="sd-elabel mid" x="226" y="288">ack</text>
+      <path class="sd-arrow reply" d="M625 318 H86"/><text class="sd-elabel mid" x="500" y="312">ack</text>
+      <g class="sd-num" transform="translate(100 76)"><circle r="8"/><text>1</text></g>
+      <g class="sd-num" transform="translate(100 128)"><circle r="8"/><text>2</text></g>
+      <g class="sd-num" transform="translate(100 244)"><circle r="8"/><text>3</text></g>
+    </svg>
+    </div>
+    <figcaption>(1) Prepare: each participant makes its changes durable and promises it can commit. (2) Votes. (3) Commit. The grey bars are how long locks are held: two round trips plus fsyncs, longer if anyone is slow.</figcaption>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Why 2PC is fine inside a database and avoided between services</h3>
+      <p>Its costs: <strong>locks held</strong> for two round trips plus forced log writes on every participant; <strong>blocking</strong> if the coordinator fails after the votes; and <strong>availability multiplies</strong>: three participants at 99.9% each give at most 99.7%. Between services there's also coupling: every service must speak XA, and brokers like Kafka and most SaaS APIs don't.</p>
+      <p>Inside one distributed database, 2PC is everywhere and works well, because the coordinator itself is replicated by consensus and so can't simply vanish. Spanner runs 2PC across Paxos groups; CockroachDB uses a variant called parallel commits; Kafka transactions use a 2PC-like protocol with a replicated transaction coordinator. So "use a database that does distributed transactions for you" is a valid answer when the data can live in one system.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Draw now</b>Coordinator plus two lifelines; mark the gap between "YES" and "COMMIT" with a red bracket: "in doubt".</li>
+        <li><b>Seniority signal</b>Knowing that Spanner and CockroachDB do 2PC safely because the coordinator is a Paxos/Raft group.</li>
+        <li><b>Common mistake</b>"2PC doesn't scale" with no reason. Say: locks held across round trips, blocking on coordinator failure.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="saga" aria-labelledby="saga-title">
+    <p class="sd-fig-title" id="saga-title">The order saga: orchestration, compensation, choreography</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Saga diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 330" role="img" aria-label="Step 1: a saga orchestrator sends commands in order: reserve stock to inventory, charge to payments, book to shipping. Step 2: shipping fails, so the orchestrator runs compensations in reverse: refund the payment, then release the stock. Step 3, choreography: there is no orchestrator; services react to each other's events on an event bus: OrderPlaced triggers inventory, StockReserved triggers payments, PaymentCaptured triggers shipping.">
+      <g class="sd-client" transform="translate(16 150)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Client</text><text class="sd-ts" x="60" y="40">Idempotency-Key</text></g>
+      <path class="sd-arrow" d="M136 176 H220"/>
+      <g class="sd-svc" transform="translate(640 40)"><rect width="200" height="52" rx="6"/><text class="sd-t" x="100" y="23">Inventory</text><text class="sd-ts" x="100" y="40">reserve · release</text></g>
+      <g class="sd-svc" transform="translate(640 150)"><rect width="200" height="52" rx="6"/><text class="sd-t" x="100" y="23">Payments</text><text class="sd-ts" x="100" y="40">charge · refund</text></g>
+      <g class="sd-svc" transform="translate(640 260)"><rect width="200" height="52" rx="6"/><text class="sd-t" x="100" y="23">Shipping</text><text class="sd-ts" x="100" y="40">book · cancel</text></g>
+      <g data-only="1,2">
+        <g class="sd-svc focal" transform="translate(220 150)"><rect width="170" height="52" rx="6"/><text class="sd-t" x="85" y="23">Saga orchestrator</text><text class="sd-ts" x="85" y="40">state machine · log</text></g>
+        <path class="sd-arrow" d="M390 166 H520 V60 H640"/>
+        <path class="sd-arrow" d="M390 176 H640"/>
+        <path class="sd-arrow" d="M390 186 H520 V286 H640"/>
+        <text class="sd-elabel start" x="528" y="52">1 reserve stock</text>
+        <text class="sd-elabel start" x="528" y="168">2 charge</text>
+        <text class="sd-elabel start" x="528" y="278">3 book shipment</text>
+      </g>
+      <g data-only="2">
+        <g class="sd-svc fail" transform="translate(640 260)"><rect width="200" height="52" rx="6"/><text class="sd-t" x="100" y="23">Shipping</text><text class="sd-ts" x="100" y="40">no carrier: fails</text></g>
+        <path class="sd-arrow bad" d="M390 196 H640"/>
+        <text class="sd-elabel start" x="528" y="212">4 refund</text>
+        <path class="sd-arrow bad" d="M305 150 V80 H640"/>
+        <text class="sd-elabel start" x="316" y="96">5 release stock</text>
+      </g>
+      <g data-only="3">
+        <g class="sd-queue focal" transform="translate(220 150)"><rect width="170" height="52" rx="6"/><line x1="142" y1="10" x2="142" y2="42"/><line x1="152" y1="10" x2="152" y2="42"/><line x1="162" y1="10" x2="162" y2="42"/><text class="sd-t" x="70" y="23">Event bus</text><text class="sd-ts" x="70" y="40">Kafka topics</text></g>
+        <path class="sd-arrow async both" d="M390 166 H520 V66 H640"/>
+        <path class="sd-arrow async both" d="M390 176 H640"/>
+        <path class="sd-arrow async both" d="M390 186 H520 V286 H640"/>
+        <text class="sd-elabel start" x="530" y="58">→ OrderPlaced</text>
+        <text class="sd-elabel start" x="530" y="84">StockReserved ←</text>
+        <text class="sd-elabel start" x="530" y="168">→ StockReserved</text>
+        <text class="sd-elabel start" x="530" y="194">PaymentCaptured ←</text>
+        <text class="sd-elabel start" x="530" y="278">→ PaymentCaptured</text>
+        <text class="sd-elabel start" x="530" y="304">Shipped ←</text>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Orchestration"><b>Orchestration.</b> One component owns the saga's state machine and sends commands in order (1, 2, 3), saving progress after each step so it can resume after a crash.</li>
+      <li data-title="Compensation"><b>Compensation.</b> Shipping fails, so the orchestrator undoes completed steps in reverse: (4) refund, (5) release stock. Compensations must be idempotent and must eventually succeed, so they're retried until they do.</li>
+      <li data-title="Choreography"><b>Choreography.</b> No orchestrator: each service listens for the previous event and publishes its own (via its outbox). Loosely coupled, but the flow lives in no single place.</li>
+    </ol>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Designing the saga well</h3>
+      <ul>
+        <li><strong>Order the steps by how undoable they are.</strong> Compensatable steps first (reserve stock, <em>authorize</em> the card), then the <strong>pivot</strong>, the point of no return (capture the payment, or hand the parcel to the carrier), then steps that can only be retried until they succeed (send the confirmation email). With authorize-then-capture, a failure before the pivot costs a void, not a refund.</li>
+        <li><strong>Every step and compensation is idempotent</strong>, keyed by saga ID plus step name, because the orchestrator will retry after timeouts.</li>
+        <li><strong>Handle the lack of isolation.</strong> Others can see a reserved-but-unpaid order. Countermeasures: a <strong>semantic lock</strong> (the order stays <code>PENDING</code> until shipping is booked, and other flows respect it: "cancel" or "edit address" waits or refuses while it is PENDING), <strong>reservations with a TTL</strong> (hold stock 15 minutes, then auto-release), commutative updates (increments rather than overwrites), and re-reading a value before the pivot.</li>
+        <li><strong>Persist the saga state</strong> after every step: a table, or a workflow engine such as Temporal, AWS Step Functions or Camunda, which gives durable timers, retries and a history you can inspect.</li>
+      </ul>
+      <p>Orchestration or choreography? With two or three steps owned by different teams, <strong>choreography</strong> keeps services decoupled. Beyond that I prefer <strong>orchestration</strong>: the flow is in one place, timeouts and compensations are explicit, and "where is order 123?" has an answer.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Step ordering around a pivot is the deepest saga insight, and very few candidates mention it.</li>
+        <li><b>Seniority signal</b>Authorize-then-capture, reservations with TTL, and naming a workflow engine.</li>
+        <li><b>Common mistake</b>Compensations that can fail with no plan. They're retried until they succeed, and alert a human if they can't.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Idempotency keys at the API</h3>
+      <p>The client generates a UUID per logical operation and sends it as an <code>Idempotency-Key</code> header. The server stores the key with a hash of the request body, a status, and the response, under a unique constraint:</p>
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>Idempotency table (Postgres)</figcaption>
+        <pre><code>CREATE TABLE idempotency_keys (
+  account_id    BIGINT      NOT NULL,
+  idem_key      UUID        NOT NULL,
+  request_hash  BYTEA       NOT NULL,       -- reject the same key with a different body (422)
+  status        TEXT        NOT NULL,       -- 'in_progress' | 'done'
+  response      JSONB,                      -- replayed verbatim on retries
+  locked_until  TIMESTAMPTZ,                -- lease on an in_progress row (now() + 30 s)
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (account_id, idem_key)        -- concurrent duplicates: only one INSERT wins
+);
+
+-- First request wins the insert; a duplicate gets 0 rows and reads the stored row instead.
+INSERT INTO idempotency_keys (account_id, idem_key, request_hash, status, locked_until)
+VALUES ($1, $2, $3, 'in_progress', now() + interval '30 seconds')
+ON CONFLICT (account_id, idem_key) DO NOTHING;
+
+-- 0 rows? If the handler that owned the row crashed, its lease has run out: take it over.
+-- (Otherwise a crash after the INSERT would answer 409 "in progress" forever.)
+UPDATE idempotency_keys
+   SET locked_until = now() + interval '30 seconds'
+ WHERE account_id = $1 AND idem_key = $2 AND request_hash = $3
+   AND status = 'in_progress' AND locked_until &lt; now();
+-- 1 row: I own it now, and re-run the (idempotent) steps. 0 rows: replay 'done' or answer 409.
+-- expire rows after 24 hours with a scheduled DELETE or partition drop</code></pre>
+      </figure>
+      <p>Same key and same body returns the stored response; same key with a different body returns <strong>422</strong>; a duplicate arriving while the first is still running gets <strong>409</strong> and retries later. Downstream, I derive keys from the saga ID, <code>saga_id:charge</code>, and pass them on, including to the payment provider, so the whole chain is safe to retry.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>The 422/409 distinction and the request hash show you've built one, not read the header name.</li>
+        <li><b>Also mention</b>Payment APIs keep keys for about 24 hours; clients must not retry the same key after that.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. IN A DESIGN ===================== -->
+<section class="phase" id="p-use" aria-labelledby="h-use">
+  <div class="phase-head"><span class="phase-tag">3 · When I'd use it in a design</span><h2 id="h-use">Picking the mechanism</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul>
+        <li><strong>Data can share a database</strong>: one local transaction. Put orders and stock in the same Postgres if the team boundaries allow it. This removes the problem.</li>
+        <li><strong>Must span services, steps are undoable</strong> (checkout, travel booking with flight + hotel, account onboarding): an orchestrated saga on a workflow engine, with reservations and idempotent steps.</li>
+        <li><strong>Must be atomic and isolated across shards of one system</strong> (a ledger transfer between two accounts on different shards): a database that does distributed transactions internally (Spanner, CockroachDB), or a <strong>double-entry ledger</strong> where the transfer is one append-only journal entry, written once, and balances are derived.</li>
+        <li><strong>Notify other services of a change</strong>: not a transaction at all. The outbox pattern plus idempotent consumers.</li>
+      </ul>
+      <ul class="script">
+        <li>I'll run checkout as an orchestrated saga: reserve stock with a 15-minute TTL, authorize the card, book shipping, then capture. Capture is the pivot, so anything that fails before it only costs a release and a void.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Draw now</b>Orchestrator box with three arrows out, numbered 1-3, and a dashed "compensate" arrow back from each.</li>
+        <li><b>Seniority signal</b>Removing the distributed transaction by changing data ownership, before reaching for a protocol.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. COMPARE ===================== -->
+<section class="phase" id="p-compare" aria-labelledby="h-compare">
+  <div class="phase-head"><span class="phase-tag">4 · Compare</span><h2 id="h-compare">Side by side</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Ways to keep several services or shards consistent. The accent row is the default between microservices.</caption>
+      <thead><tr><th scope="col">Approach</th><th scope="col">Atomic</th><th scope="col">Isolated</th><th scope="col">Failure behaviour</th><th scope="col">Coupling</th><th scope="col">Use when</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">2PC / XA</th><td><span class="mark good">Yes</span></td><td><span class="mark good">Yes</span> (locks)</td><td><span class="mark bad">Blocks</span> if coordinator dies after votes</td><td>Tight: all up, all XA</td><td>Inside one database system</td></tr>
+        <tr class="pick"><th scope="row">Saga, orchestrated</th><td><span class="mark meh">Eventually</span>, via compensation</td><td><span class="mark bad">No</span>: countermeasures</td><td>Resumes from its log, compensates</td><td>Orchestrator knows all steps</td><td>3+ steps, needs visibility</td></tr>
+        <tr><th scope="row">Saga, choreographed</th><td><span class="mark meh">Eventually</span></td><td><span class="mark bad">No</span></td><td>Each service reacts; flow is implicit</td><td><span class="mark good">Loose</span></td><td>2-3 steps, separate teams</td></tr>
+        <tr><th scope="row">TCC (try-confirm-cancel)</th><td><span class="mark meh">Eventually</span></td><td><span class="mark meh">Partly</span>: resources reserved in "try"</td><td>Reservations time out</td><td>Each service exposes try/confirm/cancel</td><td>Reservable resources: seats, stock</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="beat">
+    <div class="say">
+      <p>Between services I default to an orchestrated saga; 2PC only inside a database that replicates its coordinator, and TCC when the resource is naturally reservable.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Tie the choice to the failure behaviour column: blocking vs compensating vs timing out.</li>
+        <li><b>Seniority signal</b>Knowing TCC is a reservation-based saga, and that 2PC is fine inside Spanner or CockroachDB.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. IN CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · In code</span><h2 id="h-code">An orchestrated saga behind an idempotent API</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The orchestrator persists progress after each step, so it resumes rather than repeats. Participants are idempotent by saga ID. The API replays the stored response for a retried key and rejects a reused key with a different body. The demo forces a shipping failure, which refunds and releases stock, and a crash after step 1, which resumes without reserving twice.</p>
+      <p class="stage">The orchestrator loop is what you write; the full file below adds persisted state, recovery and the idempotent API. (15 lines: run steps, compensate in reverse.)</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard: <code>saga_core.py</code> · runnable</figcaption>
+        <pre><code>def run_saga(saga_id, steps, log):
+    """steps: (do, undo) pairs. Run in order; on a failure, undo the done ones in reverse."""
+    done = []
+    for do, undo in steps:
+        try:
+            do(saga_id)                    # idempotent, keyed by saga_id + step name
+        except Exception:
+            for u in reversed(done):
+                u(saga_id)                 # compensations are idempotent and retried
+            log[saga_id] = "compensated"
+            return "compensated"
+        done.append(undo)
+        log[saga_id] = len(done)           # persist progress after every step
+    log[saga_id] = "completed"
+    return "completed"
+
+
+if __name__ == "__main__":
+    trace, log = [], {}
+    def step(name, fail=False):
+        def do(sid):
+            if fail:
+                raise RuntimeError(name)
+            trace.append(name)
+        return do, lambda sid: trace.append("undo " + name)
+    steps = [step("reserve"), step("authorise"), step("ship", fail=True)]
+    assert run_saga("o1", steps, log) == "compensated"
+    assert trace == ["reserve", "authorise", "undo authorise", "undo reserve"]</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>saga.py · runnable: <code>python3 saga.py</code></figcaption>
+        <pre><code>"""Orchestrated saga for "place order": reserve stock -&gt; charge card -&gt; book shipping.
+Each step is idempotent (keyed by saga id); failures run compensations in reverse.
+The API entry point is guarded by an idempotency key, so client retries never double-charge."""
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+import uuid
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from enum import Enum
+
+
+class SagaState(Enum):
+    RUNNING = "running"
+    COMPLETED = "completed"
+    COMPENSATING = "compensating"
+    COMPENSATED = "compensated"
+
+
+class StepFailed(Exception):
+    pass
+
+
+# ----------------------------------------------------------------- participants (each owns its data)
+class Participant(ABC):
+    """do() and undo() must both be idempotent: the orchestrator may call them more than once."""
+
+    name: str
+
+    @abstractmethod
+    def do(self, saga_id: str, order: dict) -&gt; None: ...
+
+    @abstractmethod
+    def undo(self, saga_id: str, order: dict) -&gt; None: ...
+
+
+class Inventory(Participant):
+    name = "reserve_stock"
+
+    def __init__(self, stock: dict[str, int]) -&gt; None:
+        self.stock, self.holds = stock, {}          # holds: saga_id -&gt; (sku, qty)
+
+    def do(self, saga_id: str, order: dict) -&gt; None:
+        if saga_id in self.holds:
+            return                                   # retry of a step that already ran
+        if self.stock.get(order["sku"], 0) &lt; order["qty"]:
+            raise StepFailed("out of stock")
+        self.stock[order["sku"]] -= order["qty"]
+        self.holds[saga_id] = (order["sku"], order["qty"])
+
+    def undo(self, saga_id: str, order: dict) -&gt; None:
+        if (hold := self.holds.pop(saga_id, None)) is not None:   # undo twice = no-op
+            self.stock[hold[0]] += hold[1]
+
+
+class Payments(Participant):
+    name = "charge_card"
+
+    def __init__(self) -&gt; None:
+        self.charges: dict[str, int] = {}            # saga_id -&gt; cents; provider idempotency key = saga_id
+        self.refunds: set[str] = set()
+
+    def do(self, saga_id: str, order: dict) -&gt; None:
+        self.charges.setdefault(saga_id, order["amount"])
+
+    def undo(self, saga_id: str, order: dict) -&gt; None:
+        if saga_id in self.charges:
+            self.refunds.add(saga_id)                # semantic undo: a refund, not a delete
+
+
+class Shipping(Participant):
+    name = "book_shipping"
+
+    def __init__(self, fail_for: set[str] | None = None) -&gt; None:
+        self.bookings: set[str] = set()
+        self.fail_for = fail_for or set()
+
+    def do(self, saga_id: str, order: dict) -&gt; None:
+        if order["country"] in self.fail_for:
+            raise StepFailed("no carrier for country")
+        self.bookings.add(saga_id)
+
+    def undo(self, saga_id: str, order: dict) -&gt; None:
+        self.bookings.discard(saga_id)
+
+
+# ----------------------------------------------------------------- orchestrator with a durable log
+@dataclass
+class SagaLog:
+    """Stand-in for a table: (saga_id, state, steps_done). Recovery re-reads it after a crash."""
+    rows: dict[str, dict] = field(default_factory=dict)
+
+    def save(self, saga_id: str, state: SagaState, done: list[str]) -&gt; None:
+        self.rows[saga_id] = {"state": state, "done": list(done)}
+
+
+class OrderSaga:
+    def __init__(self, steps: list[Participant], log: SagaLog) -&gt; None:
+        self.steps, self.log = steps, log
+
+    def run(self, saga_id: str, order: dict) -&gt; SagaState:
+        done: list[str] = list(self.log.rows.get(saga_id, {}).get("done", []))
+        self.log.save(saga_id, SagaState.RUNNING, done)
+        for step in self.steps:
+            if step.name in done:
+                continue                              # resumed after a crash
+            try:
+                step.do(saga_id, order)
+            except StepFailed:
+                return self._compensate(saga_id, order, done)
+            done.append(step.name)
+            self.log.save(saga_id, SagaState.RUNNING, done)   # persist progress before the next step
+        self.log.save(saga_id, SagaState.COMPLETED, done)
+        return SagaState.COMPLETED
+
+    def _compensate(self, saga_id: str, order: dict, done: list[str]) -&gt; SagaState:
+        self.log.save(saga_id, SagaState.COMPENSATING, done)
+        by_name = {s.name: s for s in self.steps}
+        for name in reversed(done):                   # undo in reverse order
+            by_name[name].undo(saga_id, order)
+        self.log.save(saga_id, SagaState.COMPENSATED, [])
+        return SagaState.COMPENSATED
+
+
+# ----------------------------------------------------------------- idempotency-key guard at the API
+class Conflict(Exception):
+    pass
+
+
+class IdempotentAPI:
+    """Stores (key -&gt; request hash, response). Same key + same body replays the response;
+    same key + different body is rejected (HTTP 422); a concurrent duplicate gets 409."""
+
+    def __init__(self, saga: OrderSaga) -&gt; None:
+        self.saga = saga
+        self._store: dict[str, dict] = {}
+        self._lock = threading.Lock()
+
+    def place_order(self, idem_key: str, body: dict) -&gt; dict:
+        digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+        with self._lock:                              # in SQL: INSERT ... ON CONFLICT DO NOTHING
+            rec = self._store.get(idem_key)
+            if rec is None:
+                rec = self._store[idem_key] = {"hash": digest, "status": "in_progress", "response": None}
+                owner = True
+            else:
+                owner = False
+        if not owner:
+            if rec["hash"] != digest:
+                raise Conflict("422: idempotency key reused with a different body")
+            if rec["status"] == "in_progress":
+                raise Conflict("409: request with this key still in progress")
+            return rec["response"]                    # replay the stored response
+        saga_id = str(uuid.uuid5(uuid.NAMESPACE_URL, idem_key))
+        try:
+            state = self.saga.run(saga_id, body)
+        except BaseException:
+            with self._lock:
+                del self._store[idem_key]             # unexpected crash: let the client retry
+            raise
+        rec["response"] = {"saga_id": saga_id, "status": state.value}
+        rec["status"] = "done"
+        return rec["response"]
+
+
+if __name__ == "__main__":
+    inv, pay, ship = Inventory({"book": 5}), Payments(), Shipping(fail_for={"AQ"})
+    log = SagaLog()
+    api = IdempotentAPI(OrderSaga([inv, pay, ship], log))
+
+    ok = {"sku": "book", "qty": 2, "amount": 3000, "country": "DE"}
+    r1 = api.place_order("key-1", ok)
+    r2 = api.place_order("key-1", ok)                  # client retry after a timeout
+    assert r1 == r2 and r1["status"] == "completed"
+    assert inv.stock["book"] == 3 and len(pay.charges) == 1, "retry must not double-charge"
+
+    try:
+        api.place_order("key-1", dict(ok, qty=3))
+        raise AssertionError("reused key with a new body must fail")
+    except Conflict as e:
+        assert str(e).startswith("422")
+
+    bad = {"sku": "book", "qty": 1, "amount": 1500, "country": "AQ"}
+    r3 = api.place_order("key-2", bad)                 # shipping fails -&gt; compensate
+    assert r3["status"] == "compensated"
+    assert inv.stock["book"] == 3, "stock released"
+    assert r3["saga_id"] in pay.refunds, "charge refunded"
+
+    # crash recovery: progress was logged after step 1, so a rerun skips it and finishes
+    saga_id = "recovered-saga"
+    log.save(saga_id, SagaState.RUNNING, ["reserve_stock"])
+    inv.do(saga_id, ok)                                # step 1 had really run before the crash
+    assert OrderSaga([inv, pay, ship], log).run(saga_id, ok) is SagaState.COMPLETED
+    assert inv.stock["book"] == 1                      # reserved once, not twice
+    print("saga + idempotency keys: ok;", saga_id, "-&gt;", log.rows[saga_id]["state"].value)</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Showing <code>undo</code> as a refund, not a delete, makes "semantic compensation" concrete.</li>
+        <li><b>Also mention</b>A workflow engine gives you this log, retries and timers for free; hand-rolled sagas grow into one.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>What if a compensation fails?</summary><div class="ans"><p>Compensations must be retriable and idempotent, so the orchestrator retries with backoff, potentially for hours. If one still can't succeed, say a refund to a closed card, the saga goes to a "needs attention" state that pages a human or opens a ticket. Money flows also get a nightly reconciliation job that compares our ledger with the provider's report.</p></div></details>
+    <details><summary>Does 3PC fix 2PC's blocking?</summary><div class="ans"><p>In theory it avoids blocking by adding a pre-commit phase, but only under a synchronous network with bounded delays, which real networks don't have, so a partition can still make it unsafe. In practice the fix is to replicate the coordinator with Paxos or Raft, as Spanner does, rather than to add a phase.</p></div></details>
+    <details><summary>How do you stop two sagas from overselling the last item?</summary><div class="ans"><p>The reservation step itself is a local, atomic, conditional update in the inventory service: decrement only if available stock is at least the quantity, and record a hold with a TTL. The saga never reads stock and decides elsewhere. So the isolation problem is solved locally where the data lives.</p></div></details>
+    <details><summary>How long do you keep idempotency keys, and what if the client retries after that?</summary><div class="ans"><p>About 24 hours is typical, long enough for every automatic retry. After expiry the same key is treated as new, so clients must not retry an old operation blindly; for payments we'd also dedupe on a business key, such as one charge per order ID, enforced by a unique constraint.</p></div></details>
+    <details><summary>The orchestrator crashes mid-saga. What happens?</summary><div class="ans"><p>Another instance picks the saga up from its persisted state: it knows which steps completed, and re-sends the in-flight step. Because each step is idempotent by saga ID plus step name, a step that had actually completed just returns its earlier result. Workflow engines like Temporal do exactly this by replaying the workflow's event history.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We'll use a distributed transaction across the services."</p><p class="yes">"2PC would hold locks across services and block if the coordinator dies, so I'll use an orchestrated saga with compensations."</p></li>
+    <li><p class="no">"If payment fails we roll back the order."</p><p class="yes">"Each step has a semantic compensation, run in reverse: void the authorization, release the stock hold."</p></li>
+    <li><p class="no">"Retries are fine because we check if it exists."</p><p class="yes">"Each step is idempotent by saga ID plus step, and the API stores the idempotency key with a request hash under a unique constraint."</p></li>
+    <li><p class="no">"The saga handles consistency."</p><p class="yes">"The saga is atomic eventually but not isolated, so stock uses a PENDING hold with a 15-minute TTL."</p></li>
+    <li><p class="no">"We'll use events between services."</p><p class="yes">"Choreography for this two-step flow; for checkout's three services plus capture and the email, an orchestrator on Temporal so the state and timeouts are in one place."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>First try to avoid it: if the data can share one database, a local transaction wins.</li>
+      <li>2PC is atomic but holds locks across round trips and blocks if the coordinator dies after the votes; it's fine inside Spanner-style databases with a replicated coordinator.</li>
+      <li>A saga is local transactions plus compensations run in reverse; it's eventually atomic but not isolated.</li>
+      <li>Order steps compensatable, then the pivot, then retriable; use reservations with TTLs and semantic locks for isolation.</li>
+      <li>Everything is retried, so every step is idempotent and the API stores idempotency keys with a request hash, returning 422 or 409 on misuse.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="messaging.html"><small>← Previous</small><span class="title">Message queues and streams</span></a>
+  <a class="next" href="reliability.html"><small>Next →</small><span class="title">Reliability patterns</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

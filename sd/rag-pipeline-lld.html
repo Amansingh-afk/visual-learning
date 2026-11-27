@@ -1,0 +1,936 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAG pipeline (LLD) · System design</title>
+<meta name="description" content="How to answer &quot;build a pluggable RAG pipeline&quot; out loud: chunker strategies, Embedder and VectorStore interfaces, an in-memory vector store with filters, BM25 plus vector retrieval fused with RRF, a reranker hook and a prompt builder with citations, with complete stdlib Python and tests.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+<style>
+.sd-spine{margin:1.6rem 0 .75rem;padding:14px 18px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--radius);background:var(--surface)}
+.sd-spine ol{margin:.5rem 0 .7rem;padding-left:1.5rem}
+.sd-spine li{margin:.25rem 0}
+.sd-spine .ph{font-size:.72rem;font-weight:600;color:var(--muted);margin-left:.35rem;white-space:nowrap}
+.sd-spine .depth-note{font-size:.9rem;color:var(--muted);margin:0}
+.sd-words{margin:.5rem 0 .6rem;padding:8px 12px;list-style:none;border:1px dashed var(--line-strong);border-radius:var(--radius-sm);font-size:.88rem;color:var(--ink-2)}
+.sd-words li{margin:.2rem 0}
+.sd-words b{color:var(--ink)}
+.sd-words-label{display:block;font-size:.72rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-top:.4rem}
+.depth-rule{display:flex;align-items:center;gap:12px;margin:1.25rem 0 1.5rem;font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.depth-rule::before,.depth-rule::after{content:"";flex:1;border-top:1px dashed var(--line-strong)}
+.nd { display: inline-block; margin-left: 4px; padding: 0 7px; border: 1px solid var(--gold); border-radius: 999px; font-size: 0.7rem; font-weight: 600; line-height: 1.5; color: var(--gold); background: var(--gold-soft); white-space: nowrap; vertical-align: 1px; }
+.wb-lead { margin: 1em 0 0.3em; }
+details.full-code > summary { font-family: var(--mono); font-size: 0.86rem; }
+details.full-code .sd-code { margin-bottom: 0.4em; }
+ul.sd-push { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+ul.sd-push > li { margin: 0; padding: 12px 16px; border: 1px solid var(--line); border-left: 3px solid var(--gold); border-radius: var(--radius); background: var(--surface); }
+ul.sd-push .pb-q { margin: 0 0 4px; font-weight: 650; color: var(--ink); }
+ul.sd-push .pb-a { margin: 0; color: var(--ink-2); }
+</style>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">RAG pipeline (LLD)</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · AI-era design 16 of 16</p>
+  <h1>Build a pluggable RAG pipeline</h1>
+  <p class="big-idea">Retrieval-augmented generation is a chain of small, swappable parts. The marks are in <em>hybrid retrieval, access control inside the search, and citations you can check</em>.</p>
+  <div class="hero-meta"><span>45-60 minute machine coding</span><span>Level: mid to senior</span><span>Uses: <a href="behavioral.html">strategy, template method</a>, <a href="structural.html">facade</a>, <a href="rag-system.html">the RAG system HLD</a>, <a href="vector-database.html">vector databases</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design the classes for a document question-answering pipeline. It should ingest documents, split them, embed them, retrieve the best passages for a question and build a prompt that cites its sources. Each stage should be swappable.</p>
+    <p class="sd-q-meta">The LLD partner of the RAG system design question. Tricky because "swappable" is easy to say and hard to show in code.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do your interfaces have the right shape: batch embedding, filters inside search, idempotent ingest?</li>
+      <li>Do you know why keyword search still matters, and how to merge two rankings?</li>
+      <li>Do you stop users seeing documents they aren't allowed to read?</li>
+    </ul>
+  </div>
+</section>
+
+<section class="sd-sec" id="spine" aria-labelledby="h-spine">
+  <div class="sd-spine">
+    <span class="sd-label" id="h-spine">The spine: the 12 lines to actually say, in order</span>
+    <span class="sd-words-label">Words you need first</span>
+    <ul class="sd-words">
+      <li><b>Chunk</b>: a passage of a few hundred tokens, the unit we embed and retrieve.</li>
+      <li><b>BM25</b>: classic keyword scoring that rewards rare query words.</li>
+      <li><b>RRF</b>: reciprocal rank fusion: each list adds 1 ÷ (60 + rank) to an item, so raw scores never need comparing.</li>
+      <li><b>Reranker</b>: a slower model that reads query and passage together and reorders the top candidates.</li>
+    </ul>
+    <ol>
+      <li>Two paths: ingest (chunk, embed, index) and ask (retrieve, rerank, prompt, answer). <span class="ph">clarify</span></li>
+      <li>Each stage is an interface: Chunker, Embedder, VectorStore, Reranker, PromptBuilder. <span class="ph">classes</span></li>
+      <li>Chunker is a strategy: fixed windows with overlap, or recursive splits on paragraphs then sentences. <span class="ph">patterns</span></li>
+      <li>Chunks are a few hundred tokens with about 15% overlap, and carry source and access list. <span class="ph">entities</span></li>
+      <li>Embedder takes a batch of texts, because one call per chunk is far too slow. <span class="ph">code</span></li>
+      <li>Ingest is idempotent: re-ingesting a document deletes its old chunks first. <span class="ph">code</span></li>
+      <li>Retrieval is hybrid: vector search for meaning, BM25 for exact terms like error codes. <span class="ph">code</span></li>
+      <li>I merge the two lists with reciprocal rank fusion, which uses ranks, not raw scores. <span class="ph">code</span></li>
+      <li>The access filter runs inside each search, before top-k, never after. <span class="ph">code</span></li>
+      <li>A reranker hook reorders about 20-50 candidates down to the best 5. <span class="ph">patterns</span></li>
+      <li>The prompt numbers each source, fits a token budget, and allows "I don't know". <span class="ph">code</span></li>
+      <li>After the answer, I drop any citation number that doesn't match a real source. <span class="ph">code</span></li>
+    </ol>
+    <p class="depth-note">Everything below the spine is depth. Say the spine first, then open the part the interviewer digs into.</p>
+  </div>
+</section>
+
+<p class="depth-rule">Depth below</p>
+
+<nav class="timebar sticky" aria-label="Time budget for a 60-minute LLD round">
+  <span class="sd-label"><span>Time budget</span><span>60 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:10"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">10-20</span></a></li>
+    <li style="--m:5"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">20-25</span></a></li>
+    <li style="--m:20"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">25-45</span></a></li>
+    <li style="--m:7"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Concurrency</span><span class="tb-min">45-52</span></a></li>
+    <li style="--m:5"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">52-57</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">57-60</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Scope: the library, not the platform</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Let me check the scope. You want the class design and code for the pipeline. The fleet of parsers, queues and a real vector database is the HLD version, so I'll keep those behind interfaces.</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> <code>ingest(doc)</code>: split, embed, index. Re-ingesting the same document replaces it.</li>
+        <li><b>F2</b> <code>ask(question, groups)</code>: returns an answer and the sources it cited.</li>
+        <li><b>F3</b> Swappable chunker, embedder, vector store and reranker.</li>
+        <li><b>F4</b> Users only get passages from documents their groups can read.</li>
+        <li><b>N1</b> The prompt fits a token budget, about 3,000 tokens of sources by default.</li>
+        <li><b>N2</b> Testable offline with fake embedder and fake model.</li>
+        <li class="out"><b>—</b> Out of scope: PDF parsing, OCR, async ingestion queues, evaluation dashboards.</li>
+      </ul>
+      <p>Questions. "Are there exact identifiers in the questions, like error codes or product SKUs? If yes, I need keyword search too." "Do permissions change often? Then the filter must read current access lists, not a copy baked into the index forever." "Must answers always cite? I'll make citations required and checkable."</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>The error-code question justifies hybrid search before you propose it.</li>
+        <li><b>Draw now</b>Two rows of boxes: ingest path on top, ask path below.</li>
+        <li><b>Common mistake</b>Spending ten minutes on PDF parsing. Put it behind a Loader interface and move on.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">Documents, chunks, answers, and sizes</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <dl class="sd-kv">
+        <dt>Document</dt><dd>id, text, source, access list (a set of groups). Frozen.</dd>
+        <dt>Chunk</dt><dd>id <code>doc_id#position</code>, doc id, position, text, source, access list. Frozen.</dd>
+        <dt>Answer</dt><dd>text, the citations that are real, and the chunk ids that went into the prompt.</dd>
+      </dl>
+      <p>Each chunk copies its document's source and access list. The search can then filter and cite without a second lookup.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Rough sizing for 1M chunks of about 400 tokens. Embedding prices are rough 2026 ranges for hosted models, about $0.02-0.15 per 1M tokens.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Raw vectors, 1,024 dims</th><td>1,000,000 × 1,024 × 4 B</td><td>≈ 4.1 GB</td></tr>
+            <tr><th scope="row">Tokens to embed once</th><td>1,000,000 × 400</td><td>400 M tokens</td></tr>
+            <tr><th scope="row">Embedding cost, one full pass</th><td>400 × ($0.02 to $0.15)</td><td>≈ $8 to $60</td></tr>
+            <tr class="total"><th scope="row">Sources per prompt</th><td>5 chunks × 400 tokens</td><td>≈ 2,000 tokens</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul class="script">
+        <li>Embedding the corpus is cheap. Re-embedding after a model change is the cost to plan for, so the embedding model's name goes into the index metadata.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>Numbers show which part is expensive. It's not the embedding, it's re-indexing and the LLM call.</li>
+        <li><b>Seniority signal</b>Chunk ids that are deterministic (<code>doc#position</code>), so upserts replace rather than duplicate.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Class diagram, built up in four steps</h2><span class="phase-time">min 10-20</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>RAGPipeline is a thin facade. It composes the parts and owns no algorithm itself. Each part can be tested and replaced alone.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">RAG pipeline: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 610" role="img" aria-label="Class diagram. RAGPipeline takes Documents and returns Answers. It owns a Chunker, which FixedSizeChunker and RecursiveChunker extend, a HybridRetriever and a PromptBuilder. HybridRetriever uses an Embedder for the query, a VectorStore, which InMemoryVectorStore implements, a BM25 KeywordIndex, and a Reranker."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Facade and values"><b>Facade and values.</b> RAGPipeline has two public methods, <code>ingest</code> and <code>ask</code>. Document and Answer are frozen.</li>
+      <li data-title="Chunkers"><b>Chunkers.</b> Chunker is abstract: subclasses only write <code>pieces(text)</code>, and the base turns pieces into Chunks with ids and access lists.</li>
+      <li data-title="Retrieval"><b>Retrieval.</b> HybridRetriever embeds the query, searches the VectorStore and the KeywordIndex with the same access filter, and fuses the lists with RRF.</li>
+      <li data-title="Rerank and prompt"><b>Rerank and prompt.</b> A Reranker protocol trims the fused list. PromptBuilder numbers sources within a token budget.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>△ extends / implements</li><li>◆ owns</li><li>◇ holds</li><li>→ uses</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Look at the VectorStore signature: <code>search(vector, k, allow)</code>. The filter is an argument, so the store applies it before picking the top k. If I filtered after, a user could get zero results because the top 20 were all private.</p>
+      <ul class="script">
+        <li>Access control is a parameter of search, not a step after it.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-20</span></p>
+      <ul>
+        <li><b>Why say this</b>Pre-filter vs post-filter is a classic follow-up. Answer it in the interface itself.</li>
+        <li><b>Seniority signal</b><code>embed(texts)</code> takes a list. Batches of 64-256 texts per call are normal.</li>
+        <li><b>Common mistake</b>A Retriever interface with a <code>retrieve(query)</code> that has no user, so access control has nowhere to go.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">Patterns and the retrieval formulas</h2><span class="phase-time">min 20-25</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Pattern</th><th scope="col">Here</th><th scope="col">Why</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">Strategy</th><td>Chunker, Embedder, VectorStore, Reranker</td><td>Swap one stage and keep the rest</td></tr>
+            <tr class="pick"><th scope="row">Template method</th><td><code>Chunker.split</code> calls the abstract <code>pieces</code></td><td>Ids, sources and access lists set in one place</td></tr>
+            <tr><th scope="row">Facade</th><td>RAGPipeline</td><td>Callers see two methods</td></tr>
+            <tr><th scope="row">Null object</th><td>NoReranker</td><td>No "if reranker is None" checks</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The formulas, said once each:</p>
+      <ul>
+        <li><strong>RRF</strong>: <code>score(chunk) = Σ 1 ÷ (60 + rank)</code> over each list it appears in. Vector scores (about 0 to 1) and BM25 scores (0 to 20 or so) can't be added directly. Ranks can. A chunk at rank 2 in both lists beats one at rank 1 in only one list.</li>
+        <li><strong>BM25</strong> <span class="nd">only if you can explain it in 2 sentences</span>: term frequency with saturation (k<sub>1</sub> = 1.2), a length penalty (b = 0.75), and rare words weighted up by idf. It's why "E4012" matches exactly.</li>
+        <li><strong>Chunk windows</strong>: step = size − overlap. 200 words with 30 overlap means a new chunk every 170 words.</li>
+        <li><strong>Prompt budget</strong>: add sources best-first until the next one would pass the budget, then stop.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 20-25</span></p>
+      <ul>
+        <li><b>Why say this</b>"Ranks, not scores" is the one-line reason for RRF. Interviewers want that sentence.</li>
+        <li><b>Seniority signal</b>Saying the reranker is a cross-encoder <span class="nd">only if you can explain it in 2 sentences</span>: it reads query and passage together, so it's more accurate and much slower, so only on 20-50 candidates.</li>
+        <li><b>Common mistake</b>Adding a 0.7 × vector + 0.3 × BM25 score without normalising them.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code</h2><span class="phase-time">min 25-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I write the three functions that hold the ideas first: chunk with overlap, fuse with RRF, number the sources. Then I wrap them in interfaces and add the stores, access lists and citation checks.</p>
+      <p class="wb-lead"><strong>Whiteboard version</strong> (about 20 lines of logic plus a short check, about 8 minutes). Three pure functions, no classes yet.</p>
+      <figure class="sd-code core" data-lang="python">
+        <figcaption>rag_core.py · whiteboard version · runnable: <code>python3 rag_core.py</code></figcaption>
+        <pre><code>"""Whiteboard core: chunk with overlap, fuse two rankings with RRF, number the sources."""
+
+
+def chunk(text: str, size: int = 200, overlap: int = 30) -&gt; list[str]:
+    w = text.split()   # step = size - overlap; stop once the tail left is only overlap (already covered)
+    return [" ".join(w[i:i + size]) for i in range(0, max(1, len(w) - overlap), size - overlap)]
+
+
+def rrf(rankings: list[list[str]], k: int = 60) -&gt; list[str]:
+    score: dict[str, float] = {}
+    for ranking in rankings:                         # vector list, keyword list, ...
+        for rank, chunk_id in enumerate(ranking, start=1):
+            score[chunk_id] = score.get(chunk_id, 0.0) + 1 / (k + rank)
+    return sorted(score, key=lambda c: -score[c])    # ranks only: no score scaling
+
+
+def build_prompt(question: str, chunks: list[tuple[str, str]]) -&gt; str:
+    sources = "\n".join(f"[{i}] ({src}) {text}" for i, (src, text) in enumerate(chunks, 1))
+    return ("Answer only from the sources. Cite like [1]. If missing, say \"I don't know.\"\n\n"
+            f"{sources}\n\nQuestion: {question}\nAnswer:")
+
+
+if __name__ == "__main__":
+    parts = chunk(" ".join(map(str, range(24))), size=10, overlap=3)
+    assert len(parts) == 3 and parts[1].startswith("7 8 9") and parts[-1].endswith("23")
+    assert rrf([["a", "b", "c"], ["b", "c", "a"]]) == ["b", "a", "c"]
+    assert "[1] (faq.md) Refunds take 14 days." in build_prompt("When?", [("faq.md", "Refunds take 14 days.")])
+    print("core ok")</code></pre>
+      </figure>
+      <details class="more full-code">
+        <summary>Full runnable file: rag.py (357 lines)</summary>
+        <figure class="sd-code" data-lang="python">
+          <figcaption>rag.py · chunkers, embedder, vector store, BM25, RRF, reranker, prompt builder, pipeline · runnable: <code>python3 rag.py</code></figcaption>
+          <pre><code>"""A pluggable RAG pipeline: chunk, embed, index, hybrid retrieve, rerank, cite.
+
+Standard library only. Embedder and LLM are deterministic fakes, so it runs offline.
+Run:  python3 rag.py
+"""
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+import threading
+from abc import ABC, abstractmethod
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from typing import Callable, Protocol
+
+
+# ---------- documents and chunks ----------
+@dataclass(frozen=True)
+class Document:
+    id: str
+    text: str
+    source: str
+    acl: frozenset[str] = frozenset({"everyone"})    # groups allowed to read it
+
+
+@dataclass(frozen=True)
+class Chunk:
+    id: str                                          # f"{doc_id}#{position}"
+    doc_id: str
+    position: int
+    text: str
+    source: str
+    acl: frozenset[str]
+
+
+def words(text: str) -&gt; list[str]:
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def n_tokens(text: str) -&gt; int:
+    return max(1, math.ceil(len(text) / 4))         # rough: 4 characters per token
+
+
+# ---------- chunkers (strategy) ----------
+class Chunker(ABC):
+    @abstractmethod
+    def pieces(self, text: str) -&gt; list[str]: ...
+
+    def split(self, doc: Document) -&gt; list[Chunk]:
+        return [Chunk(f"{doc.id}#{i}", doc.id, i, p, doc.source, doc.acl)
+                for i, p in enumerate(self.pieces(doc.text)) if p.strip()]
+
+
+class FixedSizeChunker(Chunker):
+    """Windows of `size` words, each sharing `overlap` words with the previous one."""
+
+    def __init__(self, size: int = 200, overlap: int = 30) -&gt; None:
+        if not 0 &lt;= overlap &lt; size:
+            raise ValueError("need 0 &lt;= overlap &lt; size")
+        self.size, self.overlap = size, overlap
+
+    def pieces(self, text: str) -&gt; list[str]:
+        w = text.split()
+        step = self.size - self.overlap
+        return [" ".join(w[i:i + self.size]) for i in range(0, max(1, len(w) - self.overlap), step)]
+
+
+class RecursiveChunker(Chunker):
+    """Split on paragraphs, then sentences, then words; pack pieces up to `max_words`."""
+
+    SEPARATORS = [r"\n\s*\n", r"(?&lt;=[.!?])\s+", r"\s+"]
+
+    def __init__(self, max_words: int = 200) -&gt; None:
+        self.max_words = max_words
+
+    def pieces(self, text: str, level: int = 0) -&gt; list[str]:
+        if len(text.split()) &lt;= self.max_words or level == len(self.SEPARATORS):
+            return [text.strip()]
+        parts = [p for p in re.split(self.SEPARATORS[level], text) if p.strip()]
+        out: list[str] = []
+        for part in parts:
+            for piece in self.pieces(part, level + 1):
+                if out and len(out[-1].split()) + len(piece.split()) &lt;= self.max_words:
+                    out[-1] = out[-1] + " " + piece                 # pack small neighbours
+                else:
+                    out.append(piece)
+        return out
+
+
+# ---------- embeddings and stores ----------
+class Embedder(ABC):
+    @abstractmethod
+    def embed(self, texts: list[str]) -&gt; list[list[float]]: ...    # batch: one call per many chunks
+
+
+class FakeEmbedder(Embedder):
+    """Hashed bag of words, unit length. Same words, similar vectors."""
+
+    def __init__(self, dim: int = 256) -&gt; None:
+        self.dim = dim
+
+    def embed(self, texts: list[str]) -&gt; list[list[float]]:
+        out = []
+        for t in texts:
+            v = [0.0] * self.dim
+            for w in words(t):
+                h = int.from_bytes(hashlib.blake2b(w.encode(), digest_size=8).digest(), "big")
+                v[h % self.dim] += 1.0 if h &gt;&gt; 63 else -1.0
+            n = math.sqrt(sum(x * x for x in v)) or 1.0
+            out.append([x / n for x in v])
+        return out
+
+
+Filter = Callable[[Chunk], bool]
+
+
+class VectorStore(ABC):
+    @abstractmethod
+    def upsert(self, chunks: list[Chunk], vectors: list[list[float]]) -&gt; None: ...
+
+    @abstractmethod
+    def delete_doc(self, doc_id: str) -&gt; None: ...
+
+    @abstractmethod
+    def search(self, vector: list[float], k: int, allow: Filter) -&gt; list[tuple[Chunk, float]]: ...
+
+
+class InMemoryVectorStore(VectorStore):
+    """Exact cosine scan. Swap for pgvector, Qdrant or Milvus behind the same interface."""
+
+    def __init__(self) -&gt; None:
+        self._rows: dict[str, tuple[Chunk, list[float]]] = {}
+        self._lock = threading.Lock()
+
+    def upsert(self, chunks, vectors):
+        with self._lock:
+            for c, v in zip(chunks, vectors, strict=True):
+                self._rows[c.id] = (c, v)
+
+    def delete_doc(self, doc_id):
+        with self._lock:
+            for cid in [cid for cid, (c, _) in self._rows.items() if c.doc_id == doc_id]:
+                del self._rows[cid]
+
+    def search(self, vector, k, allow):
+        with self._lock:
+            rows = list(self._rows.values())
+        scored = [(c, sum(a * b for a, b in zip(vector, v))) for c, v in rows if allow(c)]  # filter first
+        return sorted(scored, key=lambda cs: -cs[1])[:k]
+
+
+class KeywordIndex:
+    """BM25 over chunks: wins on exact terms like error codes, names and SKUs."""
+
+    def __init__(self, k1: float = 1.2, b: float = 0.75) -&gt; None:
+        self.k1, self.b = k1, b
+        self._tf: dict[str, Counter] = {}
+        self._chunks: dict[str, Chunk] = {}
+        self._df: Counter = Counter()
+        self._lock = threading.Lock()
+
+    def upsert(self, chunks: list[Chunk]) -&gt; None:
+        with self._lock:
+            for c in chunks:
+                self._drop(c.id)
+                tf = Counter(words(c.text))
+                self._tf[c.id], self._chunks[c.id] = tf, c
+                self._df.update(tf.keys())
+
+    def delete_doc(self, doc_id: str) -&gt; None:
+        with self._lock:
+            for cid in [cid for cid, c in self._chunks.items() if c.doc_id == doc_id]:
+                self._drop(cid)
+
+    def _drop(self, cid: str) -&gt; None:
+        tf = self._tf.pop(cid, None)
+        if tf:
+            self._df.subtract(tf.keys())
+            del self._chunks[cid]
+
+    def search(self, query: str, k: int, allow: Filter) -&gt; list[tuple[Chunk, float]]:
+        with self._lock:
+            n = len(self._tf) or 1
+            avg = sum(sum(tf.values()) for tf in self._tf.values()) / n
+            scores = []
+            for cid, tf in self._tf.items():
+                c = self._chunks[cid]
+                if not allow(c):
+                    continue
+                length, s = sum(tf.values()), 0.0
+                for term in set(words(query)):
+                    if tf[term]:
+                        idf = math.log(1 + (n - self._df[term] + 0.5) / (self._df[term] + 0.5))
+                        s += idf * tf[term] * (self.k1 + 1) / (tf[term] + self.k1 * (1 - self.b + self.b * length / avg))
+                if s &gt; 0:
+                    scores.append((c, s))
+        return sorted(scores, key=lambda cs: -cs[1])[:k]
+
+
+# ---------- retrieval: hybrid with reciprocal rank fusion ----------
+def rrf(rankings: list[list[Chunk]], k: int = 60) -&gt; list[tuple[Chunk, float]]:
+    """score(chunk) = sum over lists of 1 / (k + rank). Uses ranks only, so scales don't matter."""
+    score: dict[str, float] = defaultdict(float)
+    by_id: dict[str, Chunk] = {}
+    for ranking in rankings:
+        for rank, c in enumerate(ranking, start=1):
+            score[c.id] += 1.0 / (k + rank)
+            by_id[c.id] = c
+    return sorted(((by_id[i], s) for i, s in score.items()), key=lambda cs: (-cs[1], cs[0].id))
+
+
+class Reranker(Protocol):
+    def rerank(self, query: str, candidates: list[Chunk], top_n: int) -&gt; list[Chunk]: ...
+
+
+class NoReranker:
+    def rerank(self, query, candidates, top_n):
+        return candidates[:top_n]
+
+
+class OverlapReranker:
+    """Stand-in for a cross-encoder: scores each (query, chunk) pair together."""
+
+    def rerank(self, query, candidates, top_n):
+        q = set(words(query))
+        return sorted(candidates, key=lambda c: -len(q &amp; set(words(c.text))) / (1 + len(words(c.text)) ** 0.5))[:top_n]
+
+
+class HybridRetriever:
+    def __init__(self, embedder: Embedder, store: VectorStore, keywords: KeywordIndex,
+                 reranker: Reranker | None = None, k_each: int = 20, top_n: int = 5) -&gt; None:
+        self.embedder, self.store, self.keywords = embedder, store, keywords
+        self.reranker, self.k_each, self.top_n = reranker or NoReranker(), k_each, top_n
+
+    def retrieve(self, query: str, groups: set[str]) -&gt; list[Chunk]:
+        allow: Filter = lambda c: bool(c.acl &amp; groups)                 # ACL inside the search
+        vec = self.embedder.embed([query])[0]
+        dense = [c for c, _ in self.store.search(vec, self.k_each, allow)]
+        sparse = [c for c, _ in self.keywords.search(query, self.k_each, allow)]
+        fused = [c for c, _ in rrf([dense, sparse])]
+        return self.reranker.rerank(query, fused, self.top_n)
+
+
+# ---------- prompt with numbered sources, and citation checks ----------
+@dataclass(frozen=True)
+class Answer:
+    text: str
+    citations: list[tuple[int, str]]                 # (number, source) actually cited
+    used_chunks: list[str]
+
+
+class PromptBuilder:
+    def __init__(self, max_context_tokens: int = 3000) -&gt; None:
+        self.max_context_tokens = max_context_tokens
+
+    def build(self, question: str, chunks: list[Chunk]) -&gt; tuple[str, list[Chunk]]:
+        used, budget, blocks = [], self.max_context_tokens, []
+        for c in chunks:                              # best first; stop at the budget
+            cost = n_tokens(c.text) + 10
+            if cost &gt; budget:
+                break
+            budget -= cost
+            used.append(c)
+            blocks.append(f"[{len(used)}] ({c.source}) {c.text}")
+        prompt = ("Answer using only the sources below. Cite each claim like [1]. "
+                  "If the sources do not contain the answer, say \"I don't know.\"\n\n"
+                  + "\n".join(blocks) + f"\n\nQuestion: {question}\nAnswer:")
+        return prompt, used
+
+
+class FakeLLM:
+    """Answers with the source sentence sharing most words with the question, and cites it."""
+
+    def complete(self, prompt: str) -&gt; str:
+        q = set(words(prompt.rsplit("Question:", 1)[1]))
+        best, best_n = None, 0
+        for num, body in re.findall(r"^\[(\d+)\] \([^)]*\) (.*)$", prompt, re.M):
+            for sent in re.split(r"(?&lt;=[.!?])\s+", body):
+                n = len(q &amp; set(words(sent)))
+                if n &gt; best_n:
+                    best, best_n = f"{sent} [{num}]", n
+        return best if best_n &gt;= 2 else "I don't know."
+
+
+# ---------- the pipeline: composition of the parts ----------
+class RAGPipeline:
+    def __init__(self, chunker: Chunker, embedder: Embedder, store: VectorStore,
+                 keywords: KeywordIndex, retriever: HybridRetriever, prompts: PromptBuilder, llm) -&gt; None:
+        self.chunker, self.embedder, self.store, self.keywords = chunker, embedder, store, keywords
+        self.retriever, self.prompts, self.llm = retriever, prompts, llm
+        self._doc_locks = [threading.Lock() for _ in range(64)]   # striped: one writer per doc
+
+    def ingest(self, doc: Document) -&gt; int:
+        """Idempotent: re-ingesting a document replaces all its old chunks."""
+        chunks = self.chunker.split(doc)
+        vectors = self.embedder.embed([c.text for c in chunks])      # slow part: no lock held
+        with self._doc_locks[hash(doc.id) % 64]:                     # two re-ingests can't interleave
+            self.store.delete_doc(doc.id)
+            self.keywords.delete_doc(doc.id)
+            self.store.upsert(chunks, vectors)
+            self.keywords.upsert(chunks)
+        return len(chunks)
+
+    def ask(self, question: str, groups: set[str]) -&gt; Answer:
+        chunks = self.retriever.retrieve(question, groups)
+        prompt, used = self.prompts.build(question, chunks)
+        text = self.llm.complete(prompt)
+        cited = sorted({int(n) for n in re.findall(r"\[(\d+)\]", text)})
+        valid = [(n, used[n - 1].source) for n in cited if 1 &lt;= n &lt;= len(used)]   # drop invented numbers
+        return Answer(text, valid, [c.id for c in used])
+
+
+def build_default(chunker: Chunker | None = None, reranker: Reranker | None = None) -&gt; RAGPipeline:
+    emb, store, kw = FakeEmbedder(), InMemoryVectorStore(), KeywordIndex()
+    retriever = HybridRetriever(emb, store, kw, reranker or OverlapReranker())
+    return RAGPipeline(chunker or RecursiveChunker(max_words=40), emb, store, kw, retriever,
+                       PromptBuilder(), FakeLLM())
+
+
+if __name__ == "__main__":
+    rag = build_default()
+    rag.ingest(Document("refunds", "Refunds are paid within 14 days of the return. "
+                        "Items must be unused and in the original box.", "policy/refunds.md"))
+    rag.ingest(Document("errors", "Error E4012 means the card was declined by the bank. "
+                        "Ask the customer to use another card.", "kb/errors.md"))
+    rag.ingest(Document("salaries", "Salary bands for level 5 engineers are reviewed every April.",
+                        "hr/bands.md", acl=frozenset({"hr"})))
+
+    # 1. A normal question is answered from the right source, with a citation.
+    a = rag.ask("How many days until refunds are paid?", {"everyone"})
+    assert "14 days" in a.text and a.citations == [(1, "policy/refunds.md")], a
+
+    # 2. An exact code: BM25 matches the rare term E4012 exactly; RRF merges both lists.
+    a = rag.ask("What does error E4012 mean?", {"everyone"})
+    assert "declined" in a.text and a.citations[0][1] == "kb/errors.md", a
+
+    # 3. ACLs: HR content never reaches the prompt for other users.
+    a = rag.ask("When are salary bands reviewed?", {"everyone"})
+    assert a.text == "I don't know." and not any(c.startswith("salaries") for c in a.used_chunks)
+    a = rag.ask("When are salary bands reviewed?", {"everyone", "hr"})
+    assert "April" in a.text
+
+    # 4. Re-ingest replaces old chunks; the old fact is gone.
+    rag.ingest(Document("refunds", "Refunds are paid within 30 days of the return.", "policy/refunds.md"))
+    a = rag.ask("How many days until refunds are paid?", {"everyone"})
+    assert "30 days" in a.text and "14" not in a.text
+
+    # 5. RRF: a chunk ranked well by both lists beats one ranked first by only one.
+    mk = lambda i: Chunk(i, i, 0, i, i, frozenset({"everyone"}))
+    x, y, z = mk("x"), mk("y"), mk("z")
+    assert [c.id for c, _ in rrf([[x, y, z], [y, z, x]])] == ["y", "x", "z"]
+
+    # 6. Fixed-size chunker: 10-word windows sharing 3 words.
+    parts = FixedSizeChunker(size=10, overlap=3).pieces(" ".join(f"w{i}" for i in range(24)))
+    assert len(parts) == 3 and parts[1].split()[:3] == parts[0].split()[-3:]
+    print("all checks passed")</code></pre>
+        </figure>
+      </details>
+      <p>Walking the demo. Three documents go in; the salary one is readable only by the "hr" group. "How many days until refunds are paid?" is answered from the refunds page and cites [1]. "What does error E4012 mean?" finds the error page, because BM25 matches the rare term exactly. A user without "hr" asks about salary bands and gets "I don't know", and no HR chunk was in the prompt. With "hr" they get April. Re-ingesting the refunds page with 30 days replaces the old 14-day chunk.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-45</span></p>
+      <ul>
+        <li><b>Why say this</b>Three pure functions run in minutes and carry the ideas. Classes are packaging.</li>
+        <li><b>Seniority signal</b>The citation check after the answer. Models do invent "[7]" when there are only 5 sources.</li>
+        <li><b>If short on time</b>Core functions, the VectorStore interface with its filter, and <code>ask</code>. Describe BM25 in words.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. CONCURRENCY ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">Ingest while serving</h2><span class="phase-time">min 45-52</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Ingest and ask run at the same time. Each store has its own lock, and search copies the rows under the lock and scores them outside it. The embedding call holds no lock at all.</p>
+      <p>The race to name: two re-ingests of one document interleave. A deletes, B deletes, A writes 3 chunks, B writes 1, and A's chunks 2 and 3 stay forever. So each document id maps to one of 64 striped locks, held for delete-plus-upsert. One gap remains: a reader between the delete and the upsert briefly sees no chunks. Production fixes that with versions: write the new chunks under a new version, atomically flip the document's current version (readers filter on it), then delete the old chunks. Readers always see one whole version.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Next requirement</th><th scope="col">What changes</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">10M chunks</th><td>A VectorStore adapter for pgvector, Qdrant or Milvus with an HNSW index. Same interface; the filter becomes a metadata filter.</td></tr>
+            <tr><th scope="row">Real keyword search</th><td>A KeywordIndex adapter over OpenSearch or Postgres full-text search.</td></tr>
+            <tr><th scope="row">Bulk ingestion</th><td>A queue in front of <code>ingest</code>, with batch embedding of 64-256 chunks per call and retries.</td></tr>
+            <tr><th scope="row">Better chunks</th><td>A new Chunker: by headings for Markdown, or one that prefixes each chunk with its document title.</td></tr>
+            <tr><th scope="row">Quality checks</th><td>An eval set of questions with known source pages. Track recall@5 for retrieval, and citation accuracy for answers.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 45-52</span></p>
+      <ul>
+        <li><b>Why say this</b>Naming the remaining gap and its fix shows you thought past the demo.</li>
+        <li><b>Common mistake</b>One global lock around <code>ingest</code>, including the embedding call. Then a 10-minute bulk load blocks every question.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 52-57</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Edge cases: the recursive chunker keeps every word and never passes its maximum; short text is one chunk; RRF with lists of different lengths; filtering before top-k; BM25 statistics after a delete; the prompt budget; invented citation numbers; concurrent ingest and ask.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_rag.py · <code>python3 -m unittest test_rag</code></figcaption>
+        <pre><code>import threading
+import unittest
+
+from rag import (Chunk, Document, FixedSizeChunker, InMemoryVectorStore, KeywordIndex,
+                 NoReranker, PromptBuilder, RecursiveChunker, build_default, rrf)
+
+EVERYONE = frozenset({"everyone"})
+
+
+def chunk(cid: str, text: str = "x", acl=EVERYONE) -&gt; Chunk:
+    return Chunk(cid, cid.split("#")[0], 0, text, cid, acl)
+
+
+class RagTest(unittest.TestCase):
+    def test_recursive_chunker_respects_max_and_keeps_all_words(self) -&gt; None:
+        text = "One two three. Four five six seven.\n\nEight nine. Ten eleven twelve thirteen fourteen."
+        parts = RecursiveChunker(max_words=5).pieces(text)
+        self.assertTrue(all(len(p.split()) &lt;= 5 for p in parts))
+        self.assertEqual(" ".join(parts).split(), text.split())
+
+    def test_fixed_chunker_short_text_is_one_chunk(self) -&gt; None:
+        self.assertEqual(FixedSizeChunker(10, 3).pieces("just four words here"), ["just four words here"])
+
+    def test_bad_overlap_rejected(self) -&gt; None:
+        with self.assertRaises(ValueError):
+            FixedSizeChunker(10, 10)
+
+    def test_rrf_handles_lists_of_different_lengths(self) -&gt; None:
+        a, b, c = chunk("a"), chunk("b"), chunk("c")
+        ids = [x.id for x, _ in rrf([[a], [b, c, a]])]
+        self.assertEqual(ids[0], "a")                       # in both lists
+
+    def test_vector_store_filters_before_top_k(self) -&gt; None:
+        s = InMemoryVectorStore()
+        s.upsert([chunk("secret#0", acl=frozenset({"hr"})), chunk("open#0")], [[1.0, 0.0], [0.6, 0.8]])
+        hits = s.search([1.0, 0.0], k=1, allow=lambda c: "everyone" in c.acl)
+        self.assertEqual([c.id for c, _ in hits], ["open#0"])  # not an empty list
+
+    def test_keyword_index_delete_updates_document_frequency(self) -&gt; None:
+        kw = KeywordIndex()
+        kw.upsert([chunk("d1#0", "alpha beta"), chunk("d2#0", "alpha gamma")])
+        kw.delete_doc("d1")
+        self.assertEqual(kw._df["beta"], 0)
+        self.assertEqual([c.id for c, _ in kw.search("alpha", 5, lambda c: True)], ["d2#0"])
+
+    def test_prompt_builder_stops_at_budget(self) -&gt; None:
+        chunks = [chunk(f"d{i}#0", "word " * 100) for i in range(10)]
+        _, used = PromptBuilder(max_context_tokens=400).build("q", chunks)
+        self.assertEqual(len(used), 2)                      # 125 + 10 tokens each
+
+    def test_invented_citation_numbers_are_dropped(self) -&gt; None:
+        class Liar:
+            def complete(self, prompt: str) -&gt; str:
+                return "Yes [1] and also [7]."
+        rag = build_default(reranker=NoReranker())
+        rag.llm = Liar()
+        rag.ingest(Document("d", "Shipping is free over 50 euros.", "faq.md"))
+        a = rag.ask("Is shipping free?", {"everyone"})
+        self.assertEqual(a.citations, [(1, "faq.md")])
+
+    def test_concurrent_ingest_and_ask(self) -&gt; None:
+        rag = build_default()
+        errors: list[Exception] = []
+
+        def work(i: int) -&gt; None:
+            try:
+                for j in range(20):
+                    rag.ingest(Document(f"d{i}", f"Fact number {j} about topic {i}.", f"s{i}"))
+                    rag.ask(f"Fact about topic {i}?", {"everyone"})
+            except Exception as e:                          # pragma: no cover
+                errors.append(e)
+
+        threads = [threading.Thread(target=work, args=(i,)) for i in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(len(rag.store._rows), 6)           # one chunk per doc, old ones replaced
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 52-57</span></p>
+      <ul>
+        <li><b>Why say this</b>The "filter before top-k" test fails loudly if anyone moves the filter later. It guards a security property.</li>
+        <li><b>Common mistake</b>Only testing the happy path with one document.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up</h2><span class="phase-time">min 57-60</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>A facade over swappable stages. Chunkers are strategies, ingest is idempotent, and embedding is batched. Retrieval is hybrid, fused with RRF, with the access filter inside each search. A reranker hook trims to 5, the prompt numbers sources within a budget, and fake citations are dropped.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 57-60</span></p>
+      <ul>
+        <li><b>Why say this</b>Close with how you'd measure it: recall@5 on an eval set, before and after each change.</li>
+        <li><b>Next</b>This is the last AI-era page. Go back to the <a href="index.html#g-ai">system design index</a> and pick a question to answer aloud.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== PUSH BACK ===================== -->
+<section class="sd-sec" id="push-back" aria-labelledby="h-push">
+  <div class="sd-sec-head"><span class="sd-label">Hold your ground</span><h2 id="h-push">They push back</h2><p>Three challenges to the main choices, each with a two-sentence reply.</p></div>
+  <ul class="sd-push">
+    <li><p class="pb-q">"Why not just vector search? Embeddings understand meaning."</p><p class="pb-a">They do, but they blur exact tokens: E4012 and E4021 look almost the same to an embedding. BM25 catches codes, names and SKUs exactly, and RRF lets me add it without tuning weights.</p></li>
+    <li><p class="pb-q">"Why not filter by permissions after retrieval? It's simpler."</p><p class="pb-a">If the top 20 are all private, filtering after leaves the user with nothing, even though allowed matches exist at rank 21. Filtering inside the search returns the best allowed passages, and private text never leaves the store.</p></li>
+    <li><p class="pb-q">"Why not put whole documents in the prompt? Context windows are huge now."</p><p class="pb-a">Cost and latency grow with every token, and models answer worse when the key fact is buried in a long context. Five good chunks, about 2,000 tokens, are cheaper, faster and easier to cite.</p></li>
+  </ul>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How do you choose the chunk size?</summary><div class="ans"><p>By testing, on an eval set of real questions. Small chunks, around 200 tokens, retrieve precisely but lose context. Large ones, around 800, keep context but dilute the embedding. I'd start near 400 with about 15% overlap, and split on structure first: headings, then paragraphs.</p></div></details>
+    <details><summary>The model ignores the sources and answers from memory. What do you do?</summary><div class="ans"><p>The prompt says "only from the sources" and allows "I don't know". After the answer, I check that every claim has a citation number that exists. For stricter cases, a second cheap model call checks whether each cited passage supports its sentence, and flags the answer if not.</p></div></details>
+    <details><summary>How do you evaluate retrieval separately from generation?</summary><div class="ans"><p>For retrieval, a set of questions each labelled with the chunk or page that answers it, scored with recall@5: is the right chunk in the top 5? For generation, faithfulness to the sources and citation accuracy. If recall is low, no prompt fix will help, so I measure it first.</p></div></details>
+    <details><summary>A user's permissions change. When does it take effect?</summary><div class="ans"><p>The chunk carries the document's access list, so a change to a document's list needs a metadata update on its chunks, which is cheap: no re-embedding. A change to the user's groups takes effect at once, because groups come from the request. For instant revocation of a document, I'd also check the live list on the final 5 chunks.</p></div></details>
+    <details><summary>What would you swap first to improve quality?</summary><div class="ans"><p>Usually the reranker: a cross-encoder over the top 20-50 often gives the largest single gain in retrieval quality. Then chunking by document structure. A bigger embedding model comes after those, because it forces a full re-embed.</p></div></details>
+    <details><summary>Questions like "compare last year's and this year's policy" fail. Why?</summary><div class="ans"><p>The answer needs two passages, and one query embedding finds passages similar to the whole question. I'd add a query rewriting step that splits it into two sub-questions, retrieves for each, and merges. It's one more Strategy in front of the retriever.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"I'll store the embeddings and do a similarity search."</p><p class="yes">"Vector search plus BM25, fused with reciprocal rank fusion, then a reranker down to 5."</p></li>
+    <li><p class="no">"I'll check permissions on the results."</p><p class="yes">"The access filter is an argument to search, applied before top-k."</p></li>
+    <li><p class="no">"Split documents every 500 characters."</p><p class="yes">"Recursive splits on paragraphs then sentences, about 400 tokens with 15% overlap, tuned on an eval set."</p></li>
+    <li><p class="no">"The model will cite its sources."</p><p class="yes">"Sources are numbered in the prompt, and I drop any cited number that isn't a real source."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>A facade with ingest and ask over swappable Chunker, Embedder, VectorStore, Reranker and PromptBuilder.</li>
+      <li>Chunks of about 400 tokens with overlap carry source and access list; ingest replaces a document's old chunks.</li>
+      <li>Retrieval is vector plus BM25, fused by reciprocal rank fusion, which uses ranks rather than raw scores.</li>
+      <li>The access filter runs inside each search before top-k, and a reranker trims 20-50 candidates to 5.</li>
+      <li>The prompt numbers sources within a budget, allows "I don't know", and invented citations are dropped.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="semantic-cache-lld.html"><small>← Previous</small><span class="title">Build a semantic cache for LLM responses</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: facade and values
+  var pipe = box({ x: 220, y: 20, w: 330, name: 'RAGPipeline', focal: true, stereo: '«facade»',
+    fields: ['-chunker: Chunker', '-embedder: Embedder', '-store: VectorStore', '-keywords: KeywordIndex', '-retriever: HybridRetriever', '-prompts: PromptBuilder'],
+    methods: ['+ingest(doc) int', '+ask(question, groups) Answer'], step: 1 });
+  var doc = box({ x: 20, y: 20, w: 170, name: 'Document', stereo: '«value object»', fields: ['id: str', 'text: str', 'source: str', 'acl: frozenset[str]'], step: 1 });
+  var ans = box({ x: 590, y: 20, w: 270, name: 'Answer', stereo: '«value object»', fields: ['text: str', 'citations: list[(n, source)]', 'used_chunks: list[str]'], step: 1 });
+  SD.relate(svg, pipe, doc, { kind: 'depend', from: 'left', ft: 50 / pipe.h, to: 'right', tt: 50 / doc.h, step: 1 });
+  SD.relate(svg, pipe, ans, { kind: 'depend', from: 'right', ft: 50 / pipe.h, to: 'left', tt: 50 / ans.h, step: 1 });
+  // Step 2: chunkers
+  var ch = box({ x: 20, y: 170, w: 170, name: 'Chunker', kind: 'abstract', fields: [], methods: ['#pieces(text) list', '+split(doc) list[Chunk]'], step: 2 });
+  SD.relate(svg, pipe, ch, { kind: 'compose', from: 'left', ft: 180 / pipe.h, to: 'right', tt: 30 / ch.h, step: 2 });
+  var fixed = box({ x: 20, y: 300, w: 170, name: 'FixedSizeChunker', fields: ['size, overlap: int'], step: 2 });
+  var rec = box({ x: 20, y: 380, w: 170, name: 'RecursiveChunker', fields: ['max_words: int'], step: 2 });
+  SD.relate(svg, fixed, ch, { kind: 'inherit', from: 'top', to: 'bottom', step: 2 });
+  SD.relate(svg, rec, ch, { kind: 'inherit', from: 'left', tt: 30 / ch.h, ft: 27 / rec.h, via: [[8, 407], [8, 200]], to: 'left', step: 2 });
+  // Step 3: retrieval
+  var ret = box({ x: 220, y: 280, w: 330, name: 'HybridRetriever', fields: ['k_each: int = 20', 'top_n: int = 5'], methods: ['+retrieve(query, groups) list[Chunk]'], step: 3 });
+  SD.relate(svg, pipe, ret, { kind: 'compose', from: 'bottom', to: 'top', step: 3 });
+  var vs = box({ x: 220, y: 420, w: 200, name: 'VectorStore', kind: 'abstract', fields: [], methods: ['+upsert(chunks, vectors)', '+delete_doc(doc_id)', '+search(vec, k, allow)'], step: 3 });
+  SD.relate(svg, ret, vs, { kind: 'aggregate', from: 'bottom', ft: 100 / 330, to: 'top', tt: 0.5, step: 3 });
+  var mem = box({ x: 220, y: 550, w: 200, name: 'InMemoryVectorStore', fields: ['cosine scan + lock'], step: 3 });
+  SD.relate(svg, mem, vs, { kind: 'implement', from: 'top', to: 'bottom', step: 3 });
+  var kw = box({ x: 440, y: 420, w: 190, name: 'KeywordIndex', fields: ['BM25 k1=1.2, b=0.75'], methods: ['+search(q, k, allow)'], step: 3 });
+  SD.relate(svg, ret, kw, { kind: 'aggregate', from: 'bottom', ft: 315 / 330, to: 'top', tt: 0.5, step: 3 });
+  var emb = box({ x: 20, y: 480, w: 170, name: 'Embedder', kind: 'abstract', fields: [], methods: ['+embed(texts) list'], step: 3 });
+  SD.relate(svg, ret, emb, { kind: 'assoc', from: 'left', ft: 70 / ret.h, via: [[205, 350], [205, 518]], to: 'right', tt: 38 / emb.h, step: 3 });
+  // Step 4: rerank and prompt
+  var rr = box({ x: 650, y: 420, w: 210, name: 'Reranker', stereo: '«protocol»', fields: [], methods: ['+rerank(q, chunks, n) list'], step: 4 });
+  SD.relate(svg, ret, rr, { kind: 'assoc', from: 'right', ft: 30 / ret.h, via: [[755, 310]], to: 'top', step: 4 });
+  var pb = box({ x: 590, y: 160, w: 270, name: 'PromptBuilder', fields: ['max_context_tokens = 3000'], methods: ['+build(q, chunks) (prompt, used)'], step: 4 });
+  SD.relate(svg, pipe, pb, { kind: 'compose', from: 'right', ft: 170 / pipe.h, to: 'left', tt: 30 / pb.h, step: 4 });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,967 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Support vector machines · Visual ML notes</title>
+<meta name="description" content="Support vector machines: the widest street between two classes, support vectors, the soft margin and C, and the kernel trick, with a live solver you can drag.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="index.html" aria-current="page">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Machine learning</a></li>
+    <li aria-current="page">Support vector machines</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Machine learning · Topic 12 of 16 · Constrained optimization &amp; SVMs</p>
+  <h1>Support vector machines &amp; kernels</h1>
+  <p class="big-idea">Of all the lines that split two groups, pick the one with <em>the widest empty street around it</em>. Only the few points on the kerb decide where the street goes.</p>
+  <div class="hero-meta"><span>About 30 minutes</span><span>Needs: Lagrange multipliers and KKT (previous topic), dot products</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Red and blue marbles lie on a table. You want to lay the widest possible straight road between them, with no marble on the road. The middle of the road is your dividing line. A few marbles touch the edges of the road. They alone hold it in place: move any other marble a little and the road does not move.</p>
+  </div>
+  <p>A <span class="t">support vector machine</span> (SVM) is a classifier built from that idea. It chooses the separating line with the largest gap to the nearest points, because a wide gap is the safest bet for new data.</p>
+  <ul>
+    <li>The <strong>middle of the road</strong> is the <span class="t">decision boundary</span>, a <span class="t">hyperplane</span> <span class="m"><i>w</i><sup>T</sup><i>x</i> + <i>b</i> = 0</span>: a line in 2-D, a plane in 3-D.</li>
+    <li>The <strong>road's half-width</strong> is the <span class="t">margin</span>: the distance from the boundary to the nearest point.</li>
+    <li>The <strong>marbles on the kerb</strong> are the <span class="t">support vectors</span>.</li>
+    <li>Allowing a <strong>few marbles onto the road</strong>, for a fine, is the <span class="t">soft margin</span>. The fine per unit is <span class="m"><i>C</i></span>.</li>
+    <li><strong>Lifting the marbles into the air</strong> so a flat sheet can split them is the <span class="t">kernel trick</span>.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Drag the points and watch the widest street</h3>
+    <p>Red are class +1, blue are class −1. The solid line is the boundary, the dashed lines are the kerbs (<span class="m"><i>w</i><sup>T</sup><i>x</i> + <i>b</i> = ±1</span>). Support vectors get an orange ring. Points that pay a fine show their slack <span class="m"><i>ξ</i></span> as a red line.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="Two classes of draggable points, the maximum-margin line between them, the margin band, and highlighted support vectors."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-red"><span class="swatch dot"></span><span class="c-muted">class +1</span></li>
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">class −1</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">support vector</span></li>
+    <li class="c-violet"><span class="swatch"></span><span class="c-muted">normal vector w</span></li>
+    <li class="c-red"><span class="swatch dash"></span><span class="c-muted">slack ξ (fine)</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v1-ds-label">Data</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-ds-label">
+        <input type="radio" name="v1-ds" id="v1-ds-a" value="a" checked><label for="v1-ds-a">Two clouds</label>
+        <input type="radio" name="v1-ds" id="v1-ds-b" value="b"><label for="v1-ds-b">One stray point</label>
+      </div>
+    </div>
+    <label class="switch"><input type="checkbox" id="v1-hard" checked> Hard margin (no fines)</label>
+    <div class="control grow">
+      <label for="v1-c">Fine <span class="m"><i>C</i></span></label>
+      <input type="range" id="v1-c" min="-2" max="2" step="0.05" value="0">
+      <output id="v1-c-out" for="v1-c"></output>
+    </div>
+    <div class="btn-row"><button class="btn" type="button" id="v1-reset">Reset points</button></div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">w, b</span><span class="v" id="v1-w">0</span></div>
+    <div class="readout accent"><span class="k">Street width 2/‖w‖</span><span class="v" id="v1-width">0</span></div>
+    <div class="readout"><span class="k">Support vectors</span><span class="v" id="v1-sv">0</span></div>
+    <div class="readout"><span class="k">Total slack Σξ</span><span class="v" id="v1-xi">0</span></div>
+    <div class="readout"><span class="k">Objective</span><span class="v" id="v1-obj">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Only the kerb matters.</strong> Two clouds, hard margin. Only (2.2, 2) and (3, 3.5) are support vectors, and the street is 1.7 wide. Drag a point far from the street: nothing changes. Drag a ringed point: the street moves.</span><button class="btn small" type="button" data-try="clouds">Set it up</button></li>
+    <li><span><strong>One stray point.</strong> Hard margin. The blue point at (3, 0) sits close to the reds and squeezes the street to width 1, boundary <span class="m"><i>x</i><sub>1</sub> = 3.5</span>.</span><button class="btn small" type="button" data-try="strayHard">Set it up</button></li>
+    <li><span><strong>Pay the fine instead.</strong> Same data, soft margin, <span class="m"><i>C</i> = 0.25</span>. The SVM gives up on the stray point (slack 1.5, misclassified) and gets a street four times wider: boundary <span class="m"><i>x</i><sub>1</sub> = 2</span>, width 4, objective 0.5.</span><button class="btn small" type="button" data-try="straySoft">Set it up</button></li>
+    <li><span><strong>Turn the fine up.</strong> Slide <i>C</i> up from 0.25. Above 0.5 the fines start to bite and the street narrows (width 2 at <i>C</i> = 1). By <i>C</i> = 100 it is back to the hard-margin answer, width 1.</span><button class="btn small" type="button" data-try="strayBig">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Objective</strong> = ½‖<i>w</i>‖<sup>2</sup> + <i>C</i> × total slack: a cost for a narrow street plus the fines. Lower is better. <strong>Solver:</strong> the soft-margin dual, solved exactly by sequential minimal optimisation (SMO). "Hard margin" uses <i>C</i> = 10 000: fines so huge that no point is allowed on the street, which matches the hard margin whenever the data can be separated. <strong>Two clouds</strong>: −1 at (1, 1), (1.5, 2), (2, 1.2), (2.2, 2); +1 at (3, 3.5), (3.5, 4), (4, 3), (4.5, 4.2). <strong>One stray point</strong>: −1 at (0, 1), (0, −1), (3, 0); +1 at (4, 1), (4, −1).</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>A line and its arrow.</strong> The classifier is <span class="m"><i>f</i>(<i>x</i>) = sign(<i>w</i><sup>T</sup><i>x</i> + <i>b</i>)</span>. The vector <i>w</i> is the <span class="t">normal vector</span>: it sits at right angles to the boundary and points to the +1 side. The <span class="t">bias</span> <i>b</i> slides the line without turning it.</li>
+    <li><strong>Distance to the line.</strong> A point <i>x̃</i> is <span class="m">|<i>w</i><sup>T</sup><i>x̃</i> + <i>b</i>| / ‖<i>w</i>‖</span> away. For the line <span class="m"><i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> − 4 = 0</span>, the point (3, 3) is 2/√2 ≈ 1.414 away.</li>
+    <li><strong>Fix the scale.</strong> You can double <i>w</i> and <i>b</i> without moving the line, so their size is free. We spend that freedom on making the nearest points score exactly +1 and −1: <span class="m"><i>w</i><sup>T</sup><i>x</i> + <i>b</i> = ±1</span> (the <span class="t">canonical</span> scale). Those are the kerbs.</li>
+    <li><strong>Width is 2/‖w‖.</strong> Plug a kerb point into the distance formula from step 2: its score is ±1, so it is |±1| / ‖<i>w</i>‖ = 1/‖<i>w</i>‖ from the middle. Two kerbs, one on each side, give 2/‖<i>w</i>‖. So a wide street means a short <i>w</i>. Maximising the margin = minimising <span class="m">½‖<i>w</i>‖<sup>2</sup></span>, while keeping every point on its own side of its kerb.</li>
+    <li><strong>Only the kerb points count.</strong> In the solution, <i>w</i> is a weighted sum of training points, and every point off the kerb gets weight zero. Delete one of them and retrain: same answer.</li>
+    <li><strong>Fines for trespassers.</strong> With a soft margin, a point may step onto the street or even cross it. It pays <i>C</i> times its slack <i>ξ</i>. Small <i>C</i>: wide street, many trespassers. Large <i>C</i>: narrow street, few trespassers.</li>
+  </ol>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th class="num">slack <i>ξ</i></th><th>where the point is</th><th>classified right?</th></tr></thead>
+      <tbody>
+        <tr><td class="num">0</td><td>on or outside its kerb</td><td>yes</td></tr>
+        <tr><td class="num">between 0 and 1</td><td>on the street, correct side of the middle</td><td>yes (a margin violator)</td></tr>
+        <tr><td class="num">1</td><td>exactly on the middle line</td><td>borderline</td></tr>
+        <tr><td class="num">more than 1</td><td>across the middle line</td><td>no, misclassified</td></tr>
+      </tbody>
+      <caption>So the total slack Σξ is at least the number of training mistakes.</caption>
+    </table>
+  </div>
+</section>
+
+<!-- ============ VIZ 2: lift ============ -->
+<section class="story" aria-labelledby="s-kernel">
+  <h2 id="s-kernel"><span class="num">03</span>The kernel trick: lift, then cut straight</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Red beads sit in the middle of a string, blue beads near both ends. One scissor cut cannot separate them. Now bend the string into a U, so the ends rise and the middle stays low. A single straight horizontal cut now separates the colours. Flatten the string again and that one cut has become two cuts.</p>
+  </div>
+  <p>A <span class="t">feature map</span> <span class="m"><i>φ</i></span> moves each point into a bigger space, here <span class="m"><i>φ</i>(<i>x</i>) = (<i>x</i>, <i>x</i><sup>2</sup>)</span>. A straight boundary up there becomes a curved one back down here.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Lift the points and find a straight cut</h3>
+    <p>Slide "lift" from 0 to 1 to raise each point to height <span class="m"><i>t</i> · <i>x</i><sup>2</sup></span>. Then drag the orange cut line up or down. The orange marks on the bottom axis show where that cut lands back on the original line.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Points on a line lifted onto a parabola, with a horizontal cut line that separates the classes and its two matching thresholds on the original axis."></svg>
+  </div>
+  <div class="controls">
+    <div class="control grow">
+      <label for="v2-t">Lift <span class="m"><i>t</i></span></label>
+      <input type="range" id="v2-t" min="0" max="1" step="0.01" value="0">
+      <output id="v2-t-out" for="v2-t"></output>
+    </div>
+    <div class="control grow">
+      <label for="v2-h">Cut height <span class="m"><i>u</i></span></label>
+      <input type="range" id="v2-h" min="0" max="4" step="0.05" value="1.2">
+      <output id="v2-h-out" for="v2-h"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Cut, back in 1-D</span><span class="v" id="v2-back">0</span></div>
+    <div class="readout accent"><span class="k">Mistakes with this cut</span><span class="v" id="v2-err">0</span></div>
+    <div class="readout"><span class="k">Best single 1-D threshold</span><span class="v" id="v2-best">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Flat string.</strong> Lift 0. However you place a single threshold on the line, at least 3 of the 12 points are wrong.</span><button class="btn small" type="button" data-try2="flat">Set it up</button></li>
+    <li><span><strong>Lift it.</strong> Lift 1, cut at <span class="m"><i>u</i> = 1.2</span>. Zero mistakes. Back on the line the cut is the pair of thresholds <span class="m">|<i>x</i>| = √1.2 ≈ 1.10</span>.</span><button class="btn small" type="button" data-try2="lift">Set it up</button></li>
+    <li><span><strong>Too high.</strong> Cut at <span class="m"><i>u</i> = 3</span>: a straight cut, but in the wrong place. Some outer blue points fall under it.</span><button class="btn small" type="button" data-try2="high">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Data:</strong> class +1 at <i>x</i> = −0.8, −0.5, −0.2, 0.3, 0.6, 0.9; class −1 at <i>x</i> = −2.2, −1.8, −1.4, 1.3, 1.7, 2.1. The cut predicts +1 below height <i>u</i>.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-kernel2">
+  <h3 id="s-kernel2">Why it is a "trick"</h3>
+  <p>The SVM's training problem (its dual, below) uses the data only through dot products <span class="m">⟨<i>x</i><sub><i>i</i></sub>, <i>x</i><sub><i>j</i></sub>⟩</span>. So we never need <i>φ</i> itself. We need only a <span class="t">kernel function</span> <span class="m"><i>K</i>(<i>x</i>, <i>x</i>′) = ⟨<i>φ</i>(<i>x</i>), <i>φ</i>(<i>x</i>′)⟩</span> that computes the dot product in the big space directly, at small-space cost.</p>
+  <p><strong>Check it with numbers.</strong> The polynomial kernel <span class="m"><i>K</i>(<i>x</i>, <i>z</i>) = (1 + <i>x</i><sup>T</sup><i>z</i>)<sup>2</sup></span> with <i>x</i> = (1, 2), <i>z</i> = (3, 1): <i>x</i><sup>T</sup><i>z</i> = 5, so <i>K</i> = 36. The long way, through the 6-D map <span class="m"><i>φ</i>(<i>x</i>) = (1, √2<i>x</i><sub>1</sub>, √2<i>x</i><sub>2</sub>, <i>x</i><sub>1</sub><sup>2</sup>, √2<i>x</i><sub>1</sub><i>x</i><sub>2</sub>, <i>x</i><sub>2</sub><sup>2</sup>)</span>, gives 1 + 6 + 4 + 9 + 12 + 4 = 36. Same number, no 6-D vectors needed.</p>
+</section>
+
+<!-- ============ VIZ 3: kernel SVM ============ -->
+<figure class="viz" id="viz3" aria-labelledby="viz3-title">
+  <div class="viz-head">
+    <h3 id="viz3-title">Train a kernel SVM on rings</h3>
+    <p>Red points form an inner ring, blue an outer ring. No straight line splits them. Pick a kernel and watch the boundary (solid) and kerbs (dashed). Shading is the decision value: red side, blue side. Ringed points are support vectors.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v3-svg" role="img" aria-label="Two rings of points with the kernel SVM decision boundary, its margins and support vectors."></svg>
+  </div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v3-k-label">Kernel</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v3-k-label">
+        <input type="radio" name="v3-k" id="v3-k-lin" value="lin"><label for="v3-k-lin">Linear</label>
+        <input type="radio" name="v3-k" id="v3-k-poly" value="poly"><label for="v3-k-poly">Polynomial, d = 2</label>
+        <input type="radio" name="v3-k" id="v3-k-rbf" value="rbf" checked><label for="v3-k-rbf">RBF</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v3-g">Reach <span class="m"><i>γ</i></span> (RBF)</label>
+      <input type="range" id="v3-g" min="-1.5" max="1.5" step="0.05" value="0">
+      <output id="v3-g-out" for="v3-g"></output>
+    </div>
+    <div class="control grow">
+      <label for="v3-c">Fine <span class="m"><i>C</i></span></label>
+      <input type="range" id="v3-c" min="-1" max="3" step="0.05" value="0">
+      <output id="v3-c-out" for="v3-c"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Support vectors</span><span class="v" id="v3-sv">0</span></div>
+    <div class="readout accent"><span class="k">Training accuracy</span><span class="v" id="v3-acc">0</span></div>
+  </div>
+  <p class="verdict" id="v3-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Straight is hopeless.</strong> Linear kernel: the best straight line is nearly useless on rings.</span><button class="btn small" type="button" data-try3="lin">Set it up</button></li>
+    <li><span><strong>Squares make circles.</strong> Polynomial, degree 2. Its features include <i>x</i><sub>1</sub><sup>2</sup> and <i>x</i><sub>2</sub><sup>2</sup>, so a flat cut in feature space is a closed curve here.</span><button class="btn small" type="button" data-try3="poly">Set it up</button></li>
+    <li><span><strong>Long reach.</strong> RBF with tiny <span class="m"><i>γ</i> ≈ 0.03</span>: each point influences a huge area, so the boundary is one smooth, round curve. Compare the training accuracy and the support-vector count with "Short reach". Simple boundaries like this usually generalise well when the true boundary is smooth.</span><button class="btn small" type="button" data-try3="smooth">Set it up</button></li>
+    <li><span><strong>Short reach.</strong> RBF with <span class="m"><i>γ</i> ≈ 30</span> and large <i>C</i>: each point is a little island. Training accuracy is perfect, but the boundary is wild and almost every point is a support vector: overfitting.</span><button class="btn small" type="button" data-try3="wild">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Kernels:</strong> linear <span class="m">⟨<i>x</i>, <i>x</i>′⟩</span>; polynomial <span class="m">(⟨<i>x</i>, <i>x</i>′⟩ + 1)<sup>2</sup></span>; RBF <span class="m">exp(−<i>γ</i>‖<i>x</i> − <i>x</i>′‖<sup>2</sup>)</span>. Data: 20 points per ring (radii about 1 and 2.2, small noise, seeded).</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-kernels">
+  <h3 id="s-kernels">Kernels you will meet</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Kernel</th><th>Formula</th><th>Boundary it can draw</th></tr></thead>
+      <tbody>
+        <tr><td>Linear</td><td><i>K</i> = ⟨<i>x</i>, <i>x</i>′⟩</td><td>straight lines (the ordinary SVM)</td></tr>
+        <tr><td>Polynomial</td><td><i>K</i> = (⟨<i>x</i>, <i>x</i>′⟩ + <i>c</i>)<sup><i>d</i></sup></td><td>polynomial curves; circles, ellipses, hyperbolas for <i>d</i> = 2</td></tr>
+        <tr><td>Gaussian / RBF</td><td><i>K</i> = exp(−‖<i>x</i> − <i>x</i>′‖<sup>2</sup>/(2<i>σ</i><sup>2</sup>)) = exp(−<i>γ</i>‖<i>x</i> − <i>x</i>′‖<sup>2</sup>)</td><td>any shape; a sum of bumps on the support vectors</td></tr>
+        <tr><td>Laplacian</td><td><i>K</i> = exp(−<i>λ</i>‖<i>x</i> − <i>x</i>′‖)</td><td>like RBF, using distance rather than squared distance</td></tr>
+      </tbody>
+      <caption>γ = 1/(2σ²): a large γ means a small radius of influence.</caption>
+    </table>
+  </div>
+  <p>The RBF kernel is a <strong>similarity score</strong>: 1 for identical points, falling toward 0 as they move apart. With <i>γ</i> = ½, points (1, 1) and (2, 1) are distance 1 apart, so <i>K</i> = e<sup>−1/2</sup> ≈ 0.607.</p>
+  <details class="more">
+  <summary>Deeper: which formulas are valid kernels?</summary>
+  <p>Not every formula is a valid kernel. It must be symmetric, and its <span class="t">Gram matrix</span> <span class="m">[<i>K</i>(<i>x</i><sub><i>i</i></sub>, <i>x</i><sub><i>j</i></sub>)]</span> must be <span class="t">positive semi-definite</span> (no negative eigenvalues) for every set of points. Such <span class="t">PDS kernels</span> really are dot products in some feature space (a Mercer-type theorem). Example: two points with <i>K</i>(<i>x</i>, <i>x</i>) = 1 give the matrix [[1, <i>k</i>], [<i>k</i>, 1]] with eigenvalues 1 ± <i>k</i>. A made-up <i>k</i> = 1.5 gives −0.5, so it cannot be a kernel.</p>
+  </details>
+  <h3>In practice</h3>
+  <ol class="steps">
+    <li><strong>Standardise features first.</strong> SVMs are <span class="t">not scale-invariant</span>: they measure distances, so a feature in thousands drowns one in fractions, and rescaling one feature changes the margin. Fit the scaler on training data only.</li>
+    <li><strong>Choose <i>C</i> and <i>γ</i> together</strong> by cross-validated grid search over powers of 10, for example {0.1, 1, 10, 100}.</li>
+    <li><strong>Read the decision value.</strong> <span class="m">Σ <i>α</i><sub><i>i</i></sub><i>y</i><sub><i>i</i></sub><i>K</i>(<i>x</i><sub><i>i</i></sub>, <i>x</i>) + <i>b</i></span> is 0 on the boundary and ±1 on the kerbs. Its size says how far from the boundary a point is.</li>
+    <li><strong>Watch the support-vector count.</strong> If nearly every point is a support vector, <i>C</i> is too small or <i>γ</i> is badly chosen.</li>
+  </ol>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">04</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Support vector machine</dt><dd>A classifier that picks the separating hyperplane with the largest margin.</dd></div>
+    <div><dt>Hyperplane</dt><dd>The flat boundary <i>w</i><sup>T</sup><i>x</i> + <i>b</i> = 0: a line in 2-D, a plane in 3-D.</dd></div>
+    <div><dt>Normal vector w</dt><dd>Perpendicular to the boundary, pointing to the +1 side.</dd></div>
+    <div><dt>Bias b</dt><dd>Shifts the boundary parallel to itself.</dd></div>
+    <div><dt>Not scale-invariant</dt><dd>Rescaling one feature changes distances, so it changes the margin and the RBF values. That is why you standardise first.</dd></div>
+    <div><dt>Linearly separable</dt><dd>Some hyperplane puts every training point on its correct side.</dd></div>
+    <div><dt>Geometric margin ρ</dt><dd>True distance from the boundary to the nearest point; 1/‖<i>w</i>‖ at canonical scale.</dd></div>
+    <div><dt>Street width</dt><dd>Distance between the ±1 kerbs: 2/‖<i>w</i>‖.</dd></div>
+    <div><dt>Canonical normalisation</dt><dd>Scale (<i>w</i>, <i>b</i>) so the nearest points give exactly ±1.</dd></div>
+    <div><dt>Maximum-margin classifier</dt><dd>The separating hyperplane with the largest geometric margin.</dd></div>
+    <div><dt>Primal (hard margin)</dt><dd>min ½‖<i>w</i>‖<sup>2</sup> s.t. <i>y</i><sub><i>i</i></sub>(<i>w</i><sup>T</sup><i>x</i><sub><i>i</i></sub> + <i>b</i>) ≥ 1: a convex quadratic program.</dd></div>
+    <div><dt>Support vectors</dt><dd>Points with <i>α</i><sub><i>i</i></sub> &gt; 0. They lie on the kerb (or, with a soft margin, inside it).</dd></div>
+    <div><dt>Dual problem</dt><dd>The same problem in terms of the multipliers <i>α</i><sub><i>i</i></sub>; uses data only via dot products.</dd></div>
+    <div><dt>Soft margin</dt><dd>Allows margin violations at a cost <i>C</i>Σ<i>ξ</i><sub><i>i</i></sub>.</dd></div>
+    <div><dt>Slack variable ξ</dt><dd>How far point <i>i</i> breaks its margin rule. &gt; 1 means misclassified.</dd></div>
+    <div><dt>C (penalty)</dt><dd>Fine per unit of slack. Small: wide margin, more errors. Large: narrow margin, approaches hard margin.</dd></div>
+    <div><dt>Hinge loss</dt><dd>max(0, 1 − <i>m</i>) for functional margin <i>m</i>. The soft-margin SVM = hinge loss + L2 penalty.</dd></div>
+    <div><dt>Feature map φ</dt><dd>A transformation into a bigger space, such as adding squares.</dd></div>
+    <div><dt>Kernel function</dt><dd><i>K</i>(<i>x</i>, <i>x</i>′) = ⟨<i>φ</i>(<i>x</i>), <i>φ</i>(<i>x</i>′)⟩, computed without building <i>φ</i>.</dd></div>
+    <div><dt>Kernel trick</dt><dd>Replace every dot product in the dual and the decision function with <i>K</i>.</dd></div>
+    <div><dt>Polynomial / RBF / Laplacian kernel</dt><dd>(⟨<i>x</i>, <i>x</i>′⟩ + <i>c</i>)<sup><i>d</i></sup>; exp(−<i>γ</i>‖<i>x</i> − <i>x</i>′‖<sup>2</sup>); exp(−<i>λ</i>‖<i>x</i> − <i>x</i>′‖).</dd></div>
+    <div><dt>γ (gamma)</dt><dd>Inverse radius of influence in the RBF kernel. Large γ: wiggly, overfits.</dd></div>
+    <div><dt>Decision function</dt><dd>The raw score Σ<i>α</i><sub><i>i</i></sub><i>y</i><sub><i>i</i></sub><i>K</i>(<i>x</i><sub><i>i</i></sub>, <i>x</i>) + <i>b</i>; its sign is the class.</dd></div>
+  </dl>
+  <details class="more">
+  <summary>Deeper: 5 more terms</summary>
+  <dl class="terms">
+    <div><dt>Functional margin</dt><dd><i>y</i><sub><i>i</i></sub>(<i>w</i><sup>T</sup><i>x</i><sub><i>i</i></sub> + <i>b</i>): positive when correct; its size depends on the scale of <i>w</i>.</dd></div>
+    <div><dt>Gram matrix</dt><dd>The table of all pairwise dot products (or kernel values) <i>K</i><sub><i>ij</i></sub>.</dd></div>
+    <div><dt>Box constraint</dt><dd>0 ≤ <i>α</i><sub><i>i</i></sub> ≤ <i>C</i>: the only change in the soft-margin dual.</dd></div>
+    <div><dt>Free vs bound support vector</dt><dd>0 &lt; <i>α</i> &lt; <i>C</i>: exactly on the kerb. <i>α</i> = <i>C</i>: inside the street or misclassified.</dd></div>
+    <div><dt>PDS kernel</dt><dd>Symmetric, with a PSD Gram matrix for every set of points: a genuine inner product somewhere.</dd></div>
+  </dl>
+  </details>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">05</span>The maths, gently</h2>
+  <h3>Hard margin, primal</h3>
+  <div class="math left">min<sub><i>w</i>, <i>b</i></sub> ½‖<i>w</i>‖<sup>2</sup><br>subject to <i>y</i><sub><i>i</i></sub>(<i>w</i><sup>T</sup><i>x</i><sub><i>i</i></sub> + <i>b</i>) ≥ 1 for <i>i</i> = 1, …, <i>n</i></div>
+  <dl class="where">
+    <div><dt><i>x</i><sub><i>i</i></sub></dt><dd>training point <i>i</i> (with <i>p</i> features)</dd></div>
+    <div><dt><i>y</i><sub><i>i</i></sub></dt><dd>its label, +1 or −1</dd></div>
+    <div><dt><i>w</i>, <i>b</i></dt><dd>normal vector and bias: <i>p</i> + 1 unknowns</dd></div>
+    <div><dt>‖<i>w</i>‖</dt><dd>length of <i>w</i>, √(<i>w</i><sub>1</sub><sup>2</sup> + … + <i>w</i><sub><i>p</i></sub><sup>2</sup>); the street width is 2/‖<i>w</i>‖</dd></div>
+  </dl>
+  <h3>KKT and the dual</h3>
+  <p>Write each rule as <span class="m">1 − <i>y</i><sub><i>i</i></sub>(<i>w</i><sup>T</sup><i>x</i><sub><i>i</i></sub> + <i>b</i>) ≤ 0</span> with price <i>α</i><sub><i>i</i></sub> ≥ 0. Setting the derivatives of the Lagrangian to zero gives:</p>
+  <div class="math left"><i>w</i>* = Σ<sub><i>i</i></sub> <i>α</i><sub><i>i</i></sub><i>y</i><sub><i>i</i></sub><i>x</i><sub><i>i</i></sub>,&nbsp;&nbsp; Σ<sub><i>i</i></sub> <i>α</i><sub><i>i</i></sub><i>y</i><sub><i>i</i></sub> = 0<br>max<sub><i>α</i></sub> Σ<sub><i>i</i></sub> <i>α</i><sub><i>i</i></sub> − ½ Σ<sub><i>i</i></sub>Σ<sub><i>j</i></sub> <i>α</i><sub><i>i</i></sub><i>α</i><sub><i>j</i></sub><i>y</i><sub><i>i</i></sub><i>y</i><sub><i>j</i></sub>⟨<i>x</i><sub><i>i</i></sub>, <i>x</i><sub><i>j</i></sub>⟩&nbsp; s.t. <i>α</i><sub><i>i</i></sub> ≥ 0, Σ <i>α</i><sub><i>i</i></sub><i>y</i><sub><i>i</i></sub> = 0</div>
+  <dl class="where">
+    <div><dt><i>α</i><sub><i>i</i></sub></dt><dd>the price (multiplier) of point <i>i</i>'s rule; one per training point. Picture it as how hard point <i>i</i> pushes on the street. Points away from the kerb push 0.</dd></div>
+    <div><dt>⟨<i>x</i><sub><i>i</i></sub>, <i>x</i><sub><i>j</i></sub>⟩</dt><dd>dot product of two training points: the only way data enters</dd></div>
+  </dl>
+  <p>Complementary slackness: <i>α</i><sub><i>i</i></sub> &gt; 0 only for points exactly on a kerb. Since Σ<i>α</i><sub><i>i</i></sub><i>y</i><sub><i>i</i></sub> = 0, the total price on each class is equal, so there is at least one support vector per class. Recover <span class="m"><i>b</i>* = <i>y</i><sub><i>s</i></sub> − <i>w</i>*<sup>T</sup><i>x</i><sub><i>s</i></sub></span> from any support vector <i>x</i><sub><i>s</i></sub>.</p>
+  <p><strong>By hand.</strong> +1 at (1, 2), (1, 4), (2, 3); −1 at (3, 2), (4, 1), (4, 3). The closest cross pair is (2, 3) and (3, 2), so try <i>α</i><sub>3</sub> = <i>α</i><sub>4</sub> = <i>a</i>. Then <i>w</i> = <i>a</i>(−1, 1), and the dual is 2<i>a</i> − <i>a</i><sup>2</sup>, largest at <i>a</i> = 1. So <i>w</i>* = (−1, 1), <i>b</i>* = 1 − (−2 + 3) = 0, boundary <i>x</i><sub>2</sub> = <i>x</i><sub>1</sub>, width 2/√2 ≈ 1.414. Dual value 2 − 1 = 1 equals primal ½‖<i>w</i>*‖<sup>2</sup> = 1. A new point (3, 5) scores −3 + 5 = 2 &gt; 0: class +1.</p>
+
+  <h3>Soft margin</h3>
+  <div class="math left">min ½‖<i>w</i>‖<sup>2</sup> + <i>C</i> Σ<sub><i>i</i></sub> <i>ξ</i><sub><i>i</i></sub>&nbsp; s.t. <i>y</i><sub><i>i</i></sub>(<i>w</i><sup>T</sup><i>x</i><sub><i>i</i></sub> + <i>b</i>) ≥ 1 − <i>ξ</i><sub><i>i</i></sub>, <i>ξ</i><sub><i>i</i></sub> ≥ 0<br>⇔ min ½‖<i>w</i>‖<sup>2</sup> + <i>C</i> Σ<sub><i>i</i></sub> max(0, 1 − <i>y</i><sub><i>i</i></sub>(<i>w</i><sup>T</sup><i>x</i><sub><i>i</i></sub> + <i>b</i>))</div>
+  <dl class="where">
+    <div><dt><i>ξ</i><sub><i>i</i></sub></dt><dd>slack of point <i>i</i>: how much it breaks its rule</dd></div>
+    <div><dt><i>C</i></dt><dd>the fine per unit of slack, chosen by you</dd></div>
+    <div><dt>max(0, 1 − <i>m</i>)</dt><dd>the hinge loss of functional margin <i>m</i>: 0 at <i>m</i> = 2, 0.5 at <i>m</i> = 0.5, 2 at <i>m</i> = −1</dd></div>
+  </dl>
+  <p>The dual is the same as before with one change: <span class="m">0 ≤ <i>α</i><sub><i>i</i></sub> ≤ <i>C</i></span>. Compute <i>b</i> from a support vector with 0 &lt; <i>α</i><sub><i>s</i></sub> &lt; <i>C</i>, because only those sit exactly on the kerb.</p>
+  <p><strong>C as a price.</strong> Solution A has ½‖<i>w</i>‖<sup>2</sup> = 1 and Σ<i>ξ</i> = 2; solution B has 4 and 0.5. Their costs are 1 + 2<i>C</i> and 4 + 0.5<i>C</i>, equal at <i>C</i> = 2. Below 2 the wide street A wins; above 2 the tidy street B wins.</p>
+  <p><strong>The stray point, worked.</strong> With <i>C</i> = ¼ the answer is <i>w</i>* = (½, 0), <i>b</i>* = −1: boundary <i>x</i><sub>1</sub> = 2, kerbs at 0 and 4, width 4. The stray point (3, 0) has <span class="m"><i>y</i><i>f</i>(<i>x</i>) = −(1.5 − 1) = −0.5</span>, so <i>ξ</i> = 1.5. Cost: 1/8 + ¼ × 1.5 = 0.5. The hard margin (boundary 3.5, <i>w</i> = (2, 0)) costs ½ × 4 = 2. Paying for one mistake is cheaper. This stays optimal for 0.1 ≤ <i>C</i> ≤ 0.5.</p>
+
+  <h3>Kernel SVM</h3>
+  <div class="math left">max<sub><i>α</i></sub> Σ<sub><i>i</i></sub> <i>α</i><sub><i>i</i></sub> − ½ Σ<sub><i>i</i></sub>Σ<sub><i>j</i></sub> <i>α</i><sub><i>i</i></sub><i>α</i><sub><i>j</i></sub><i>y</i><sub><i>i</i></sub><i>y</i><sub><i>j</i></sub><i>K</i>(<i>x</i><sub><i>i</i></sub>, <i>x</i><sub><i>j</i></sub>)&nbsp; s.t. 0 ≤ <i>α</i><sub><i>i</i></sub> ≤ <i>C</i>, Σ<i>α</i><sub><i>i</i></sub><i>y</i><sub><i>i</i></sub> = 0<br><i>f</i>(<i>x</i>) = sign( Σ<sub><i>i</i> ∈ SV</sub> <i>α</i><sub><i>i</i></sub><i>y</i><sub><i>i</i></sub><i>K</i>(<i>x</i><sub><i>i</i></sub>, <i>x</i>) + <i>b</i> )</div>
+  <dl class="where">
+    <div><dt><i>K</i></dt><dd>the kernel: a dot product in feature space, computed in the original space</dd></div>
+    <div><dt>SV</dt><dd>the support vectors (points with <i>α</i><sub><i>i</i></sub> &gt; 0)</dd></div>
+  </dl>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>"Margin" can mean the half-width 1/‖<i>w</i>‖ or the full street 2/‖<i>w</i>‖: check which. A point on the kerb is not automatically a support vector; the test is <i>α</i><sub><i>i</i></sub> &gt; 0. And do not drop the ½ in the dual: that creates a fake duality gap.</p>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">06</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li><i>w</i> is perpendicular to the boundary; distance = |<i>w</i><sup>T</sup><i>x</i> + <i>b</i>|/‖<i>w</i>‖; street width = 2/‖<i>w</i>‖.</li>
+      <li>Hard margin: min ½‖<i>w</i>‖<sup>2</sup> s.t. <i>y</i><sub><i>i</i></sub>(<i>w</i><sup>T</sup><i>x</i><sub><i>i</i></sub> + <i>b</i>) ≥ 1.</li>
+      <li><i>w</i>* = Σ<i>α</i><sub><i>i</i></sub><i>y</i><sub><i>i</i></sub><i>x</i><sub><i>i</i></sub>; support vectors have <i>α</i><sub><i>i</i></sub> &gt; 0; removing any other point changes nothing.</li>
+      <li>Soft margin adds <i>C</i>Σ<i>ξ</i><sub><i>i</i></sub> (hinge loss). Small <i>C</i>: wide street; large <i>C</i>: approaches hard margin. Dual gets 0 ≤ <i>α</i><sub><i>i</i></sub> ≤ <i>C</i>.</li>
+      <li>Kernel trick: swap ⟨<i>x</i><sub><i>i</i></sub>, <i>x</i><sub><i>j</i></sub>⟩ for <i>K</i>(<i>x</i><sub><i>i</i></sub>, <i>x</i><sub><i>j</i></sub>). Linear in feature space, curved in input space. Valid kernels have PSD Gram matrices.</li>
+      <li>Standardise features; tune <i>C</i> and <i>γ</i> together by cross-validation. Large <i>γ</i> or large <i>C</i> risks overfitting.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">07</span>Go deeper</h2>
+  <p>A hard-margin and a soft-margin SVM solved by hand, every formula in one place, and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" role="group" id="ws1" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: the widest street through six points</h4>
+      <p>Class +1 at (1, 2), (1, 4), (2, 3). Class −1 at (3, 2), (4, 1), (4, 3). Hard margin: every point must stay on its own side of its kerb.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="Six points, three red (+1) at upper left and three blue (−1) at lower right. Later steps add the boundary line x2 = x1, the two dashed kerbs, and rings around the two support vectors."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Closest pair across the classes: (2, 3) and (3, 2). Guess they are the only support vectors: <i>α</i><sub>3</sub> = <i>α</i><sub>4</sub> = <i>a</i>, every other <i>α</i> = 0.</div>
+          <p class="step-why">Only points touching the kerbs get a price. The rule Σ<i>α</i><sub><i>i</i></sub><i>y</i><sub><i>i</i></sub> = 0 means the two prices must be equal: <i>a</i> − <i>a</i> = 0. Guessing feels shaky, but it is how SVMs are solved by hand: guess, solve, then check KKT. If a price comes out negative or a point lands inside the street, the guess was wrong, so change the set and redo. Software does this search automatically.</p></li>
+        <li><div class="step-work"><i>w</i> = Σ <i>α</i><sub><i>i</i></sub><i>y</i><sub><i>i</i></sub><i>x</i><sub><i>i</i></sub> = <i>a</i>(2, 3) − <i>a</i>(3, 2) = <i>a</i>(−1, 1).</div>
+          <p class="step-why">The normal vector is built from the support vectors only. It points from the −1 point towards the +1 point.</p></li>
+        <li><div class="step-work">The dual's double sum ½ΣΣ <i>α</i><sub><i>i</i></sub><i>α</i><sub><i>j</i></sub><i>y</i><sub><i>i</i></sub><i>y</i><sub><i>j</i></sub>⟨<i>x</i><sub><i>i</i></sub>, <i>x</i><sub><i>j</i></sub>⟩ is just ½‖Σ <i>α</i><sub><i>i</i></sub><i>y</i><sub><i>i</i></sub><i>x</i><sub><i>i</i></sub>‖<sup>2</sup> = ½‖<i>w</i>‖<sup>2</sup>. With <i>w</i> = <i>a</i>(−1, 1), ‖<i>w</i>‖<sup>2</sup> = 2<i>a</i><sup>2</sup>.</div>
+          <p class="step-why">Expanding the squared length of a sum gives every pair of terms dotted together, which is exactly the double sum. So the dual becomes Σ<i>α</i> − ½‖<i>w</i>‖<sup>2</sup>.</p></li>
+        <li><div class="step-work">Dual: Σ<i>α</i> − ½‖<i>w</i>‖<sup>2</sup> = 2<i>a</i> − ½ × 2<i>a</i><sup>2</sup> = 2<i>a</i> − <i>a</i><sup>2</sup>. Slope 2 − 2<i>a</i> = 0 gives <i>a</i> = 1.</div>
+          <p class="step-why">We maximised the dual over the one unknown price. So <i>w</i>* = (−1, 1).</p></li>
+        <li><div class="step-work"><i>b</i>* = <i>y</i><sub>s</sub> − <i>w</i>*<sup>T</sup><i>x</i><sub>s</sub> with <i>x</i><sub>s</sub> = (2, 3): 1 − (−2 + 3) = 0. Boundary −<i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> = 0, i.e. <i>x</i><sub>2</sub> = <i>x</i><sub>1</sub>.</div>
+          <p class="step-why">A support vector sits exactly on its kerb (score ±1), which pins down the offset.</p></li>
+        <li><div class="step-work">Check every point, <i>y</i>(<i>w</i><sup>T</sup><i>x</i> + <i>b</i>): +1 side 1, 3, 1; −1 side 1, 3, 1. All ≥ 1 ✓.</div>
+          <p class="step-why">Nobody is inside the street, and both prices are ≥ 0, so the guess passes KKT. Note (1, 2) and (4, 3) also touch a kerb but have price 0.</p></li>
+        <li><div class="step-work">Width = 2/‖<i>w</i>*‖ = 2/√2 ≈ 1.414. Dual value 2 − 1 = 1 = primal ½‖<i>w</i>*‖<sup>2</sup> = 1.</div>
+          <p class="step-why">Dual and primal agree: strong duality. The street is about 1.414 wide.</p></li>
+        <li><div class="step-work">New point (3, 5): score −3 + 5 = 2 &gt; 0 → class +1.</div>
+          <p class="step-why">Classifying is just the sign of the score. Its size, 2, says the point is well past the +1 kerb.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" role="group" id="ws2" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: soft margin with one stray point, <i>C</i> = 1/4</h4>
+      <p>Negatives (0, 1), (0, −1) and a stray (3, 0). Positives (4, 1), (4, −1). The stray sits close to the positives.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="Five points: two blue on the left, one blue stray near the two red points on the right. First the narrow hard-margin street near the right; then the wide soft-margin street with the stray inside it."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Hard margin first: boundary <i>x</i><sub>1</sub> = 3.5, <i>w</i> = (2, 0), width 2/2 = 1, cost ½‖<i>w</i>‖<sup>2</sup> = 2.</div>
+          <p class="step-why">The data can be separated, but only by a narrow street squeezed between the stray and the positives.</p></li>
+        <li><div class="step-work">Symmetry guess: <i>α</i><sub>1</sub> = <i>α</i><sub>2</sub> = <i>a</i>, <i>α</i><sub>4</sub> = <i>α</i><sub>5</sub> = <i>p</i>, <i>α</i><sub>3</sub> = <i>q</i>. Then <i>w</i> = (8<i>p</i> − 3<i>q</i>, 0) and 2<i>p</i> − 2<i>a</i> − <i>q</i> = 0.</div>
+          <p class="step-why">Flipping the second coordinate leaves the data unchanged, so matching points get matching prices and <i>w</i> points straight across.</p></li>
+        <li><div class="step-work">Guess (a): the stray is fined. It breaks its margin, so its price is the maximum: <i>q</i> = <i>C</i> = 1/4.</div>
+          <p class="step-why">In a soft-margin SVM, any point that pays slack (<i>ξ</i> &gt; 0) always has price exactly <i>C</i>. That is one of the KKT rules.</p></li>
+        <li><div class="step-work">Guess (b): the four others sit on their kerbs (score ±1). Negative (0, 1): −(0 × <i>w</i><sub>1</sub> + <i>b</i>) = 1 gives <i>b</i> = −1. Positive (4, 1): 4<i>w</i><sub>1</sub> − 1 = 1 gives <i>w</i><sub>1</sub> = 1/2.</div>
+          <p class="step-why">A point exactly on a kerb has <i>y</i>(<i>w</i><sup>T</sup><i>x</i> + <i>b</i>) = 1. Two such equations fix the two unknowns <i>b</i> and <i>w</i><sub>1</sub>.</p></li>
+        <li><div class="step-work">(c) Solve and check: 8<i>p</i> − 3/4 = 1/2 gives <i>p</i> = 5/32; <i>a</i> = <i>p</i> − <i>q</i>/2 = 5/32 − 4/32 = 1/32. Both lie strictly between 0 and <i>C</i> = 8/32 ✓.</div>
+          <p class="step-why">The remaining prices follow from <i>w</i><sub>1</sub> = 8<i>p</i> − 3<i>q</i> and the balance rule. Kerb points must have prices strictly between 0 and <i>C</i>, so the guess passes.</p></li>
+        <li><div class="step-work">Stray: <i>y</i><i>f</i>(<i>x</i>) = −(½ × 3 − 1) = −0.5, so <i>ξ</i> = 1 − (−0.5) = 1.5 &gt; 1.</div>
+          <p class="step-why">Slack above 1 means the stray is on the wrong side of the middle: we chose to misclassify it.</p></li>
+        <li><div class="step-work">Cost = ½‖<i>w</i>‖<sup>2</sup> + <i>C</i>Σ<i>ξ</i> = 1/8 + (1/4)(3/2) = 1/2. Dual: Σ<i>α</i> − ½‖<i>w</i>‖<sup>2</sup> = 20/32 − 1/8 = 1/2 ✓.</div>
+          <p class="step-why">Primal and dual agree, so this is the true optimum: boundary <i>x</i><sub>1</sub> = 2, kerbs at 0 and 4.</p></li>
+        <li><div class="step-work">Compare: 1/2 &lt; 2. Width 2/‖<i>w</i>‖ = 2/0.5 = 4, four times wider.</div>
+          <p class="step-why">Paying a fine of 3/8 for one mistake buys a much wider street.</p></li>
+        <li><div class="step-work">Which <i>C</i> keep this answer? Redo the solve with any <i>C</i>: <i>p</i> = (1/2 + 3<i>C</i>)/8 and <i>a</i> = (1/2 − <i>C</i>)/8. <i>a</i> &gt; 0 needs <i>C</i> &lt; 0.5; <i>p</i> &lt; <i>C</i> needs <i>C</i> &gt; 0.1. So the guess holds for 0.1 ≤ <i>C</i> ≤ 0.5.</div>
+          <p class="step-why">Outside that range a different set of points becomes support vectors. A larger <i>C</i> makes the fine too dear, and the narrow hard-margin street wins again.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Classifier and distance</h4>
+      <div class="math left"><i>f</i>(<i>x</i>) = sign(<i>w</i><sup>T</sup><i>x</i> + <i>b</i>)<br>distance = |<i>w</i><sup>T</sup><i>x</i> + <i>b</i>| / ‖<i>w</i>‖</div>
+      <dl class="where">
+        <div><dt><i>w</i></dt><dd>normal vector: perpendicular to the boundary, points to the +1 side</dd></div>
+        <div><dt><i>b</i></dt><dd>bias: slides the line</dd></div>
+        <div><dt>‖<i>w</i>‖</dt><dd>length of <i>w</i></dd></div>
+      </dl>
+      <p class="use-when">you classify a point or measure how far it is from the line.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Street width</h4>
+      <div class="math">width = 2 / ‖<i>w</i>‖ <span class="eq-note">kerbs at <i>w</i><sup>T</sup><i>x</i> + <i>b</i> = ±1</span></div>
+      <dl class="where">
+        <div><dt>±1</dt><dd>the canonical scale: nearest points score exactly ±1</dd></div>
+      </dl>
+      <p class="use-when">you turn "widest street" into "shortest <i>w</i>".</p>
+    </li>
+    <li class="formula-card">
+      <h4>Hard margin (primal)</h4>
+      <div class="math">min ½‖<i>w</i>‖<sup>2</sup> &nbsp;s.t.&nbsp; <i>y</i><sub><i>i</i></sub>(<i>w</i><sup>T</sup><i>x</i><sub><i>i</i></sub> + <i>b</i>) ≥ 1</div>
+      <dl class="where">
+        <div><dt><i>x</i><sub><i>i</i></sub>, <i>y</i><sub><i>i</i></sub></dt><dd>training point and its label (+1 or −1)</dd></div>
+      </dl>
+      <p class="use-when">the classes can be split cleanly.</p>
+    </li>
+    <li class="formula-card">
+      <h4>KKT results</h4>
+      <div class="math left"><i>w</i>* = Σ<sub><i>i</i></sub> <i>α</i><sub><i>i</i></sub><i>y</i><sub><i>i</i></sub><i>x</i><sub><i>i</i></sub>, &nbsp;Σ<sub><i>i</i></sub> <i>α</i><sub><i>i</i></sub><i>y</i><sub><i>i</i></sub> = 0<br><i>b</i>* = <i>y</i><sub>s</sub> − <i>w</i>*<sup>T</sup><i>x</i><sub>s</sub></div>
+      <dl class="where">
+        <div><dt><i>α</i><sub><i>i</i></sub></dt><dd>price of point <i>i</i>'s rule; &gt; 0 only for support vectors</dd></div>
+        <div><dt><i>x</i><sub>s</sub></dt><dd>a support vector on its kerb (soft margin: one with 0 &lt; <i>α</i><sub>s</sub> &lt; <i>C</i>)</dd></div>
+      </dl>
+      <p class="use-when">you rebuild <i>w</i> and <i>b</i> from the dual prices (both examples).</p>
+    </li>
+    <li class="formula-card">
+      <h4>The dual</h4>
+      <div class="math">max<sub><i>α</i></sub> Σ<i>α</i><sub><i>i</i></sub> − ½ Σ<sub><i>i</i></sub>Σ<sub><i>j</i></sub> <i>α</i><sub><i>i</i></sub><i>α</i><sub><i>j</i></sub><i>y</i><sub><i>i</i></sub><i>y</i><sub><i>j</i></sub>⟨<i>x</i><sub><i>i</i></sub>, <i>x</i><sub><i>j</i></sub>⟩</div>
+      <dl class="where">
+        <div><dt>⟨<i>x</i><sub><i>i</i></sub>, <i>x</i><sub><i>j</i></sub>⟩</dt><dd>dot product: the only way the data enters</dd></div>
+        <div><dt>limits</dt><dd>hard: <i>α</i><sub><i>i</i></sub> ≥ 0; soft: 0 ≤ <i>α</i><sub><i>i</i></sub> ≤ <i>C</i>; always Σ<i>α</i><sub><i>i</i></sub><i>y</i><sub><i>i</i></sub> = 0</dd></div>
+      </dl>
+      <p class="use-when">you train an SVM, especially with a kernel.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Soft margin</h4>
+      <div class="math left">min ½‖<i>w</i>‖<sup>2</sup> + <i>C</i> Σ <i>ξ</i><sub><i>i</i></sub><br>s.t. <i>y</i><sub><i>i</i></sub>(<i>w</i><sup>T</sup><i>x</i><sub><i>i</i></sub> + <i>b</i>) ≥ 1 − <i>ξ</i><sub><i>i</i></sub>, <i>ξ</i><sub><i>i</i></sub> ≥ 0</div>
+      <dl class="where">
+        <div><dt><i>ξ</i><sub><i>i</i></sub></dt><dd>slack: 0 outside the street, 0-1 inside, &gt; 1 misclassified</dd></div>
+        <div><dt><i>C</i></dt><dd>fine per unit of slack</dd></div>
+      </dl>
+      <p class="use-when">classes overlap, or one stray point would squeeze the street (Example 2).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Hinge loss</h4>
+      <div class="math">ℓ(<i>m</i>) = max(0, 1 − <i>m</i>), &nbsp;<i>m</i> = <i>y</i>(<i>w</i><sup>T</sup><i>x</i> + <i>b</i>)</div>
+      <dl class="where">
+        <div><dt><i>m</i></dt><dd>functional margin: m = 2 costs 0, m = 0.5 costs 0.5, m = −1 costs 2</dd></div>
+      </dl>
+      <p class="use-when">you view the SVM as "hinge loss + L2 penalty", with <i>C</i> like 1/<i>λ</i>.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Kernel SVM</h4>
+      <div class="math left">⟨<i>x</i><sub><i>i</i></sub>, <i>x</i><sub><i>j</i></sub>⟩ → <i>K</i>(<i>x</i><sub><i>i</i></sub>, <i>x</i><sub><i>j</i></sub>) = ⟨<i>φ</i>(<i>x</i><sub><i>i</i></sub>), <i>φ</i>(<i>x</i><sub><i>j</i></sub>)⟩<br><i>f</i>(<i>x</i>) = sign(Σ<sub><i>i</i> ∈ SV</sub> <i>α</i><sub><i>i</i></sub><i>y</i><sub><i>i</i></sub><i>K</i>(<i>x</i><sub><i>i</i></sub>, <i>x</i>) + <i>b</i>)</div>
+      <dl class="where">
+        <div><dt><i>φ</i></dt><dd>feature map into a bigger space (never computed)</dd></div>
+        <div><dt>SV</dt><dd>support vectors, the points with <i>α</i><sub><i>i</i></sub> &gt; 0</dd></div>
+      </dl>
+      <p class="use-when">no straight line splits the data.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Common kernels</h4>
+      <div class="math left">polynomial: (⟨<i>x</i>, <i>x</i>′⟩ + <i>c</i>)<sup><i>d</i></sup><br>RBF: exp(−<i>γ</i>‖<i>x</i> − <i>x</i>′‖<sup>2</sup>), &nbsp;<i>γ</i> = 1/(2<i>σ</i><sup>2</sup>)</div>
+      <dl class="where">
+        <div><dt><i>d</i>, <i>c</i></dt><dd>degree and offset of the polynomial</dd></div>
+        <div><dt><i>γ</i>, <i>σ</i></dt><dd>reach: large <i>γ</i> = small radius of influence</dd></div>
+      </dl>
+      <p class="use-when">you pick a curve family: (1 + <i>x</i><sup>T</sup><i>z</i>)<sup>2</sup> with <i>x</i> = (1, 2), <i>z</i> = (3, 1) gives 36.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Valid kernel test</h4>
+      <div class="math">Gram matrix [<i>K</i>(<i>x</i><sub><i>i</i></sub>, <i>x</i><sub><i>j</i></sub>)] is PSD</div>
+      <dl class="where">
+        <div><dt>PSD</dt><dd>positive semi-definite: no negative eigenvalues ([[1, 1.5], [1.5, 1]] has −0.5, so it fails)</dd></div>
+      </dl>
+      <p class="use-when">you invent a similarity formula and want to use it as a kernel.</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Every point on a kerb is a support vector"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Touching the kerb makes a point a support vector.</p></div>
+        <div class="mistake-right"><p>The test is <i>α</i><sub><i>i</i></sub> &gt; 0. In Example 1, (1, 2) and (4, 3) touch a kerb but have price 0. Only (2, 3) and (3, 2) hold the street up.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="The six points of Example 1 with the street. Four points touch the kerbs, but only the two ringed ones have a positive price."></svg>
+        <figcaption>Four points touch a kerb; only the two ringed ones are support vectors.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"A bigger C means more regularisation"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Raise <i>C</i> for a smoother, safer model.</p></div>
+        <div class="mistake-right"><p>It is the other way round. <i>C</i> is the fine for mistakes, like 1/<i>λ</i>. Small <i>C</i>: wide street, more trespassers. Large <i>C</i>: narrow street, close to the hard margin, more risk of overfitting.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Margin means the whole street"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>The margin is always 2/‖<i>w</i>‖.</p></div>
+        <div class="mistake-right"><p>Some texts mean the half-width 1/‖<i>w</i>‖ (boundary to kerb), others the full street 2/‖<i>w</i>‖. Check which before comparing numbers.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Any support vector gives b"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>In a soft margin, compute <i>b</i> from any point with <i>α</i> &gt; 0.</p></div>
+        <div class="mistake-right"><p>Points with <i>α</i> = <i>C</i> may sit inside the street. Use one with 0 &lt; <i>α</i><sub>s</sub> &lt; <i>C</i>: only those lie exactly on a kerb.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Feature scale does not matter"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Feed raw features; the SVM will sort it out.</p></div>
+        <div class="mistake-right"><p>SVMs measure distances, so a feature in thousands drowns one in fractions. Standardise first (fit the scaler on training data only).</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="lagrange-kkt.html"><span class="lead-kicker">Look back</span><span class="lead-title">Constrained optimization, Lagrange &amp; KKT</span><span class="lead-why">The prices, the dual and complementary slackness used in both examples.</span></a></li>
+    <li><a class="lead-card" href="logistic-regression.html"><span class="lead-kicker">Compare</span><span class="lead-title">Logistic regression &amp; GDA</span><span class="lead-why">Another straight-line classifier: log-loss on every point instead of hinge loss on the kerb points.</span></a></li>
+    <li><a class="lead-card" href="decision-trees.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Decision trees, impurity &amp; pruning</span><span class="lead-why">A very different classifier: a flowchart of yes/no questions, with boxy boundaries.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="lagrange-kkt.html"><small>← Previous</small><span class="title">Constrained optimization, Lagrange &amp; KKT</span></a>
+  <a class="next" href="decision-trees.html"><small>Next →</small><span class="title">Decision trees, impurity &amp; pruning</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /**
+   * Soft-margin SVM dual by SMO (maximal violating pair, libsvm-style updates).
+   * X: points, y: ±1 labels, C: box bound, kern(a, b): kernel. Returns {alpha, b}.
+   */
+  function svmFit(X, y, C, kern) {
+    var n = X.length, i, j, t, Q = [], a = [], G = [];
+    for (i = 0; i < n; i++) { Q.push([]); for (j = 0; j < n; j++) Q[i].push(y[i] * y[j] * kern(X[i], X[j])); a.push(0); G.push(-1); }
+    for (var it = 0; it < 50000; it++) {
+      var gmax = -Infinity, gmin = Infinity, ii = -1, jj = -1;
+      for (t = 0; t < n; t++) {
+        var v = -y[t] * G[t];
+        if ((y[t] > 0 && a[t] < C) || (y[t] < 0 && a[t] > 0)) { if (v > gmax) { gmax = v; ii = t; } }
+        if ((y[t] > 0 && a[t] > 0) || (y[t] < 0 && a[t] < C)) { if (v < gmin) { gmin = v; jj = t; } }
+      }
+      if (ii < 0 || jj < 0 || gmax - gmin < 1e-7) break;
+      i = ii; j = jj;
+      var ai = a[i], aj = a[j], quad, delta, diff, sum;
+      if (y[i] !== y[j]) {
+        quad = Math.max(Q[i][i] + Q[j][j] + 2 * Q[i][j], 1e-12);
+        delta = (-G[i] - G[j]) / quad; diff = a[i] - a[j];
+        a[i] += delta; a[j] += delta;
+        if (diff > 0) { if (a[j] < 0) { a[j] = 0; a[i] = diff; } } else if (a[i] < 0) { a[i] = 0; a[j] = -diff; }
+        if (diff > 0) { if (a[i] > C) { a[i] = C; a[j] = C - diff; } } else if (a[j] > C) { a[j] = C; a[i] = C + diff; }
+      } else {
+        quad = Math.max(Q[i][i] + Q[j][j] - 2 * Q[i][j], 1e-12);
+        delta = (G[i] - G[j]) / quad; sum = a[i] + a[j];
+        a[i] -= delta; a[j] += delta;
+        if (sum > C) { if (a[i] > C) { a[i] = C; a[j] = sum - C; } } else if (a[j] < 0) { a[j] = 0; a[i] = sum; }
+        if (sum > C) { if (a[j] > C) { a[j] = C; a[i] = sum - C; } } else if (a[i] < 0) { a[i] = 0; a[j] = sum; }
+      }
+      var di = a[i] - ai, dj = a[j] - aj;
+      for (t = 0; t < n; t++) G[t] += Q[t][i] * di + Q[t][j] * dj;
+    }
+    var nf = 0, sf = 0, ub = Infinity, lb = -Infinity;
+    for (t = 0; t < n; t++) {
+      var yG = y[t] * G[t];
+      if (a[t] > 1e-9 && a[t] < C - 1e-9) { nf++; sf += yG; }
+      else if ((a[t] <= 1e-9 && y[t] < 0) || (a[t] >= C - 1e-9 && y[t] > 0)) ub = Math.min(ub, yG);
+      else lb = Math.max(lb, yG);
+    }
+    var rho = nf ? sf / nf : (ub + lb) / 2;
+    return { alpha: a, b: -rho };
+  }
+  function linK(p, q) { return p[0] * q[0] + p[1] * q[1]; }
+
+  /** Marching squares: path string for level L of grid vals[j][i] at pixel nodes px[i], py[j]. */
+  function contour(vals, px, py, L) {
+    var d = '';
+    function lerp(a, b, va, vb) { var t = (L - va) / (vb - va); return a + t * (b - a); }
+    for (var j = 0; j + 1 < py.length; j++) for (var i = 0; i + 1 < px.length; i++) {
+      var v0 = vals[j][i], v1 = vals[j][i + 1], v2 = vals[j + 1][i + 1], v3 = vals[j + 1][i];
+      var k = (v0 > L ? 1 : 0) | (v1 > L ? 2 : 0) | (v2 > L ? 4 : 0) | (v3 > L ? 8 : 0);
+      if (k === 0 || k === 15) continue;
+      var e = [
+        [lerp(px[i], px[i + 1], v0, v1), py[j]],
+        [px[i + 1], lerp(py[j], py[j + 1], v1, v2)],
+        [lerp(px[i], px[i + 1], v3, v2), py[j + 1]],
+        [px[i], lerp(py[j], py[j + 1], v0, v3)]
+      ];
+      var segs = { 1: [[3, 0]], 2: [[0, 1]], 3: [[3, 1]], 4: [[1, 2]], 5: [[3, 0], [1, 2]], 6: [[0, 2]], 7: [[3, 2]], 8: [[2, 3]], 9: [[0, 2]], 10: [[0, 1], [2, 3]], 11: [[1, 2]], 12: [[1, 3]], 13: [[0, 1]], 14: [[0, 3]] }[k];
+      segs.forEach(function (s) { d += 'M' + e[s[0]][0].toFixed(1) + ',' + e[s[0]][1].toFixed(1) + 'L' + e[s[1]][0].toFixed(1) + ',' + e[s[1]][1].toFixed(1); });
+    }
+    return d;
+  }
+  function heatColor(v) {   // v: decision value; red side positive, blue negative
+    var c = V.colors(), t = Math.min(Math.abs(v) / 2, 1) * 0.42;
+    return v >= 0 ? V.mix(c.surface, c.red, t) : V.mix(c.surface, c.blue, t);
+  }
+
+  /* ================= VIZ 1: linear SVM ================= */
+  var DATA = {
+    a: { X: [[1, 1], [1.5, 2], [2, 1.2], [2.2, 2], [3, 3.5], [3.5, 4], [4, 3], [4.5, 4.2]], y: [-1, -1, -1, -1, 1, 1, 1, 1], x: [0, 5.5], yc: 2.6 },
+    b: { X: [[0, 1], [0, -1], [3, 0], [4, 1], [4, -1]], y: [-1, -1, -1, 1, 1], x: [-1, 5.5], yc: 0 }
+  };
+  var svg1 = V.$('#v1-svg');
+  var s1 = { ds: 'a', X: null, y: null, hard: true, C: 1 };
+  var P1, bandEl, bdEl, mPlus, mMinus, wArrow, slackG, svG, ptG, handles = [];
+  function build1() {
+    V.clear(svg1);
+    var D = DATA[s1.ds], W = 640, H = 400, M = { t: 16, r: 16, b: 36, l: 40 };
+    var iw = W - M.l - M.r, ih = H - M.t - M.b, span = (D.x[1] - D.x[0]) * ih / iw;
+    P1 = V.plot(svg1, { w: W, h: H, m: M, x: D.x, y: [D.yc - span / 2, D.yc + span / 2] });
+    bandEl = V.svg('path', { 'class': 'f-line', 'fill-opacity': 0.55 }, P1.layer('band'));
+    V.axes(P1.layer('axes', true), P1.xs, P1.ys, { xTicks: 7, yTicks: 5, xLabel: 'x₁', yLabel: 'x₂' });
+    var lg = P1.layer('lines');
+    mPlus = V.svg('line', { 'class': 'curve thin dashed s-ink2' }, lg);
+    mMinus = V.svg('line', { 'class': 'curve thin dashed s-ink2' }, lg);
+    bdEl = V.svg('line', { 'class': 'curve s-ink' }, lg);
+    wArrow = V.svg('line', { 'class': 'curve s-violet', 'marker-end': V.arrowMarker(svg1, 'violet', 7) }, P1.layer('w'));
+    slackG = P1.layer('slack'); svG = P1.layer('sv'); ptG = P1.layer('pts', true);
+    handles = s1.X.map(function (p, i) {
+      var g = V.svg('g', {}, ptG);
+      V.svg('circle', { r: 16, 'class': 'ring' }, g);
+      V.svg('circle', { r: 8, 'class': (s1.y[i] > 0 ? 'f-red' : 'f-blue') + ' s-surface', 'stroke-width': 1.5 }, g);
+      V.drag(g, {
+        svg: svg1, keyStep: 6, label: 'Point ' + (i + 1) + ', class ' + (s1.y[i] > 0 ? '+1' : '−1') + '. Drag, or use arrow keys.',
+        getPos: function () { return { x: P1.xs(s1.X[i][0]), y: P1.ys(s1.X[i][1]) }; },
+        onMove: function (q) {
+          s1.X[i] = [V.clamp(Math.round(P1.xs.invert(q.x) * 10) / 10, P1.xs.domain[0] + 0.1, P1.xs.domain[1] - 0.1), V.clamp(Math.round(P1.ys.invert(q.y) * 10) / 10, P1.ys.domain[0] + 0.1, P1.ys.domain[1] - 0.1)];
+          fit1();
+        }
+      });
+      return g;
+    });
+  }
+  /** Line w·x + b = c as pixel endpoints across the plot. */
+  function lineAt(w, b, c) {
+    var X0 = P1.xs.domain[0], X1 = P1.xs.domain[1], Y0 = P1.ys.domain[0], Y1 = P1.ys.domain[1];
+    if (Math.abs(w[1]) >= Math.abs(w[0])) return [[X0, (c - b - w[0] * X0) / w[1]], [X1, (c - b - w[0] * X1) / w[1]]];
+    return [[(c - b - w[1] * Y0) / w[0], Y0], [(c - b - w[1] * Y1) / w[0], Y1]];
+  }
+  function setLine(el, e) { V.attr(el, { x1: P1.xs(e[0][0]), y1: P1.ys(e[0][1]), x2: P1.xs(e[1][0]), y2: P1.ys(e[1][1]) }); }
+  function fit1() {
+    var C = s1.hard ? 1e4 : s1.C, r = svmFit(s1.X, s1.y, C, linK);
+    var w = [0, 0];
+    s1.X.forEach(function (p, i) { w[0] += r.alpha[i] * s1.y[i] * p[0]; w[1] += r.alpha[i] * s1.y[i] * p[1]; });
+    var b = r.b, nw = Math.hypot(w[0], w[1]);
+    if (nw < 1e-9) return;
+    var eP = lineAt(w, b, 1), eM = lineAt(w, b, -1), e0 = lineAt(w, b, 0);
+    setLine(mPlus, eP); setLine(mMinus, eM); setLine(bdEl, e0);
+    var band = [eP[0], eP[1], eM[1], eM[0]].map(function (p) { return [P1.xs(p[0]), P1.ys(p[1])]; });
+    bandEl.setAttribute('d', V.path(band) + 'Z');
+    // w arrow from the boundary point nearest the plot centre
+    var cx = (P1.xs.domain[0] + P1.xs.domain[1]) / 2, cy = (P1.ys.domain[0] + P1.ys.domain[1]) / 2;
+    var tt = (w[0] * cx + w[1] * cy + b) / (nw * nw), base = [cx - tt * w[0], cy - tt * w[1]];
+    var L = 1 / nw;   // arrow reaches the +1 kerb
+    V.attr(wArrow, { x1: P1.xs(base[0]), y1: P1.ys(base[1]), x2: P1.xs(base[0] + w[0] / nw * L), y2: P1.ys(base[1] + w[1] / nw * L) });
+    V.clear(slackG); V.clear(svG);
+    var xiSum = 0, nsv = 0, wrong = 0;
+    s1.X.forEach(function (p, i) {
+      var m = s1.y[i] * (w[0] * p[0] + w[1] * p[1] + b), xi = Math.max(0, 1 - m);
+      if (xi > 1e-6) {
+        xiSum += xi; if (xi > 1) wrong++;
+        // foot on own kerb: move along w by xi/‖w‖ in direction y_i w
+        var k = xi / (nw * nw) * s1.y[i], foot = [p[0] + k * w[0], p[1] + k * w[1]];
+        V.svg('line', { x1: P1.xs(p[0]), y1: P1.ys(p[1]), x2: P1.xs(foot[0]), y2: P1.ys(foot[1]), 'class': 'curve thin dashed s-red' }, slackG);
+        V.svg('text', { x: P1.xs(p[0]) + 12, y: P1.ys(p[1]) + 18, 'class': 'ann', text: 'ξ = ' + V.fmt(xi, 2) }, slackG);
+      }
+      if (r.alpha[i] > 1e-6) { nsv++; V.svg('circle', { cx: P1.xs(p[0]), cy: P1.ys(p[1]), r: 13, 'class': 'f-none s-accent', 'stroke-width': 2.5 }, svG); }
+      handles[i].setAttribute('transform', 'translate(' + P1.xs(p[0]) + ',' + P1.ys(p[1]) + ')');
+    });
+    var obj = 0.5 * nw * nw + (s1.hard ? 0 : C * xiSum);
+    V.text('#v1-w', '(' + V.fmt(w[0], 3) + ', ' + V.fmt(w[1], 3) + '), ' + V.fmt(b, 3));
+    V.text('#v1-width', V.fmt(2 / nw, 3));
+    V.text('#v1-sv', nsv + ' of ' + s1.X.length);
+    V.text('#v1-xi', V.fmt(xiSum, 3));
+    V.text('#v1-obj', V.fmt(obj, 3));
+    var el = V.$('#v1-verdict'), msg, cls = '';
+    if (s1.hard && xiSum > 1e-3) { msg = 'No empty street exists: the classes overlap, so a hard margin is impossible (infeasible). Turn off "Hard margin" to allow fines.'; cls = 'bad'; }
+    else if (s1.hard) { msg = 'Widest empty street: width ' + V.fmt(2 / nw, 3) + '. Only the ' + nsv + ' ringed points hold it in place.'; cls = 'good'; }
+    else msg = 'Soft margin, C = ' + V.num(C, 3) + ': objective ½‖w‖² + CΣξ = ' + V.fmt(0.5 * nw * nw, 3) + ' + ' + V.fmt(C * xiSum, 3) + '. ' + (wrong ? wrong + ' training point(s) on the wrong side.' : 'No training point is on the wrong side.');
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  function setData1(ds) {
+    s1.ds = ds;
+    s1.X = DATA[ds].X.map(function (p) { return p.slice(); }); s1.y = DATA[ds].y.slice();
+    build1(); fit1();
+  }
+  var ds1 = V.bindRadios('v1-ds', setData1);
+  var hard1 = V.bindCheck('#v1-hard', function (b) { s1.hard = b; V.$('#v1-c').disabled = b; fit1(); });
+  var c1 = V.bindSlider('#v1-c', { out: '#v1-c-out', fmt: function (v) { return V.num(Math.pow(10, v), 3); }, onInput: function (v) { s1.C = Math.pow(10, v); fit1(); } });
+  V.$('#v1-reset').addEventListener('click', function () { setData1(s1.ds); });
+  var TRY1 = { clouds: ['a', true, 0], strayHard: ['b', true, 0], straySoft: ['b', false, Math.log10(0.25)], strayBig: ['b', false, 2] };
+  V.$$('[data-try]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var p = TRY1[btn.getAttribute('data-try')];
+      ds1.set(p[0], true); hard1.set(p[1], true); s1.hard = p[1]; V.$('#v1-c').disabled = p[1];
+      c1.set(p[2], true); s1.C = Math.pow(10, p[2]);
+      if (Math.abs(s1.C - 0.25) < 1e-6) { s1.C = 0.25; V.text('#v1-c-out', '0.25'); }
+      setData1(p[0]);
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  V.$('#v1-c').disabled = true;
+  s1.C = Math.pow(10, c1.get());
+  setData1('a');
+
+  /* ================= VIZ 2: 1-D to 2-D lift ================= */
+  var XP = [-0.8, -0.5, -0.2, 0.3, 0.6, 0.9], XN = [-2.2, -1.8, -1.4, 1.3, 1.7, 2.1];
+  var svg2 = V.$('#v2-svg');
+  var P2 = V.plot(svg2, { w: 640, h: 340, m: { t: 16, r: 16, b: 36, l: 40 }, x: [-2.6, 2.6], y: [-0.4, 5.2] });
+  V.axes(P2.layer('axes', true), P2.xs, P2.ys, { xTicks: 10, yTicks: 5, xLabel: 'x', yLabel: 'height t·x²' });
+  var parab = V.svg('path', { 'class': 'curve thin dashed s-muted' }, P2.layer('parab'));
+  var cutEl = V.svg('line', { 'class': 'curve s-accent' }, P2.layer('cut'));
+  var marks = P2.layer('marks', true);
+  var mk1 = V.svg('path', { 'class': 'f-accent' }, marks), mk2 = V.svg('path', { 'class': 'f-accent' }, marks);
+  var pts2 = P2.layer('pts');
+  var dP = XP.map(function () { return V.svg('circle', { r: 7, 'class': 'f-red s-surface', 'stroke-width': 1.5 }, pts2); });
+  var dN = XN.map(function () { return V.svg('circle', { r: 7, 'class': 'f-blue s-surface', 'stroke-width': 1.5 }, pts2); });
+  var cutH = V.svg('g', {}, P2.layer('cuth', true));
+  V.svg('circle', { r: 16, 'class': 'ring' }, cutH);
+  V.svg('rect', { x: -7, y: -7, width: 14, height: 14, rx: 3, 'class': 'f-accent' }, cutH);
+  var s2 = { t: 0, h: 1.2 };
+  function bestThreshold() {
+    var all = XP.map(function (x) { return [x, 1]; }).concat(XN.map(function (x) { return [x, -1]; })).sort(function (a, b) { return a[0] - b[0]; });
+    var best = all.length;
+    for (var k = 0; k <= all.length; k++) {
+      var e1 = 0, e2 = 0;
+      all.forEach(function (p, i) { var right = i >= k; if ((right ? 1 : -1) !== p[1]) e1++; if ((right ? -1 : 1) !== p[1]) e2++; });
+      best = Math.min(best, e1, e2);
+    }
+    return best;
+  }
+  var BEST2 = bestThreshold();
+  function draw2() {
+    var t = s2.t, h = s2.h;
+    parab.setAttribute('d', V.fnPath(function (x) { return t * x * x; }, P2.xs, P2.ys, -2.6, 2.6, 200));
+    XP.forEach(function (x, i) { V.attr(dP[i], { cx: P2.xs(x), cy: P2.ys(t * x * x) }); });
+    XN.forEach(function (x, i) { V.attr(dN[i], { cx: P2.xs(x), cy: P2.ys(t * x * x) }); });
+    V.attr(cutEl, { x1: P2.x0, x2: P2.x1, y1: P2.ys(h), y2: P2.ys(h) });
+    cutH.setAttribute('transform', 'translate(' + (P2.x1 - 20) + ',' + P2.ys(h) + ')');
+    var err = 0;
+    XP.forEach(function (x) { if (!(t * x * x < h)) err++; });
+    XN.forEach(function (x) { if (t * x * x < h) err++; });
+    var back = t > 0 ? Math.sqrt(h / t) : Infinity, vis = isFinite(back) && back < 2.6;
+    [mk1, mk2].forEach(function (m, k) {
+      m.style.display = vis ? '' : 'none';
+      if (vis) { var px = P2.xs(k ? back : -back), py = P2.y0; m.setAttribute('d', 'M' + px + ',' + (py - 2) + 'l-6,12h12z'); }
+    });
+    V.text('#v2-back', t === 0 ? (h > 0 ? 'everything +1' : 'everything −1') : '|x| < ' + V.fmt(back, 2));
+    V.text('#v2-err', err + ' of 12');
+    V.text('#v2-best', BEST2 + ' mistakes');
+    var el = V.$('#v2-verdict'), msg, cls = '';
+    if (t < 0.05) msg = 'Flat: the points all sit on one line. A straight cut through it is a single threshold, and no single threshold separates middle from ends.';
+    else if (err === 0) { msg = 'One straight cut in the lifted picture separates the classes perfectly. Back on the line it becomes two thresholds, |x| < ' + V.fmt(back, 2) + '.'; cls = 'good'; }
+    else msg = 'Lifted, but this cut still makes ' + err + ' mistake(s). Move the cut height.';
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  var t2 = V.bindSlider('#v2-t', { out: '#v2-t-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s2.t = v; draw2(); } });
+  var h2 = V.bindSlider('#v2-h', { out: '#v2-h-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s2.h = v; draw2(); } });
+  V.drag(cutH, {
+    svg: svg2, label: 'Cut line height. Drag up or down, or use arrow keys.', keyStep: 4,
+    getPos: function () { return { x: P2.x1 - 20, y: P2.ys(s2.h) }; },
+    onMove: function (p) { h2.set(V.clamp(Math.round(P2.ys.invert(p.y) * 20) / 20, 0, 4)); }
+  });
+  var TRY2 = { flat: [0, 1.2], lift: [1, 1.2], high: [1, 3] };
+  V.$$('[data-try2]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var p = TRY2[btn.getAttribute('data-try2')];
+      t2.set(p[0], true); h2.set(p[1], true); s2.t = p[0]; s2.h = p[1]; draw2();
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw2();
+
+  /* ================= VIZ 3: kernel SVM on rings ================= */
+  var rng = V.rng(11), X3 = [], Y3 = [];
+  for (var q = 0; q < 20; q++) {
+    var a1 = rng() * 2 * Math.PI, r1 = 1 + V.gauss(rng, 0, 0.15);
+    X3.push([r1 * Math.cos(a1), r1 * Math.sin(a1)]); Y3.push(1);
+    var a2 = rng() * 2 * Math.PI, r2 = 2.2 + V.gauss(rng, 0, 0.2);
+    X3.push([r2 * Math.cos(a2), r2 * Math.sin(a2)]); Y3.push(-1);
+  }
+  var svg3 = V.$('#v3-svg');
+  var W3 = 640, H3 = 400, M3 = { t: 16, r: 16, b: 36, l: 40 }, iw3 = W3 - M3.l - M3.r, ih3 = H3 - M3.t - M3.b;
+  var XR3 = 4.5, YR3 = XR3 * ih3 / iw3;
+  var P3 = V.plot(svg3, { w: W3, h: H3, m: M3, x: [-XR3, XR3], y: [-YR3, YR3] });
+  var heat3 = P3.layer('heat');
+  V.axes(P3.layer('axes', true), P3.xs, P3.ys, { xTicks: 8, yTicks: 5, grid: false, xLabel: 'x₁', yLabel: 'x₂' });
+  var marg3 = V.svg('path', { 'class': 'curve thin dashed s-ink2' }, P3.layer('m'));
+  var bd3 = V.svg('path', { 'class': 'curve s-ink' }, P3.layer('b'));
+  var sv3 = P3.layer('sv'), pts3 = P3.layer('pts');
+  X3.forEach(function (p, i) { V.svg('circle', { cx: P3.xs(p[0]), cy: P3.ys(p[1]), r: 5.5, 'class': (Y3[i] > 0 ? 'f-red' : 'f-blue') + ' s-surface', 'stroke-width': 1.2 }, pts3); });
+  var NX = 64, NY = 40, gx = V.linspace(P3.x0, P3.x1, NX + 1), gy = V.linspace(P3.y1, P3.y0, NY + 1), cells3 = [];
+  for (var j3 = 0; j3 < NY; j3++) for (var i3 = 0; i3 < NX; i3++) cells3.push(V.svg('rect', { x: gx[i3], y: gy[j3], width: gx[1] - gx[0] + 0.6, height: gy[1] - gy[0] + 0.6 }, heat3));
+  var s3 = { k: 'rbf', g: 1, C: 1, fit: null };
+  function kern3() {
+    if (s3.k === 'lin') return linK;
+    if (s3.k === 'poly') return function (p, r) { var d = linK(p, r) + 1; return d * d; };
+    var g = s3.g; return function (p, r) { var dx = p[0] - r[0], dy = p[1] - r[1]; return Math.exp(-g * (dx * dx + dy * dy)); };
+  }
+  function fit3() {
+    var K = kern3(), r = svmFit(X3, Y3, s3.C, K);
+    var sv = []; r.alpha.forEach(function (a, i) { if (a > 1e-7) sv.push(i); });
+    function dec(x) { var s = r.b; for (var k = 0; k < sv.length; k++) s += r.alpha[sv[k]] * Y3[sv[k]] * K(X3[sv[k]], x); return s; }
+    s3.fit = { dec: dec, sv: sv, alpha: r.alpha };
+    draw3();
+  }
+  function draw3() {
+    var f = s3.fit, vals = [];
+    for (var j = 0; j <= NY; j++) { vals.push([]); for (var i = 0; i <= NX; i++) vals[j].push(f.dec([P3.xs.invert(gx[i]), P3.ys.invert(gy[j])])); }
+    var ci = 0;
+    for (j = 0; j < NY; j++) for (i = 0; i < NX; i++) cells3[ci++].setAttribute('fill', heatColor((vals[j][i] + vals[j][i + 1] + vals[j + 1][i] + vals[j + 1][i + 1]) / 4));
+    bd3.setAttribute('d', contour(vals, gx, gy, 0));
+    marg3.setAttribute('d', contour(vals, gx, gy, 1) + contour(vals, gx, gy, -1));
+    V.clear(sv3);
+    f.sv.forEach(function (i) { V.svg('circle', { cx: P3.xs(X3[i][0]), cy: P3.ys(X3[i][1]), r: 10, 'class': 'f-none s-accent', 'stroke-width': 2 }, sv3); });
+    var ok = 0; X3.forEach(function (p, i) { if ((f.dec(p) >= 0 ? 1 : -1) === Y3[i]) ok++; });
+    V.text('#v3-sv', f.sv.length + ' of ' + X3.length);
+    V.text('#v3-acc', ok + ' / ' + X3.length);
+    var el = V.$('#v3-verdict'), msg, cls = '';
+    if (s3.k === 'lin') { msg = 'A straight line cannot separate rings: training accuracy is only ' + ok + '/' + X3.length + '.'; cls = 'bad'; }
+    else if (s3.k === 'poly') { msg = 'Degree-2 features include x₁² and x₂², so a flat cut in feature space is a closed curve here.'; cls = ok === X3.length ? 'good' : ''; }
+    else if (f.sv.length > 0.8 * X3.length && s3.g > 5) { msg = 'Very short reach: the boundary wraps around single points and almost every point is a support vector. This overfits.'; cls = 'bad'; }
+    else if (s3.g < 0.1) msg = 'Very long reach: every support vector influences the whole plane, so the boundary is smooth and close to simple shapes.';
+    else { msg = 'RBF: the decision value is a sum of bumps centred on the ' + f.sv.length + ' support vectors.'; cls = ok === X3.length ? 'good' : ''; }
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  var k3 = V.bindRadios('v3-k', function (v) { s3.k = v; V.$('#v3-g').disabled = v !== 'rbf'; fit3(); });
+  var g3 = V.bindSlider('#v3-g', { out: '#v3-g-out', fmt: function (v) { return V.num(Math.pow(10, v), 2); }, onInput: function (v) { s3.g = Math.pow(10, v); fit3(); } });
+  var C3 = V.bindSlider('#v3-c', { out: '#v3-c-out', fmt: function (v) { return V.num(Math.pow(10, v), 2); }, onInput: function (v) { s3.C = Math.pow(10, v); fit3(); } });
+  var TRY3 = { lin: ['lin', 0, 0], poly: ['poly', 0, 0], smooth: ['rbf', -1.5, 1], wild: ['rbf', 1.5, 3] };
+  V.$$('[data-try3]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var p = TRY3[btn.getAttribute('data-try3')];
+      k3.set(p[0], true); s3.k = p[0]; V.$('#v3-g').disabled = p[0] !== 'rbf';
+      g3.set(p[1], true); s3.g = Math.pow(10, p[1]);
+      C3.set(p[2], true); s3.C = Math.pow(10, p[2]);
+      fit3();
+      V.$('#viz3').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  s3.g = Math.pow(10, g3.get()); s3.C = Math.pow(10, C3.get());
+  fit3();
+  V.onTheme(draw3);
+})();
+/* ================= GO DEEPER: hard- and soft-margin steppers, kerb picture ================= */
+(function () {
+  'use strict';
+  /* ---- Example 1: six points ---- */
+  var POS = [[1, 2], [1, 4], [2, 3]], NEG = [[3, 2], [4, 1], [4, 3]], SV = [[2, 3], [3, 2]];
+  function street(P, w, b, g) {
+    // draw the line w·x + b = k for k = 0, ±1 across the plot box
+    [-1, 0, 1].forEach(function (k) {
+      var a = P.xs.domain, pts;
+      if (Math.abs(w[1]) > 1e-9) pts = [[a[0], (k - b - w[0] * a[0]) / w[1]], [a[1], (k - b - w[0] * a[1]) / w[1]]];
+      else { var x = (k - b) / w[0], d = P.ys.domain; pts = [[x, d[0]], [x, d[1]]]; }
+      V.svg('line', { x1: P.xs(pts[0][0]), y1: P.ys(pts[0][1]), x2: P.xs(pts[1][0]), y2: P.ys(pts[1][1]), 'class': k ? 'curve thin dashed s-muted' : 'curve s-violet' }, g);
+    });
+  }
+  function dots(P, g, pos, neg) {
+    pos.forEach(function (p) { V.svg('circle', { cx: P.xs(p[0]), cy: P.ys(p[1]), r: 5, 'class': 'f-red' }, g); });
+    neg.forEach(function (p) { V.svg('circle', { cx: P.xs(p[0]), cy: P.ys(p[1]), r: 5, 'class': 'f-blue' }, g); });
+  }
+  function rings(P, g, list) { list.forEach(function (p) { V.svg('circle', { cx: P.xs(p[0]), cy: P.ys(p[1]), r: 10, 'class': 'curve thin s-accent f-none' }, g); }); }
+
+  var A = V.plot(V.$('#ws1-svg'), { w: 320, h: 230, m: { t: 16, r: 12, b: 34, l: 32 }, x: [0, 5], y: [0, 5] });
+  V.axes(A.layer('axes', true), A.xs, A.ys, { xTicks: 5, yTicks: 5, xLabel: 'x₁', yLabel: 'x₂' });
+  var stA = A.layer('street'), ringA = A.layer('rings', true), newA = A.layer('new', true);
+  dots(A, A.layer('dots'), POS, NEG);
+  street(A, [-1, 1], 0, stA); rings(A, ringA, SV);
+  V.svg('circle', { cx: A.xs(3), cy: A.ys(5), r: 6, 'class': 'f-accent' }, newA);
+  V.svg('text', { x: A.xs(3) + 9, y: A.ys(5) + 14, 'class': 'lbl-sm', text: '(3, 5)' }, newA);
+  var CAP1 = ['guess: support vectors (2, 3) and (3, 2)', 'w = a(−1, 1)', 'double sum = ½‖w‖² = a²', 'a = 1, w* = (−1, 1)', 'boundary x₂ = x₁, b* = 0', 'all six points: y(wᵀx + b) ≥ 1', 'width 2/√2 ≈ 1.414', '(3, 5) scores 2: class +1'];
+  V.stepper('#ws1', { onStep: function (i) {
+    V.attr(ringA, { visibility: null });
+    V.attr(stA, { visibility: i >= 4 ? null : 'hidden' });
+    V.attr(newA, { visibility: i >= 7 ? null : 'hidden' });
+    V.text('#ws1-cap', CAP1[i]);
+  } });
+
+  /* ---- Example 2: soft margin with a stray ---- */
+  var N2 = [[0, 1], [0, -1], [3, 0]], P2 = [[4, 1], [4, -1]];
+  var B = V.plot(V.$('#ws2-svg'), { w: 320, h: 230, m: { t: 16, r: 12, b: 34, l: 32 }, x: [-1, 5], y: [-2, 2] });
+  V.axes(B.layer('axes', true), B.xs, B.ys, { xTicks: 6, yTicks: 4, xLabel: 'x₁', yLabel: 'x₂' });
+  var hard = B.layer('hard'), soft = B.layer('soft'), ringB = B.layer('rings', true);
+  street(B, [2, 0], -7, hard); street(B, [0.5, 0], -1, soft);
+  dots(B, B.layer('dots'), P2, N2);
+  V.svg('circle', { cx: B.xs(3), cy: B.ys(0), r: 10, 'class': 'curve s-accent f-none' }, ringB);
+  var CAP2 = ['hard margin: boundary x₁ = 3.5, width 1, cost 2', 'w = (8p − 3q, 0)', 'stray pays slack: q = C = 1/4', 'kerbs: b = −1, w₁ = 1/2', 'p = 5/32, a = 1/32, both in (0, C)', 'stray: ξ = 1.5, misclassified', 'soft margin: boundary x₁ = 2, cost 1/2', 'width 4 instead of 1', 'this answer holds for 0.1 ≤ C ≤ 0.5'];
+  V.stepper('#ws2', { onStep: function (i) {
+    V.attr(hard, { visibility: i === 0 || i >= 7 ? null : 'hidden' });
+    V.attr(hard, { opacity: i >= 7 ? 0.35 : null });
+    V.attr(soft, { visibility: i >= 3 ? null : 'hidden' });
+    V.attr(ringB, { visibility: i >= 2 ? null : 'hidden' });
+    V.text('#ws2-cap', CAP2[i]);
+  } });
+
+  /* ---- Mistake picture: kerb points that are not support vectors ---- */
+  var m = V.$('#mk1-svg');
+  V.attr(m, { viewBox: '0 0 420 170' });
+  var M = { xs: V.scale([0.2, 4.8], [120, 300]), ys: V.scale([0.6, 4.4], [160, 10]) };
+  var g = V.svg('g', {}, m);
+  street(M, [-1, 1], 0, g);
+  dots(M, g, POS, NEG); rings(M, g, SV);
+  [[1, 2], [4, 3]].forEach(function (p) { V.svg('text', { x: M.xs(p[0]) + (p[0] < 2 ? -12 : 12), y: M.ys(p[1]) + 4, 'text-anchor': p[0] < 2 ? 'end' : 'start', 'class': 'lbl-sm', text: 'on kerb, α = 0' }, g); });
+  V.svg('text', { x: M.xs(2) - 14, y: M.ys(3) - 6, 'text-anchor': 'end', 'class': 'lbl-sm', text: 'α = 1' }, g);
+  V.svg('text', { x: M.xs(3) + 14, y: M.ys(2) + 16, 'class': 'lbl-sm', text: 'α = 1' }, g);
+})();
+</script>
+</body>
+</html>

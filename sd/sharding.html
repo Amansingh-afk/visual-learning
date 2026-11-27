@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Partitioning and sharding · System design</title>
+<meta name="description" content="Partitioning and sharding for system design interviews: range vs hash, consistent hashing with virtual nodes, rebalancing and hot partitions.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+<style>
+svg .ring { fill: none; stroke: var(--line-strong); stroke-width: 1.5; }
+svg .ring-arc { fill: none; stroke: var(--accent); stroke-width: 7; stroke-linecap: round; opacity: 0.35; }
+svg .ring-key { fill: var(--ink-2); }
+svg .ring-key.moved { fill: var(--accent); }
+</style>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Partitioning and sharding</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · Fundamentals 6 of 10</p>
+  <h1>Partitioning and sharding</h1>
+  <p class="big-idea">Sharding is mostly one decision: <em>the partition key</em>. Choose it so that most queries touch one shard and no single key gets too much traffic; everything else is mechanics.</p>
+  <div class="hero-meta"><span>Concept question · ≈ 10 min of talk</span><span>Level: mid to senior</span><span>Uses: <a href="replication.html">replication</a>, <a href="kv-store.html">KV store</a>, <a href="chat.html">chat</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Your main table no longer fits on one machine. How do you partition it? Compare range and hash partitioning, explain consistent hashing, and tell me how you'd rebalance and deal with a hot partition.</p>
+    <p class="sd-q-meta">Comes up in every HLD question past a few TB or a few thousand writes a second, and as a standalone deep dive.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you pick the partition key from the access pattern, and know what queries become expensive?</li>
+      <li>Do you know why hash mod N fails on resize, and how consistent hashing, virtual nodes or fixed slots fix it?</li>
+      <li>Can you move data while serving traffic, and handle a celebrity key?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar" aria-label="Talk time for this topic, about 10 minutes">
+  <span class="sd-label"><span>Talk time</span><span>≈ 10 min</span></span>
+  <ol>
+    <li style="--m:1.5"><a href="#p-answer"><span class="tb-n">1</span><span class="tb-name">The answer</span><span class="tb-min">1.5</span></a></li>
+    <li style="--m:4.5"><a href="#p-how"><span class="tb-n">2</span><span class="tb-name">How it works</span><span class="tb-min">4.5</span></a></li>
+    <li style="--m:2"><a href="#p-use"><span class="tb-n">3</span><span class="tb-name">In a design</span><span class="tb-min">2</span></a></li>
+    <li style="--m:1"><a href="#p-compare"><span class="tb-n">4</span><span class="tb-name">Compare</span><span class="tb-min">1</span></a></li>
+    <li style="--m:1"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">In code</span><span class="tb-min">1</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. THE ANSWER ===================== -->
+<section class="phase" id="p-answer" aria-labelledby="h-answer">
+  <div class="phase-head"><span class="phase-tag">1 · The answer</span><h2 id="h-answer">The crisp version</h2><span class="phase-time">≈ 1.5 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I shard when one primary can't hold the data or the write rate, after I've scaled it up and moved reads to replicas. Sharding splits the rows across machines by a <strong>partition key</strong>, and I choose that key from the main query: if most requests are "get this user's things", the key is <code>user_id</code>, and each request touches one shard.</p>
+      <p>Two ways to map keys to partitions. <strong>Range</strong> partitioning keeps keys sorted, so range scans are cheap, but monotonically increasing keys like timestamps send every new write to the last partition. <strong>Hash</strong> partitioning spreads keys evenly, but a range of keys is scattered across all shards.</p>
+      <p>Then I need to map partitions to nodes in a way that survives adding nodes. <strong>Hash mod N</strong> moves about 90% of keys when N goes from 10 to 11. <span class="hl">Consistent hashing, or a fixed number of logical partitions, moves only about 1/N.</span> Finally, I watch for <strong>hot partitions</strong>, a single key with too much traffic, and split or cache them.</p>
+      <ul class="script">
+        <li>I'll partition by user ID with hashing into 256 logical shards, so a user's data lives together, load is even, and growing means moving whole shards.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Leading with the partition key, not the algorithm, shows you know where sharding projects succeed or fail.</li>
+        <li><b>Seniority signal</b>"Shard last": scale up, replicas and caching come first, because sharding makes joins, transactions and unique constraints harder.</li>
+        <li><b>Common mistake</b>Jumping to consistent hashing before saying what the key is.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. HOW IT WORKS ===================== -->
+<section class="phase" id="p-how" aria-labelledby="h-how">
+  <div class="phase-head"><span class="phase-tag">2 · How it works</span><h2 id="h-how">Mapping keys to nodes, rebalancing, hot keys</h2><span class="phase-time">≈ 4.5 min</span></div>
+
+  <figure class="sd-fig" data-stepper id="ring" aria-labelledby="ring-title">
+    <p class="sd-fig-title" id="ring-title">Consistent hashing, built up</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Consistent hashing ring diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 400" role="img" aria-label="A hash ring from 0 to 2 to the 64. Step 1: nodes A, B and C sit on the ring and six keys each belong to the first node clockwise from their hash. Step 2: a new node D is added between A and B; only the two keys in the arc between A and D move, from B to D. Step 3: each server owns four virtual nodes spread around the ring, which evens out the load.">
+      <circle class="ring" cx="210" cy="200" r="150"/>
+      <text class="sd-ts" x="210.0" y="24.0">0 = 2⁶⁴</text>
+      <path class="sd-arrow" d="M153.9 45.9 A164 164 0 0 1 266.1 45.9"/>
+      <text class="sd-ann" x="146" y="204">keys go clockwise</text>
+      <text class="sd-ann" x="146" y="222">to the next node</text>
+      <g data-only="1"><g class="sd-svc" transform="translate(269.0 59.099999999999994)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">A</text></g><g class="sd-svc" transform="translate(269.0 318.9)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">B</text></g><g class="sd-svc" transform="translate(45.5 209.9)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">C</text></g><circle class="ring-key" cx="339.9" cy="125.0" r="4.5"/><text class="sd-ts" x="313.9" y="144.0">k1→B</text><circle class="ring-key" cx="359.9" cy="194.8" r="4.5"/><text class="sd-ts" x="329.9" y="199.8">k2→B</text><circle class="ring-key" cx="337.2" cy="279.5" r="4.5"/><text class="sd-ts" x="311.8" y="267.6">k3→B</text><circle class="ring-key" cx="146.6" cy="335.9" r="4.5"/><text class="sd-ts" x="159.3" y="312.8">k4→C</text><circle class="ring-key" cx="80.1" cy="125.0" r="4.5"/><text class="sd-ts" x="106.1" y="144.0">k5→A</text><circle class="ring-key" cx="230.9" cy="51.5" r="4.5"/><text class="sd-ts" x="226.7" y="85.2">k6→A</text><g class="sd-note" transform="translate(452 60)"><rect width="400" height="80" rx="4"/><text x="10" y="20">A key belongs to the first node clockwise from hash(key).</text><text x="10" y="37">Each node owns the arc that ends at it: B owns (A, B].</text><text x="10" y="54">Compare hash mod N: going from 10 to 11 nodes</text><text x="10" y="71">moves about 10/11 = 91% of all keys.</text></g></g>
+      <g data-only="2"><path class="ring-arc" d="M285.0 70.1 A150 150 0 0 1 357.7 226.0"/><g class="sd-svc" transform="translate(269.0 59.099999999999994)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">A</text></g><g class="sd-svc" transform="translate(269.0 318.9)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">B</text></g><g class="sd-svc" transform="translate(45.5 209.9)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">C</text></g><g class="sd-svc focal" transform="translate(341.7 215.0)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">D</text></g><circle class="ring-key moved" cx="339.9" cy="125.0" r="4.5"/><text class="sd-ts" x="313.9" y="144.0">k1→D</text><circle class="ring-key moved" cx="359.9" cy="194.8" r="4.5"/><text class="sd-ts" x="329.9" y="199.8">k2→D</text><circle class="ring-key" cx="337.2" cy="279.5" r="4.5"/><text class="sd-ts" x="311.8" y="267.6">k3→B</text><circle class="ring-key" cx="146.6" cy="335.9" r="4.5"/><text class="sd-ts" x="159.3" y="312.8">k4→C</text><circle class="ring-key" cx="80.1" cy="125.0" r="4.5"/><text class="sd-ts" x="106.1" y="144.0">k5→A</text><circle class="ring-key" cx="230.9" cy="51.5" r="4.5"/><text class="sd-ts" x="226.7" y="85.2">k6→A</text><g class="sd-note" transform="translate(452 60)"><rect width="400" height="80" rx="4"/><text x="10" y="20">Add node D between A and B.</text><text x="10" y="37">Only keys in the arc (A, D] move, and only from B to D.</text><text x="10" y="54">Every other key stays where it was:</text><text x="10" y="71">about 1/N of keys move, not (N-1)/N.</text></g></g>
+      <g data-only="3"><g class="sd-svc focal" transform="translate(269.0 59.099999999999994)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">A0</text></g><g class="sd-svc focal" transform="translate(326.4 259.4)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">A1</text></g><g class="sd-svc focal" transform="translate(130.6 324.9)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">A2</text></g><g class="sd-svc focal" transform="translate(93.6 77.5)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">A3</text></g><g class="sd-svc" transform="translate(326.4 118.6)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">B0</text></g><g class="sd-svc" transform="translate(269.0 318.9)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">B1</text></g><g class="sd-svc" transform="translate(69.6 272.9)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">B2</text></g><g class="sd-svc" transform="translate(53.0 137.7)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">B3</text></g><g class="sd-svc" transform="translate(343.9 194.2)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">C0</text></g><g class="sd-svc" transform="translate(199.2 338.9)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">C1</text></g><g class="sd-svc" transform="translate(45.5 209.9)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">C2</text></g><g class="sd-svc" transform="translate(142.7 48.0)"><rect width="32" height="22" rx="5"/><text class="sd-t" x="16" y="15.5">C3</text></g><g class="sd-note" transform="translate(452 60)"><rect width="400" height="97" rx="4"/><text x="10" y="20">Virtual nodes: each server owns many points (128-256).</text><text x="10" y="37">Arcs average out, so load evens out: in the demo</text><text x="10" y="54">the spread drops from 53% to 5% (CV of keys per node).</text><text x="10" y="71">A new server takes a little from every server,</text><text x="10" y="88">and a bigger server simply gets more points.</text></g></g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="The ring"><b>The ring.</b> Hash nodes and keys into the same 64-bit space. A key belongs to the first node clockwise from its hash.</li>
+      <li data-title="Add a node"><b>Add a node.</b> D takes only the keys between A and D, all from B. With N nodes, adding one moves about 1/(N+1) of keys.</li>
+      <li data-title="Virtual nodes"><b>Virtual nodes.</b> With one point per server the arcs are very uneven. Many points per server (Cassandra uses 16 tokens by default today, 256 in older versions) average it out and let a new node take load from everyone.</li>
+    </ol>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Three ways to map partitions to nodes</h3>
+      <ul>
+        <li><strong>Consistent hashing with virtual nodes</strong>: as drawn. Used by Dynamo-style stores and by load balancers that want key affinity. The same walk clockwise gives the <strong>replica set</strong>: the next 3 distinct nodes.</li>
+        <li><strong>Many fixed logical partitions</strong>: create far more partitions than nodes, say 256 or 4,096, assign whole partitions to nodes, and move partitions, never keys. Redis Cluster has 16,384 hash slots; Kafka, Elasticsearch and Vitess work this way. This is my usual choice for a sharded SQL database: <code>shard = hash(user_id) % 256</code> never changes; only the partition-to-node map does.</li>
+        <li><strong>Directory</strong>: a lookup table from key or tenant to shard. Most flexible: a big tenant can get its own shard. But the directory must be highly available and is cached everywhere.</li>
+      </ul>
+      <p>Range-partitioned systems (Bigtable, HBase, Spanner, CockroachDB) use a fourth approach: <strong>split ranges automatically</strong> when they grow (CockroachDB splits at 512 MiB) or get hot, and move them between nodes.</p>
+
+      <h3>Rebalancing without downtime</h3>
+      <p>Moving a partition while it serves traffic is always the same four steps: <strong>copy a snapshot</strong> to the new node, <strong>stream the changes</strong> made since the snapshot (from the replication log or CDC), <strong>cut over</strong> with a write pause of a second or so while the last changes drain and the routing map flips, then <strong>delete</strong> the old copy after a safety period. I throttle the copy so it doesn't hurt live latency, and I don't rebalance automatically just because a node is briefly unreachable; a moving partition doubles the load on two nodes at the worst moment.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2.5 min</span></p>
+      <ul>
+        <li><b>Draw now</b>A circle, three dots A, B, C, one key with a clockwise arrow. Then add D and shade the arc that moves.</li>
+        <li><b>Seniority signal</b>Preferring fixed logical shards for SQL, and the copy-stream-cutover sequence for moving them.</li>
+        <li><b>Common mistake</b>Consistent hashing without virtual nodes: three nodes can easily own 60%, 30% and 10% of the ring.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Hot partitions</h3>
+      <p>Even hashing can't spread one key. A celebrity's posts, a viral product or a big tenant can push one partition past its limit: about 1,000 writes a second for a DynamoDB partition, or one Redis shard's 100,000 ops a second. The fixes depend on the direction:</p>
+      <ul>
+        <li><strong>Hot reads</strong>: cache them, in Redis and in-process, or add read replicas for that partition.</li>
+        <li><strong>Hot writes</strong>: <strong>salt</strong> the key. Write to <code>post:123#0</code> … <code>post:123#9</code> chosen at random, and read all 10 and merge. That multiplies the write ceiling by 10 and costs a 10-way read, so I only do it for keys I detect as hot.</li>
+        <li><strong>Monotonic keys</strong> on range partitions (timestamps, auto-increment IDs): prefix with a hash bucket or the entity ID, so writes spread, at the cost of range scans needing to fan out.</li>
+        <li><strong>One huge tenant</strong>: move it to a dedicated shard via the directory.</li>
+      </ul>
+
+      <h3>What gets harder after sharding</h3>
+      <p><strong>Secondary indexes</strong>: either <em>local</em> per shard, so writes stay local but a query by that attribute must scatter to every shard, or <em>global</em>, partitioned by the indexed value, so reads hit one shard but each write updates another shard, usually asynchronously (DynamoDB's global secondary indexes are eventually consistent). <strong>Joins and transactions across shards</strong>: avoid them by co-locating related data under the same key (a user's orders with the user), and use a saga when you can't. <strong>Unique constraints</strong> on a non-key column, like email, need their own table partitioned by that column.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Hot keys and cross-shard queries are what the interviewer probes next. Raising them first saves time.</li>
+        <li><b>Seniority signal</b>Salting with a number (10 ×), and local vs global secondary indexes.</li>
+        <li><b>Common mistake</b>Sharding by timestamp or auto-increment ID: all writes go to one shard.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. IN A DESIGN ===================== -->
+<section class="phase" id="p-use" aria-labelledby="h-use">
+  <div class="phase-head"><span class="phase-tag">3 · When I'd use it in a design</span><h2 id="h-use">Sizing the shards and choosing keys</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Say we have 20 TB of orders growing 5 TB a year, 30,000 writes a second at peak, and every query is per customer.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Assumptions: one shard node holds about 2 TB comfortably (data plus indexes, room for compaction and growth) and takes about 5,000 writes a second; 3-year horizon; 256 logical shards.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Data in 3 years</td><td>20 TB + 3 × 5 TB</td><td>35 TB</td></tr>
+            <tr><td>Nodes by size</td><td>35 TB ÷ 2 TB</td><td>18</td></tr>
+            <tr><td>Nodes by writes</td><td>30,000 ÷ 5,000</td><td>6</td></tr>
+            <tr class="total"><td>Primary nodes (max of the two)</td><td>max(18, 6)</td><td>18</td></tr>
+            <tr><td>Logical shards per node</td><td>256 ÷ 18</td><td>≈ 14</td></tr>
+            <tr><td>Data per logical shard</td><td>35 TB ÷ 256</td><td>≈ 137 GB</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>So size drives it, not writes. 256 logical shards of about 137 GB each are small enough to move in under an hour, and let me grow to 256 nodes without changing the hash. Each shard is a leader with a sync standby, so 18 primaries means 36 database nodes plus replicas.</p>
+      <p>Keys I'd choose elsewhere: chat messages by <code>(chat_id)</code> with time as the sort key, bucketed by month for very large chats; a URL shortener by short key, hashed; a multi-tenant SaaS by <code>tenant_id</code> with a directory for the largest tenants; a time-series store by <code>(metric_id, day)</code>.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Shard count from both size and write rate, then picking the larger, is a quick, checkable argument.</li>
+        <li><b>Draw now</b><code>shard = hash(customer_id) % 256 → map → node</code>, with the map box labelled "etcd / config".</li>
+        <li><b>Seniority signal</b>Logical shards sized to be movable quickly.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. COMPARE ===================== -->
+<section class="phase" id="p-compare" aria-labelledby="h-compare">
+  <div class="phase-head"><span class="phase-tag">4 · Compare</span><h2 id="h-compare">Side by side</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Partitioning schemes. The accent row is my default for a sharded relational database.</caption>
+      <thead><tr><th scope="col">Scheme</th><th scope="col">Even load</th><th scope="col">Range scans</th><th scope="col">Adding a node moves</th><th scope="col">Examples</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Range</th><td><span class="mark meh">Needs splits</span>; hot tail for monotonic keys</td><td><span class="mark good">Cheap</span></td><td>Split ranges only</td><td>Bigtable, HBase, Spanner, CockroachDB</td></tr>
+        <tr><th scope="row">Hash mod N</th><td><span class="mark good">Yes</span></td><td><span class="mark bad">Scatter</span></td><td><span class="mark bad">≈ (N-1)/N of keys</span></td><td>Naive app sharding</td></tr>
+        <tr><th scope="row">Consistent hashing + vnodes</th><td><span class="mark good">Yes</span></td><td><span class="mark bad">Scatter</span></td><td><span class="mark good">≈ 1/N of keys</span></td><td>Cassandra, Dynamo, ScyllaDB</td></tr>
+        <tr class="pick"><th scope="row">Fixed logical shards</th><td><span class="mark good">Yes</span></td><td><span class="mark bad">Scatter</span></td><td><span class="mark good">Whole shards, chosen</span></td><td>Redis Cluster, Kafka, Vitess, Elasticsearch</td></tr>
+        <tr><th scope="row">Directory</th><td><span class="mark meh">As managed</span></td><td>Per tenant</td><td><span class="mark good">Anything you choose</span></td><td>Multi-tenant SaaS shard maps</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="beat">
+    <div class="say">
+      <p>Fixed logical shards are my default because they make growth a matter of moving whole shards, chosen and throttled, without ever changing the hash function.</p>
+      <p>One limit: <code>hash % 256</code> cannot split a single logical shard that grows too big or too hot. So the router checks a small <strong>directory of overrides</strong> first: shard 17 can split into 17a and 17b by the next bit of the hash, and only those keys move. The other way is to start with 4,096 logical shards, so no single one ever gets big; the map is still tiny.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Write the mapping as two steps: key → logical shard (fixed) → node (a map you can change).</li>
+        <li><b>Seniority signal</b>Knowing which real systems use which scheme, and why range systems split automatically.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. IN CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · In code</span><h2 id="h-code">Measuring key movement and load spread</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The claims above, measured on 100,000 keys: mod N moves 91% of keys from 10 to 11 nodes, the ring about 9%. Virtual nodes cut the load spread from about 53% to 5%. Jump consistent hash gets near-perfect balance with no table at all, but only for numbered buckets you add at the end.</p>
+      <p class="stage">The ring you would write on a board; the file below measures mod N, the ring and jump hash. (about 11 lines with bisect.)</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard: <code>ring_core.py</code> · runnable</figcaption>
+        <pre><code>import bisect
+import hashlib
+
+
+def h(s: str) -&gt; int:
+    return int.from_bytes(hashlib.md5(s.encode()).digest()[:8], "big")
+
+
+class Ring:
+    def __init__(self, nodes, vnodes=256):
+        self.points = sorted((h(f"{n}#{i}"), n) for n in nodes for i in range(vnodes))
+        self.hashes = [p for p, _ in self.points]
+
+    def node_for(self, key: str) -&gt; str:
+        i = bisect.bisect(self.hashes, h(key)) % len(self.points)   # first point clockwise
+        return self.points[i][1]
+
+
+if __name__ == "__main__":
+    keys = [f"user:{i}" for i in range(20_000)]
+    before = Ring(["a", "b", "c"])
+    after = Ring(["a", "b", "c", "d"])
+    moved = sum(before.node_for(k) != after.node_for(k) for k in keys) / len(keys)
+    assert 0.18 &lt; moved &lt; 0.32                       # about 1/4 moves, not ~3/4</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>ring.py · runnable: <code>python3 ring.py</code> (takes a few seconds)</figcaption>
+        <pre><code>"""Partitioning schemes measured: hash mod N, a consistent-hash ring with virtual nodes,
+and jump consistent hash. How many keys move when a node is added, and how even is the load?"""
+from __future__ import annotations
+
+import bisect
+import hashlib
+import statistics
+from collections import Counter
+
+
+def h64(s: str) -&gt; int:
+    return int.from_bytes(hashlib.blake2b(s.encode(), digest_size=8).digest(), "big")
+
+
+def mod_n(key: str, n: int) -&gt; int:
+    return h64(key) % n
+
+
+class HashRing:
+    """Consistent hashing: each node owns many points (vnodes) on a 64-bit ring;
+    a key belongs to the first point clockwise from hash(key)."""
+
+    def __init__(self, nodes: list[str], vnodes: int = 128) -&gt; None:
+        self.vnodes = vnodes
+        self._points: list[int] = []
+        self._owner: dict[int, str] = {}
+        for n in nodes:
+            self.add(n)
+
+    def add(self, node: str) -&gt; None:
+        for i in range(self.vnodes):
+            p = h64(f"{node}#{i}")
+            bisect.insort(self._points, p)
+            self._owner[p] = node
+
+    def remove(self, node: str) -&gt; None:
+        self._points = [p for p in self._points if self._owner[p] != node]
+        self._owner = {p: o for p, o in self._owner.items() if o != node}
+
+    def node_for(self, key: str) -&gt; str:
+        i = bisect.bisect(self._points, h64(key)) % len(self._points)   # wrap around
+        return self._owner[self._points[i]]
+
+    def replicas_for(self, key: str, n: int) -&gt; list[str]:
+        """Walk clockwise collecting n distinct nodes: the preference list for replication."""
+        out: list[str] = []
+        i = bisect.bisect(self._points, h64(key))
+        while len(out) &lt; n:
+            node = self._owner[self._points[i % len(self._points)]]
+            if node not in out:
+                out.append(node)
+            i += 1
+        return out
+
+
+def jump_hash(key: int, buckets: int) -&gt; int:
+    """Jump consistent hash (Lamping &amp; Veach): no table, O(log n), only for numbered buckets."""
+    b, j = -1, 0
+    while j &lt; buckets:
+        b = j
+        key = (key * 2862933555777941757 + 1) &amp; 0xFFFFFFFFFFFFFFFF
+        j = int((b + 1) * ((1 &lt;&lt; 31) / ((key &gt;&gt; 33) + 1)))
+    return b
+
+
+def moved(before: dict[str, object], after: dict[str, object]) -&gt; float:
+    return sum(before[k] != after[k] for k in before) / len(before)
+
+
+def spread(assign: dict[str, object]) -&gt; float:
+    """Coefficient of variation of keys per node: 0 = perfectly even."""
+    counts = list(Counter(assign.values()).values())
+    return statistics.pstdev(counts) / statistics.mean(counts)
+
+
+if __name__ == "__main__":
+    keys = [f"user:{i}" for i in range(100_000)]
+    nodes = [f"node{i}" for i in range(10)]
+
+    m10 = {k: mod_n(k, 10) for k in keys}
+    m11 = {k: mod_n(k, 11) for k in keys}
+    print(f"mod N, 10 -&gt; 11 nodes: {moved(m10, m11):.0%} of keys move")
+    assert moved(m10, m11) &gt; 0.85                      # about 10/11 = 91%
+
+    ring = HashRing(nodes, vnodes=128)
+    r10 = {k: ring.node_for(k) for k in keys}
+    ring.add("node10")
+    r11 = {k: ring.node_for(k) for k in keys}
+    print(f"ring,  10 -&gt; 11 nodes: {moved(r10, r11):.1%} of keys move (ideal 1/11 = 9.1%)")
+    assert 0.06 &lt; moved(r10, r11) &lt; 0.12
+    assert all(r11[k] == "node10" for k in keys if r10[k] != r11[k])   # keys only move TO the new node
+
+    few = HashRing(nodes, vnodes=1)
+    many = HashRing(nodes, vnodes=256)
+    cv_few = spread({k: few.node_for(k) for k in keys})
+    cv_many = spread({k: many.node_for(k) for k in keys})
+    print(f"load spread (CV): 1 vnode/node = {cv_few:.2f}, 256 vnodes/node = {cv_many:.2f}")
+    assert cv_many &lt; 0.1 &lt; cv_few
+
+    prefs = ring.replicas_for("user:42", 3)
+    assert len(set(prefs)) == 3 and prefs[0] == ring.node_for("user:42")
+
+    j10 = {k: jump_hash(h64(k), 10) for k in keys}
+    j11 = {k: jump_hash(h64(k), 11) for k in keys}
+    print(f"jump,  10 -&gt; 11 buckets: {moved(j10, j11):.1%} move, CV = {spread(j11):.3f}")
+    assert 0.08 &lt; moved(j10, j11) &lt; 0.10 and spread(j11) &lt; 0.03
+    print("ok")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>A ring is about 20 lines with <code>bisect</code>. Being able to write it is a common follow-up.</li>
+        <li><b>Also mention</b>Rendezvous (highest random weight) hashing: score every node per key, take the top; no ring, O(N) per lookup, fine for tens of nodes.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How does a request find the right shard?</summary><div class="ans"><p>Three options. A routing layer, such as Vitess's VTGate or a proxy, that holds the shard map. A smart client library that caches the map and refreshes on a "wrong shard" error, like Redis Cluster's MOVED redirects. Or any node accepts the request and forwards it, as in Cassandra. The map itself lives in a consensus store such as etcd or ZooKeeper.</p></div></details>
+    <details><summary>How do you run a query across all shards, like "top 10 products by sales"?</summary><div class="ans"><p>Scatter-gather: each shard computes its own top 10, and the coordinator merges them. Latency is set by the slowest shard, so with 256 shards I'd rather precompute it: stream sales events into an aggregate store or the warehouse, and serve the top 10 from there.</p></div></details>
+    <details><summary>How do you generate unique IDs across shards?</summary><div class="ans"><p>Not with auto-increment per shard. A Snowflake-style 64-bit ID: 41 bits of milliseconds, 10 bits of worker ID, 12 bits of sequence, so 4,096 IDs per millisecond per worker, sortable by time. Some designs also embed the logical shard number in the ID, so a lookup by ID can route without a directory.</p></div></details>
+    <details><summary>What if you chose the wrong partition key?</summary><div class="ans"><p>It's expensive to change: every row moves. I'd build the new layout alongside: dual-write to the old and new tables, backfill the new one from a snapshot, verify by comparing reads, switch reads, then stop the old writes. It's weeks of work, which is why the key gets real thought at design time.</p></div></details>
+    <details><summary>Consistent hashing or jump hash?</summary><div class="ans"><p>Jump hash is tiny, needs no memory, and balances almost perfectly, but buckets are numbered 0 to n-1 and you can only add or remove at the end. That suits a fixed pool of shards, such as logical partitions. A ring handles arbitrary named nodes joining and leaving, and weights, which suits a cluster of servers.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We'll shard the database."</p><p class="yes">"I'll shard by customer_id, so every query in our list hits one shard: 256 logical shards on 18 nodes."</p></li>
+    <li><p class="no">"Use consistent hashing so it scales."</p><p class="yes">"Consistent hashing with 256 virtual nodes per server, so adding a server moves about 1/N of keys and load stays within about 5%."</p></li>
+    <li><p class="no">"Shard by created_at so we can query by date."</p><p class="yes">"Time as the sort key within a customer partition; a timestamp as the partition key would put every new write on one shard."</p></li>
+    <li><p class="no">"The hot key is fine, we have many shards."</p><p class="yes">"One key can't use more than one shard, so I'll salt that key into 10 sub-keys for writes and cache it for reads."</p></li>
+    <li><p class="no">"We'll rebalance when needed."</p><p class="yes">"Rebalancing moves whole 137 GB shards: snapshot, stream changes, a one-second cutover, throttled to protect latency."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Shard last, and choose the partition key from the main query so most requests touch one shard.</li>
+      <li>Range partitioning keeps scans cheap but hot-spots monotonic keys; hash partitioning spreads load but scatters ranges.</li>
+      <li>Hash mod N moves about 90% of keys on resize; consistent hashing with virtual nodes or fixed logical shards moves about 1/N.</li>
+      <li>Rebalance by copying a snapshot, streaming changes and cutting over in about a second, throttled.</li>
+      <li>Hot keys get caching for reads and salting for writes; cross-shard joins, indexes and uniqueness need co-location or extra tables.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="replication.html"><small>← Previous</small><span class="title">Replication</span></a>
+  <a class="next" href="cap-consistency.html"><small>Next →</small><span class="title">CAP, PACELC and consistency</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

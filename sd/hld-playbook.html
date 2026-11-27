@@ -1,0 +1,538 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HLD playbook · System design</title>
+<meta name="description" content="How to run a 45-60 minute system design (HLD) interview: what to say minute by minute, how to drive, estimate, handle unknowns and pushback, and what each level is graded on.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">HLD playbook</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · Start here 1 of 2</p>
+  <h1>How to run a system design interview</h1>
+  <p class="big-idea">The round is graded on <em>how you reason under ambiguity</em>, not on whether you guess the interviewer's favourite architecture. A fixed eight-phase plan lets you spend your thinking on the problem, not on what to do next.</p>
+  <div class="hero-meta"><span>Covers 45- and 60-minute rounds</span><span>For mid, senior and staff levels</span><span>Read before any HLD question page</span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question you are really asking</span>
+    <p class="sd-q-text">I have 45 minutes and a one-line prompt like "design a chat app". How do I run the round so that I come across as the senior engineer I am?</p>
+    <p class="sd-q-meta">The answer below is written as the method in my own words, with the exact lines I say at each phase.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What every HLD round is really testing</span>
+    <ul>
+      <li><strong>Problem framing</strong>: do you find the requirements that matter and turn them into numbers?</li>
+      <li><strong>Design judgement</strong>: can you build a simple design that works, then find and fix its weakest point?</li>
+      <li><strong>Trade-off talk</strong>: do you name alternatives, pick one, and say what it costs?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min (60-min plan below)</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements: find the one that hurts</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I never start drawing. The prompt is vague on purpose: the interviewer wants to see whether I find out what matters. I open with one sentence that says what I'm about to do:</p>
+      <ul class="script">
+        <li>Before I draw anything, I'd like to pin down what we're building and how big it is. I'll propose some numbers; correct me if they're off.</li>
+      </ul>
+      <p>Then I split requirements into two lists and number them, so I can point back later.</p>
+      <p><strong>Functional</strong>: the 3-5 things a user can do. I name them as verbs ("send a message", "see a feed") and say out loud what I'm leaving out, so scope is a decision, not an accident.</p>
+      <p><strong>Non-functional</strong>: this is where the design comes from. I go through the same checklist every time:</p>
+      <ul class="req">
+        <li><b>Scale</b> Users (DAU), actions per user per day, read/write ratio, data size per item.</li>
+        <li><b>Latency</b> Which call is user-facing, and its target: "p99 under 200 ms for the feed".</li>
+        <li><b>Availability</b> 99.9% (8.8 h down a year) vs 99.99% (53 min). Not every path needs the same.</li>
+        <li><b>Consistency</b> Where must reads see the latest write (money, inventory), and where is "a few seconds late" fine (likes, feeds)?</li>
+        <li><b>Durability</b> Can we ever lose an acknowledged write? Payments and messages: no. Analytics: some.</li>
+        <li><b>Other</b> Multi-region? Privacy or compliance? Cost limits? Mobile clients on bad networks?</li>
+      </ul>
+      <p>I finish by naming the hard part:</p>
+      <ul class="script">
+        <li>So the hard requirement here is <span class="hl">delivering every message exactly once, in order, to devices that are often offline</span>. Throughput is moderate. I'll design around that.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Proposing numbers ("I'll assume 100 M DAU") is faster than asking, and shows you know what normal looks like.</li>
+        <li><b>Draw now</b>Two columns, numbered: F1-F4, N1-N6. Leave them on the board all round.</li>
+        <li><b>Seniority signal</b>Different targets for different paths (99.99% reads, 99.9% writes) and naming the one hard requirement.</li>
+        <li><b>Common mistake</b>Spending 12 minutes here, or skipping it entirely. Five minutes, then move.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity: five numbers, each driving a decision</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I estimate only what changes the design: <strong>peak QPS for reads and writes, storage over the retention period, the hot working set, and bandwidth</strong>. I always say the decision each number leads to.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>The template, with an example: 50 M DAU, 2 posts per user per day, 50 reads per post, 1 KB per record, 5 years, peak = 3 × average, 3 replicas.</caption>
+          <thead><tr><th scope="col">Step</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Writes per second</td><td>50 M × 2 ÷ 86,400</td><td>≈ 1,160 /s</td></tr>
+            <tr><td>Peak writes</td><td>1,160 × 3</td><td>≈ 3,500 /s</td></tr>
+            <tr><td>Reads per second, peak</td><td>1,160 × 50 × 3</td><td>≈ 174,000 /s</td></tr>
+            <tr><td>New data per day</td><td>100 M × 1 KB</td><td>100 GB</td></tr>
+            <tr><td>Storage</td><td>100 GB × 365 × 5 × 3</td><td>≈ 550 TB</td></tr>
+            <tr><td>Peak egress</td><td>174,000 × 1 KB</td><td>≈ 174 MB/s</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Then I translate, out loud:</p>
+      <ul class="script">
+        <li>3,500 writes a second fits one well-tuned relational primary, so I won't shard for writes on day one. 174,000 reads a second does not, so reads come from a cache and replicas. 550 TB is too much for one machine, so the data is partitioned from the start.</li>
+      </ul>
+      <p>Mental shortcuts I use: a day is about 10<sup>5</sup> seconds, so <strong>1 million a day ≈ 12 a second</strong>. 100 M a day ≈ 1,200 a second. Peak is 2-5 × average. And I keep a few capacity rules of thumb in my head, always stated as assumptions:</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <caption>Order-of-magnitude numbers. Real values depend on hardware and payload; say "roughly" and move on.</caption>
+          <thead><tr><th scope="col">Thing</th><th scope="col">Rough number</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Main memory read</th><td>≈ 100 ns</td></tr>
+            <tr><th scope="row">SSD random read</th><td>≈ 16-100 µs</td></tr>
+            <tr><th scope="row">Round trip in one data centre</th><td>≈ 0.5 ms</td></tr>
+            <tr><th scope="row">Cross-continent round trip</th><td>≈ 60-150 ms</td></tr>
+            <tr><th scope="row">Stateless app server, simple requests</th><td>1,000-10,000 /s</td></tr>
+            <tr><th scope="row">Redis node, simple GET/SET</th><td>≈ 100,000 /s</td></tr>
+            <tr><th scope="row">Relational primary, simple writes</th><td>≈ 5,000-10,000 /s as a conservative planning number; tuned Postgres or MySQL on NVMe with batching and group commit does several times that</td></tr>
+            <tr><th scope="row">Kafka partition, sustained</th><td>≈ 10 MB/s comfortably</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>estimate.py · the template as code · <code>python3 estimate.py</code></figcaption>
+        <pre><code>"""Back-of-envelope template: fill in five assumptions, read off the sizing."""
+from dataclasses import dataclass
+
+DAY = 86_400                     # seconds; say "about 10^5" out loud
+
+
+@dataclass
+class Assumptions:
+    dau: float                   # daily active users
+    writes_per_user: float       # creates per user per day
+    read_write_ratio: float      # reads per write
+    bytes_per_record: int        # payload + metadata + index overhead
+    years: int = 5
+    peak_factor: float = 3.0     # peak / average
+    replicas: int = 3
+
+
+def human(n: float, unit: str = "") -&gt; str:
+    for size, suffix in ((1e15, "P"), (1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k")):
+        if n &gt;= size:
+            return f"{n / size:,.1f} {suffix}{unit}"
+    return f"{n:,.0f} {unit}"
+
+
+def estimate(a: Assumptions) -&gt; dict[str, str]:
+    writes = a.dau * a.writes_per_user / DAY
+    reads = writes * a.read_write_ratio
+    stored = a.dau * a.writes_per_user * 365 * a.years * a.bytes_per_record
+    return {
+        "write QPS (avg / peak)": f"{writes:,.0f} / {writes * a.peak_factor:,.0f}",
+        "read QPS (avg / peak)": f"{reads:,.0f} / {reads * a.peak_factor:,.0f}",
+        "new data per day": human(a.dau * a.writes_per_user * a.bytes_per_record, "B"),
+        f"storage, {a.years} y x {a.replicas} replicas": human(stored * a.replicas, "B"),
+        "read egress at peak": human(reads * a.peak_factor * a.bytes_per_record, "B/s"),
+    }
+
+
+if __name__ == "__main__":
+    # A photo-sharing feed: 50 M DAU, 2 posts each a day, 50 reads per post, 1 KB metadata
+    for k, v in estimate(Assumptions(50e6, 2, 50, 1_000)).items():
+        print(f"{k:32} {v}")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>Numbers with no decision attached are wasted minutes. "So we need a cache" is the point.</li>
+        <li><b>Draw now</b>A 5-row table in a corner. Keep it; refer to it in deep dives.</li>
+        <li><b>Seniority signal</b>Peak vs average, replication, and knowing when a single machine is enough ("I won't shard for 3,500 writes").</li>
+        <li><b>Common mistake</b>Precise arithmetic. Round to one significant figure; nobody grades the third digit.</li>
+        <li><b>If told to skip</b>Some interviewers say "skip estimates". Then give two numbers in one sentence (peak QPS, total storage) and move on.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">API: one line per call</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The API fixes the contract before the boxes. I write one line per functional requirement, with the details that show production experience:</p>
+      <ul>
+        <li><strong>Pagination</strong> by cursor, not offset, for any list: <code>GET /v1/feed?cursor=…&amp;limit=20</code>.</li>
+        <li><strong>Idempotency keys</strong> on every create that a client may retry: payments, orders, messages.</li>
+        <li><strong>Protocol</strong> chosen for the traffic: REST for request/response, WebSocket or SSE for server push, gRPC between internal services.</li>
+        <li><strong>Who calls it</strong>: auth on every call, and rate limits per user or per API key.</li>
+      </ul>
+      <ul class="script">
+        <li>I'll keep the API small: four calls. Create takes an idempotency key because mobile clients retry on timeouts.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Draw now</b>4-6 lines: method, path, key params, response. No JSON bodies on a whiteboard.</li>
+        <li><b>Seniority signal</b>Cursor pagination, idempotency, push vs pull, each in one phrase.</li>
+        <li><b>Common mistake</b>Designing 15 endpoints. Only the ones the functional list needs.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Data model: from access patterns to a store</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I list the main entities and, more important, the <strong>queries</strong>: "get messages of a conversation, newest first", "get user by id". The query decides the partition key and the store, not the other way round.</p>
+      <ul class="script">
+        <li>The hot query is "last 50 messages of a conversation", so the partition key is conversation id and the clustering key is message id descending. That's a natural fit for a wide-column store like Cassandra. Users and groups are small and relational, so they stay in Postgres.</li>
+      </ul>
+      <p>My default choice, stated with its reason: <strong>relational</strong> (Postgres, MySQL) when I need transactions, constraints or flexible queries; <strong>key-value or wide-column</strong> (DynamoDB, Cassandra) for huge, simple, partitionable access; <strong>document</strong> stores for nested data read as one unit; <strong>object storage</strong> (S3-style) for blobs, with only metadata in a database; a <strong>search index</strong> (Elasticsearch, OpenSearch) for text search, fed from the main store.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Draw now</b>2-4 table boxes with the primary key underlined and the partition key marked.</li>
+        <li><b>Seniority signal</b>Choosing the partition key from the hot query, and keeping two stores when the data has two shapes.</li>
+        <li><b>Common mistake</b>"NoSQL because it scales" with no access pattern. Or a full ER diagram with 12 tables.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture: simplest working design first</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>I draw the simplest design that meets the functional requirements, walk one request through it, and only then add parts, each with the requirement that forces it. Almost every design grows in the same order, so I can draw these quickly:</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="skeleton" aria-labelledby="skel-title">
+    <p class="sd-fig-title" id="skel-title">The usual order in which a design grows</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 340" role="img" aria-label="A generic web architecture: clients reach a load balancer, then stateless app services, which use a database with replicas, a cache, a queue feeding workers, and a CDN in front for static content.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 150)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Clients</text><text class="sd-ts" x="52" y="40">web · mobile</text></g>
+        <g class="sd-lb" transform="translate(160 150)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Load balancer</text><text class="sd-ts" x="60" y="40">L7 · health checks</text></g>
+        <g class="sd-svc focal" transform="translate(320 150)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">App services</text><text class="sd-ts" x="70" y="40">stateless · N copies</text></g>
+        <path class="sd-arrow" d="M120 176 H160"/>
+        <path class="sd-arrow" d="M280 176 H320"/>
+        <g class="sd-num" transform="translate(140 164)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(300 164)"><circle r="9"/><text>2</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-store" transform="translate(720 126)"><path d="M0 12 V88 A64 12 0 0 0 128 88 V12"/><ellipse cx="64" cy="12" rx="64" ry="12"/><text class="sd-t" x="64" y="52">Database</text><text class="sd-ts" x="64" y="68">primary + replicas</text><text class="sd-ts" x="64" y="82">partitioned by key</text></g>
+        <path class="sd-arrow" d="M460 176 H720"/>
+        <text class="sd-elabel mid" x="590" y="168">reads + writes</text>
+        <g class="sd-num" transform="translate(490 176)"><circle r="9"/><text>3</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-cache" transform="translate(520 40)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Cache</text><text class="sd-ts" x="70" y="40">Redis · hot reads</text></g>
+        <path class="sd-arrow" d="M420 150 V66 H520"/>
+        <text class="sd-elabel start" x="428" y="110">read first</text>
+      </g>
+      <g data-step="4">
+        <g class="sd-queue" transform="translate(520 260)"><rect width="140" height="44" rx="6"/><line x1="112" y1="8" x2="112" y2="36"/><line x1="122" y1="8" x2="122" y2="36"/><line x1="132" y1="8" x2="132" y2="36"/><text class="sd-t" x="56" y="20">Queue / log</text><text class="sd-ts" x="56" y="35">Kafka · SQS</text></g>
+        <g class="sd-svc" transform="translate(720 256)"><rect width="128" height="52" rx="6"/><text class="sd-t" x="64" y="23">Workers</text><text class="sd-ts" x="64" y="40">async jobs</text></g>
+        <path class="sd-arrow async" d="M420 202 V282 H520"/>
+        <text class="sd-elabel start" x="428" y="248">events</text>
+        <path class="sd-arrow async" d="M660 282 H720"/>
+        <path class="sd-arrow" d="M784 256 V226"/>
+      </g>
+      <g data-step="5">
+        <g class="sd-ext" transform="translate(160 40)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">DNS · CDN</text><text class="sd-ts" x="60" y="40">static · edge cache</text></g>
+        <path class="sd-arrow" d="M68 150 V66 H160"/>
+        <text class="sd-elabel start" x="76" y="110">assets</text>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="The request path"><b>The request path.</b> Clients → load balancer → stateless services. "Stateless" is the word that lets me add servers freely; session state goes to a store or a token.</li>
+      <li data-title="A database"><b>A database</b> chosen in phase 4. Add read replicas when reads dominate, partitioning when data or writes outgrow one machine.</li>
+      <li data-title="A cache"><b>A cache</b> when the read QPS from phase 2 is too high for the database, or latency needs memory speed. Say the pattern: cache-aside, TTL, invalidation.</li>
+      <li data-title="A queue and workers"><b>A queue and workers</b> for anything slow, bursty or not needed in the response: fan-out, notifications, media processing, analytics.</li>
+      <li data-title="CDN and edge"><b>CDN and edge</b> for static and cacheable content close to users. Often the cheapest big win.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Once it's drawn, I walk one request end to end, following the numbers on the arrows:</p>
+      <ul class="script">
+        <li>Let me trace a read. The client hits the load balancer (1), which picks a healthy app server (2). It checks the cache, and on a miss reads the replica (3), fills the cache and returns. That's two network hops on a hit, so we're well inside the 200 ms budget.</li>
+      </ul>
+      <p>Then I check the design against the non-functional list, one by one: "N2 latency: met by the cache. N3 availability: every box has at least two copies across zones."</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>A traced request proves the design works. Checking against N1-N6 proves it meets the brief.</li>
+        <li><b>Draw now</b>Boxes left to right in request order. Number the hot path. Dashed lines for async.</li>
+        <li><b>Seniority signal</b>Every box is justified by a requirement or a number. Nothing is there "because big companies have it".</li>
+        <li><b>Common mistake</b>Starting with microservices, Kubernetes and a service mesh. Start with one service; split only where load or ownership differ.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">Deep dives: pick the hard parts yourself</h2><span class="phase-time">min 25-38</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>This is where the level is decided. I choose 2-3 topics where the design can really fail and offer them:</p>
+      <ul class="script">
+        <li>I think the hard parts are fan-out for users with millions of followers, and keeping the feed cache consistent with deletes. Shall I start with fan-out, or is there something you'd rather see?</li>
+      </ul>
+      <p>To find them I ask three questions: <strong>where is the hot path</strong> (the call at the highest QPS), <strong>where is the correctness boundary</strong> (where two writers can conflict, or money or inventory can go wrong), and <strong>what breaks first as load grows 10 ×</strong>.</p>
+      <p>Each deep dive follows the same four beats, about 4 minutes each:</p>
+      <ol class="steps">
+        <li><strong>The problem, with a number.</strong> "A celebrity post would write to 50 million timelines: at 10 µs a write that is over 8 minutes of work for one post."</li>
+        <li><strong>Two or three options.</strong> Named properly: fan-out on write, fan-out on read, hybrid.</li>
+        <li><strong>A pick, with the reason.</strong> "Hybrid: push for normal users, pull for accounts above 100k followers."</li>
+        <li><strong>What it costs.</strong> "Reads now merge two sources, so feed latency goes up by one cache call. That fits our budget."</li>
+      </ol>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-38</span></p>
+      <ul>
+        <li><b>Why say this</b>Offering a choice lets the interviewer steer to what they grade, while you still lead.</li>
+        <li><b>Draw now</b>Zoom into one box: redraw it larger beside the main diagram, or a sequence diagram for a tricky flow.</li>
+        <li><b>Seniority signal</b>Picking the right hard part unprompted. A staff answer also says how to roll it out and measure it.</li>
+        <li><b>Common mistake</b>Going deep on something easy (load balancer algorithms) while the real problem (consistency) waits.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failures and trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before time runs out I go through failure modes on purpose, worst first, using one checklist: <strong>a node dies, a zone dies, a dependency gets slow</strong> (the most common real outage), <strong>a traffic spike or hot key, a bad deploy, and data corruption or loss</strong>. For each I say the effect and the mitigation, in one sentence each.</p>
+      <ul class="script">
+        <li>The scariest failure is the cache cluster restarting: all 170,000 reads a second would hit the database. I'd protect against it with cache replicas, request coalescing and load shedding of non-critical reads.</li>
+      </ul>
+      <p>Then I name the trade-offs I made on purpose: "I chose availability over consistency for the feed: a post may take a few seconds to appear. For payments I made the opposite choice."</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Seniority signal</b>Talking about the slow dependency, not just the dead one: timeouts, retries with jitter, circuit breakers.</li>
+        <li><b>Also mention</b>What you'd monitor: the 2-3 metrics that prove the system is healthy (p99 latency, error rate, queue lag).</li>
+        <li><b>Common mistake</b>"Add redundancy everywhere." Say which failure, which effect, which fix.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up: 30 seconds, then next steps</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>To summarise: the core is X, the hard part was Y and I solved it with Z, and the main trade-off is W. With more time, I'd look at multi-region, cost and the admin tooling.</li>
+      </ul>
+      <p>Then I stop and let them ask. The last minutes are often their best follow-up question; I want time left for it.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>The summary is what the interviewer writes in the feedback. Hand them the sentence.</li>
+        <li><b>Common mistake</b>No summary because you were mid-deep-dive. Check the clock at minute 40 every time.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== DRIVING, UNKNOWNS, PUSHBACK ===================== -->
+<section class="sd-sec" id="driving" aria-labelledby="h-drive">
+  <div class="sd-sec-head"><span class="sd-label">Throughout the round</span><h2 id="h-drive">How to drive, handle unknowns and take pushback</h2><p>These are the moments that separate a good design from a good interview.</p></div>
+  <div class="beat">
+    <div class="say">
+      <h3>Drive with signposts</h3>
+      <p>The interviewer should always know where we are. I start each phase with one sentence: "Requirements are clear; let me do quick numbers." "The design works end to end; now the hard part." It costs three seconds and makes me look in control.</p>
+      <h3>Treat hints as gifts</h3>
+      <p>If the interviewer asks "what happens if this server dies?", they are not chatting. They see a gap. I answer the question directly, fix the design on the board, and thank them for it.</p>
+      <h3>When I don't know something</h3>
+      <ul class="script">
+        <li>I haven't run Spanner in production, so I won't claim details. What I need here is a strongly consistent store across regions; I'd reason about it as consensus per shard, which costs a cross-region round trip on every write. Is that the property you're after?</li>
+      </ul>
+      <p>Honest about the edge of my knowledge, then reasoning from first principles. Bluffing is the one thing that's hard to recover from.</p>
+      <h3>When they push back</h3>
+      <ul class="script">
+        <li>That's fair: fan-out on write does make celebrity posts expensive. The trade-off is fast reads for most users against slow writes for a few. If our users are mostly following celebrities, I'd switch to fan-out on read for those accounts. Shall I redraw that part?</li>
+      </ul>
+      <p>Pushback is usually a test of whether I can hold a position with reasons, or change it with reasons. Both are fine. Changing my mind silently, or defending a weak choice for five minutes, are not.</p>
+      <h3>When they jump ahead</h3>
+      <p>If they want the deep dive at minute 8, I go there. I say in one sentence what I'm skipping ("I'll assume a standard stateless tier in front") and come back to it only if there's time. The plan serves the interview, not the other way round. Many interviewers want boxes before the API and schema; then I swap: high-level design first, API and data model after, or only for the one or two calls that matter.</p>
+      <h3>When I blank</h3>
+      <p>Every phase has a safe sentence that buys time and is still correct:</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Phase</th><th scope="col">Say this when stuck</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Clarify</th><td>"Let me list what the user does, then decide what has to be fast and what has to be correct."</td></tr>
+            <tr><th scope="row">Estimate</th><td>"Let me get two numbers: peak requests a second and total storage. The rest can wait."</td></tr>
+            <tr><th scope="row">High-level design</th><td>"Let me start with the simplest version: client, load balancer, one service, one database. Then I'll find what breaks at our numbers."</td></tr>
+            <tr><th scope="row">Deep dive</th><td>"The riskiest part is X. Let me walk one request through it and see where it fails."</td></tr>
+            <tr><th scope="row">Trade-offs</th><td>"For each box: what happens if it is slow, and what happens if it is down?"</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>The first 90 seconds, word for word</h3>
+      <p>For "Design a URL shortener", the opening I would actually say:</p>
+      <ul class="script">
+        <li>"Before I draw anything, let me check scope. Users create a short link and anyone can open it; I'll leave out accounts and custom domains unless you want them."</li>
+        <li>"Non-functionally: redirects must be fast, under about 50 ms, and always up. A short code must never point to the wrong URL. Creating links can be a bit slower."</li>
+        <li>"The hard requirement is the redirect: lots of reads, very low latency. So I'll design around that. Is that the right focus?"</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">any minute</span></p>
+      <ul>
+        <li><b>Silence</b>Think aloud. "I'm weighing two options..." is better than 40 seconds of quiet.</li>
+        <li><b>Virtual whiteboard</b>Practise the tool beforehand. Use plain boxes and text; no time for styling.</li>
+        <li><b>Questions back</b>Asking "does that match what you had in mind?" once per phase keeps you aligned without asking permission for everything.</li>
+        <li><b>Boxes first?</b>If they want boxes first, swap phases 3-5: architecture, then the API and schema it needs.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== RUBRIC ===================== -->
+<section class="sd-sec" id="rubric" aria-labelledby="h-rubric">
+  <div class="sd-sec-head"><span class="sd-label">How it is graded</span><h2 id="h-rubric">Rubric signals per level</h2><p>Typical expectations at strong product companies. Names of levels vary; the shape does not.</p></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <thead><tr><th scope="col">Dimension</th><th scope="col">Mid (SDE-2)</th><th scope="col">Senior</th><th scope="col">Staff</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Requirements</th><td>Lists features; asks about scale</td><td>Finds the hard requirement; sets targets per path</td><td>Questions the problem itself; spots business and cost constraints</td></tr>
+        <tr><th scope="row">Estimation</th><td>Gets QPS and storage roughly right</td><td>Uses numbers to make decisions</td><td>Also estimates cost and growth; knows where estimates are fragile</td></tr>
+        <tr><th scope="row">Design</th><td>A working design with standard parts</td><td>Simple design, each part justified, clean data model</td><td>Clear boundaries and ownership; evolution path from v1 to v3</td></tr>
+        <tr><th scope="row">Deep dives</th><td>Goes deep when asked</td><td>Picks the hard parts unprompted; 2-3 options each</td><td>Goes to the real limit (consistency, ordering, multi-region) with crisp reasoning</td></tr>
+        <tr><th scope="row">Failures</th><td>Mentions redundancy</td><td>Walks failure modes with effects and mitigations</td><td>Plus operability: rollout, migration, observability, blast radius</td></tr>
+        <tr><th scope="row">Communication</th><td>Follows the interviewer</td><td>Drives; signposts; adapts to hints</td><td>Runs it like a design review; leaves time for the hard questions</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>The 60-minute version</h3>
+  <p>Same phases, more depth where it counts: clarify 0-6, estimate 6-11, API and data 11-18, architecture 18-28, deep dives 28-50 (three, not two), failures and trade-offs 50-56, wrap-up 56-60.</p>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">Common worries</span><h2 id="h-follow">Follow-ups people ask about the round</h2><p>Short answers, in the same spoken voice.</p></div>
+  <div class="sd-follows">
+    <details><summary>Should I mention specific products like Kafka or DynamoDB?</summary><div class="ans"><p>Yes, after the property. "I need a durable, ordered, replayable log, so Kafka" is strong. "Kafka" alone is a buzzword. If they ask why not the alternative, I give one sentence on what it would cost.</p></div></details>
+    <details><summary>Do I write code in an HLD round?</summary><div class="ans"><p>Usually only small snippets when they help: an API contract, a schema, the core algorithm such as a token bucket or key encoding. Never a full service. Pseudo-code is fine unless they ask for a real language.</p></div></details>
+    <details><summary>What if I've never seen this problem before?</summary><div class="ans"><p>The framework is the point. Clarify, estimate and draw the simple version; that is 25 minutes of solid work on any prompt. Most "new" problems are a known one in disguise: a queue, a feed, a counter, a geo index.</p></div></details>
+    <details><summary>How deep should the database discussion go?</summary><div class="ans"><p>Deep enough to justify the choice by access pattern and to name the partition key. Isolation levels, index types and replication modes come up in the deep dive only if they are the hard part, such as double booking or payments.</p></div></details>
+    <details><summary>What if the interviewer is silent and gives no feedback?</summary><div class="ans"><p>Ask once per phase: "Does this match the scale you had in mind?" Then keep driving. Silence usually means you're on track; they write notes.</p></div></details>
+    <details><summary>Is microservices the expected answer?</summary><div class="ans"><p>No. Split services where load, failure mode or team ownership differ, such as reads vs writes in a URL shortener, and say why. A modular monolith with clear boundaries is a perfectly senior v1.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"So, um, let's have a load balancer and some servers..."</p><p class="yes">"Before I draw, let me pin down requirements and scale. I'll propose numbers; correct me if they're off."</p></li>
+    <li><p class="no">"It should be scalable, highly available and fast."</p><p class="yes">"Reads p99 under 200 ms at 170k a second, 99.99% for reads, and a few seconds of staleness is fine."</p></li>
+    <li><p class="no">"We'll use NoSQL because it scales better."</p><p class="yes">"The hot query is by conversation id, newest first, so a wide-column store partitioned by conversation fits."</p></li>
+    <li><p class="no">"We can add caching and sharding later if needed."</p><p class="yes">"174k reads a second is beyond one database, so reads go through a cache from day one; writes fit one primary for now."</p></li>
+    <li><p class="no">"I'm not sure, maybe it works like this..."</p><p class="yes">"I haven't run that in production. Here's how I'd reason about it from first principles."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Five minutes of requirements: numbered functional and non-functional lists, numbers proposed, the one hard requirement named.</li>
+      <li>Five minutes of estimates: peak QPS, storage, hot set, bandwidth, each turned into a design decision.</li>
+      <li>API and data model from access patterns, then the simplest working architecture, traced end to end.</li>
+      <li>Two or three deep dives I choose myself: problem with a number, options, pick, cost.</li>
+      <li>Failures and trade-offs before minute 42, then a 30-second summary and time for their questions.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="next" href="lld-playbook.html"><small>Next →</small><span class="title">How to run an LLD / machine coding round</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

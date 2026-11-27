@@ -1,0 +1,658 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unique ID generator · System design</title>
+<meta name="description" content="Design a distributed unique ID generator, answered as you would say it in a 45-minute system design interview: requirements, ID options, Snowflake bit layout, worker IDs, clock skew and trade-offs.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Unique ID generator</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · HLD question 3 of 16</p>
+  <h1>Design a distributed unique ID generator</h1>
+  <p class="big-idea">Uniqueness without coordination: split 64 bits into <em>time, a leased worker number and a per-millisecond counter</em>, and the only hard parts left are handing out worker numbers safely and surviving clocks that jump.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: mid to senior</span><span>Uses: <a href="databases.html">databases</a>, <a href="cap-consistency.html">consistency</a>, <a href="reliability.html">reliability</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">We have hundreds of services writing orders, messages and posts into sharded databases. Design a way to generate unique IDs for them. The IDs should be 64-bit and roughly sortable by time.</p>
+    <p class="sd-q-meta">Short to state, so the interviewer expects depth: bit budgets, clock behaviour and failure cases.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know the options (auto-increment, ticket servers, UUIDv4, UUIDv7, range leasing, Snowflake) and why each fails or fits?</li>
+      <li>Can you do the bit arithmetic: how many years, machines and IDs per millisecond a layout allows?</li>
+      <li>Do you see the two real failure modes: two machines with the same worker number, and a clock moving backwards?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before I pick a scheme, let me check what the IDs are for, because "unique" can mean very different things.</p>
+      <ul class="req">
+        <li><b>F1</b> Every ID is <strong>unique across all services, machines and regions</strong>, forever.</li>
+        <li><b>F2</b> IDs fit in a <strong>64-bit integer</strong>, so they work as a <code>BIGINT</code> primary key.</li>
+        <li><b>F3</b> IDs are <strong>roughly time-ordered</strong>: an ID made a second later is bigger. Two IDs from different machines in the same millisecond may be in either order. Is that enough? <span class="stage">Interviewer: "Yes, we sort feeds by ID."</span></li>
+        <li><b>F4</b> We can read the creation time back out of an ID, for debugging and for time-range queries.</li>
+        <li class="out"><b>—</b> Out of scope: gap-free sequential numbers, like legal invoice numbers. Those need one sequencer per series and are a different problem.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> <strong>1 million IDs a second at peak</strong> across the fleet; the busiest single process makes about 10,000 a second.</li>
+        <li><b>N2</b> Making an ID costs <strong>microseconds</strong>, with no network call on the hot path.</li>
+        <li><b>N3</b> <span class="hl">ID generation must be more available than the services that use it</span>, because every write depends on it.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>"Roughly ordered" vs "strictly ordered" decides the design. Strict global order needs a single sequencer.</li>
+        <li><b>Draw now</b>The requirement list, with "64-bit" and "no network call" underlined.</li>
+        <li><b>Seniority signal</b>Ruling out gap-free numbering explicitly, and naming why (a separate problem).</li>
+        <li><b>Common mistake</b>Assuming "unique" means "sequential", then designing a central counter that can't do a million a second.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity and the bit budget</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>For an ID scheme the "capacity" is a bit budget, so let me size the bits against the load.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Layout: 1 sign bit (always 0) + 41 bits of milliseconds + 10 bits of worker + 12 bits of sequence. Average load = peak ÷ 3.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Fleet load per millisecond</td><td>1,000,000 /s ÷ 1,000</td><td>1,000 /ms</td></tr>
+            <tr><td>IDs per day</td><td>(1,000,000 ÷ 3) × 86,400</td><td>≈ 29 billion</td></tr>
+            <tr><td>Timestamp lifetime</td><td>2<sup>41</sup> ms ÷ (1,000 × 86,400 × 365.25)</td><td>≈ 69.7 years</td></tr>
+            <tr><td>Last year, custom epoch 2024</td><td>2024 + 69.7</td><td>2093</td></tr>
+            <tr><td>Workers</td><td>2<sup>10</sup></td><td>1,024</td></tr>
+            <tr><td>IDs per worker per ms</td><td>2<sup>12</sup></td><td>4,096</td></tr>
+            <tr class="total"><td>IDs per worker per second</td><td>4,096 × 1,000</td><td>≈ 4.1 M /s</td></tr>
+            <tr><td>Busiest process vs its ceiling</td><td>10,000 ÷ 4,096,000</td><td>0.24% used</td></tr>
+            <tr><td>Primary key, 10 B rows</td><td>8 B (Snowflake) vs 16 B (UUID) × 10<sup>10</sup></td><td>80 GB vs 160 GB</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>So the layout has a lot of headroom where it matters: one worker could make 400 times more IDs than our busiest process, and 1,024 workers covers the fleet if we assign them carefully. The binding constraint is the <strong>worker count</strong>, not the sequence. And 8-byte keys halve the primary-key index against UUIDs; in MySQL InnoDB every secondary index stores the primary key too, so that saving repeats in every index.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>69.7 years, 1,024 workers and 4,096 per millisecond are the three numbers every interviewer checks.</li>
+        <li><b>Draw now</b>The 64-bit bar: 1 | 41 | 10 | 12, with what each field buys.</li>
+        <li><b>Seniority signal</b>Spotting that worker bits, not sequence bits, are scarce in an autoscaled fleet.</li>
+        <li><b>Common mistake</b>Using the Unix epoch: it wastes 54 years of the 69.7 before you start.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="bits-title">
+    <p class="sd-fig-title" id="bits-title">The 64-bit layout</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Bit layout diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 720 132" role="img" aria-label="A 64-bit ID split into 1 sign bit, 41 bits of milliseconds since a custom epoch, 10 bits of worker ID made of 3 region bits and 7 node bits, and 12 bits of per-millisecond sequence.">
+      <g class="sd-svc dim" transform="translate(16 40)"><rect width="20" height="48" rx="4"/><text class="sd-ts" x="10" y="29">0</text></g>
+      <g class="sd-svc focal" transform="translate(40 40)"><rect width="412" height="48" rx="4"/><text class="sd-t" x="206" y="22">41 bits: ms since 2024-01-01</text><text class="sd-ts" x="206" y="38">69.7 years · sorts by time</text></g>
+      <g class="sd-cache" transform="translate(456 40)"><rect width="40" height="48" rx="4"/><text class="sd-t" x="20" y="22">3</text><text class="sd-ts" x="20" y="38">region</text></g>
+      <g class="sd-cache" transform="translate(500 40)"><rect width="76" height="48" rx="4"/><text class="sd-t" x="38" y="22">7</text><text class="sd-ts" x="38" y="38">node</text></g>
+      <g class="sd-queue" transform="translate(580 40)"><rect width="124" height="48" rx="4"/><text class="sd-t" x="62" y="22">12 bits: seq</text><text class="sd-ts" x="62" y="38">4,096 per ms</text></g>
+      <text class="sd-elabel start" x="16" y="28">sign</text>
+      <text class="sd-elabel mid" x="516" y="28">10-bit worker id (leased)</text>
+      <text class="sd-ann" x="16" y="116">id = (ms &lt;&lt; 22) | (worker &lt;&lt; 12) | seq</text>
+    </svg>
+    </div>
+  </figure>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The API contract</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The main interface is a <strong>library call</strong>, <code>next_id()</code>, linked into each service, because N2 rules out a network hop. For languages without the library I'd offer a small ID service that hands out <strong>batches</strong>, so even that costs one call per hundred IDs.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>Library call and the optional batch endpoint</figcaption>
+        <pre><code>// in-process, the default
+id = idgen.next_id()                    // about 1 µs, no I/O
+
+// optional service for other runtimes
+GET /v1/ids?count=100
+HTTP/1.1 200 OK
+{ "ids": ["384633671275663360", "384633671275663361", "..."] }
+
+GET /v1/ids/384633671275663360/decode
+{ "timestamp": "2026-11-27T09:16:53.380Z", "region": 1, "node": 37, "seq": 0 }</code></pre>
+      </figure>
+      <p>Note the IDs are <strong>strings in JSON</strong>. JavaScript numbers are exact only up to 2<sup>53</sup>, and our IDs go up to 2<sup>63</sup>, so a browser would silently round them. That's a real bug teams hit.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>Library over service follows directly from "no network call". Say the reason, not just the choice.</li>
+        <li><b>Seniority signal</b>The 2<sup>53</sup> JavaScript trap. It shows production experience in one sentence.</li>
+        <li><b>Common mistake</b>A central ID service called once per ID: it becomes the availability bottleneck of every write.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">The only state: worker leases</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The generator itself stores nothing: time and a counter in memory. The one piece of shared state is <strong>who owns which worker number</strong>. I'll keep that in etcd, which gives me leases with a TTL and compare-and-set, backed by Raft.</p>
+      <figure class="sd-code" data-lang="text">
+        <figcaption>etcd keys for worker-id leases</figcaption>
+        <pre><code>/idgen/region/1/worker/037  ->  { "host": "orders-7f9c", "since": "2026-11-27T09:00:00Z",
+                                  "last_ms": 1795771013380 }      # lease TTL 30 s, kept alive every 5 s
+
+acquire:  for n in 0..127: txn( if create_revision(key n) == 0 then put(key n, me, lease) )
+release:  revoke lease on clean shutdown; on crash it expires after 30 s</code></pre>
+      </figure>
+      <p>I store <code>last_ms</code>, the highest timestamp the holder used, refreshed every few seconds. A new owner of the same number won't issue IDs until its clock is past that value, which protects against reusing a number on a machine whose clock is behind.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>It turns "how do machines get worker IDs?" from hand-waving into a concrete, safe protocol.</li>
+        <li><b>Draw now</b>One box "etcd: worker → host, lease 30 s".</li>
+        <li><b>Seniority signal</b><code>last_ms</code> in the lease value: you have thought about reuse across a clock difference.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>Let me first say why I'm not using the simpler options, then draw the one I'd build.</p>
+    </div>
+  </div>
+
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>ID schemes against our requirements. The accent row is the choice.</caption>
+      <thead><tr><th scope="col">Scheme</th><th scope="col">Size</th><th scope="col">Time-ordered</th><th scope="col">Coordination</th><th scope="col">Main problem</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">DB auto-increment</th><td>64-bit</td><td><span class="mark good">Yes</span></td><td>Every insert, one primary</td><td>Single point of failure and throughput; breaks once you shard</td></tr>
+        <tr><th scope="row">Auto-increment with step</th><td>64-bit</td><td><span class="mark meh">Per server</span></td><td>None after setup</td><td>Each of N servers uses offset k, step N: adding a server means renumbering</td></tr>
+        <tr><th scope="row">Ticket server</th><td>64-bit</td><td><span class="mark good">Yes</span></td><td>A round trip per ID (or batch)</td><td>Two MySQL servers (odd/even) are a bottleneck and a dependency</td></tr>
+        <tr><th scope="row">UUIDv4</th><td>128-bit</td><td><span class="mark bad">No</span></td><td>None</td><td>Random inserts fragment B-tree indexes; twice the key size</td></tr>
+        <tr><th scope="row">UUIDv7</th><td>128-bit</td><td><span class="mark good">Yes</span> (ms)</td><td>None</td><td>Good choice if 128 bits are acceptable; fails F2</td></tr>
+        <tr><th scope="row">Range leasing</th><td>64-bit</td><td><span class="mark meh">Per block</span></td><td>One CAS per block</td><td>IDs from different servers interleave by block, not by time</td></tr>
+        <tr class="pick"><th scope="row">Snowflake</th><td>64-bit</td><td><span class="mark good">Yes</span> (k-sorted)</td><td>At startup, plus a background lease keepalive</td><td>Depends on clocks and unique worker numbers</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Snowflake-style ID generation: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 420" role="img" aria-label="Each service process embeds an ID generator library. At startup the library acquires a worker number lease from etcd and keeps it alive. Hosts sync clocks with chrony against local time servers. An optional ID service serves batches to other runtimes. Each region has its own region bits and its own etcd range.">
+      <g data-step="1">
+        <g class="sd-zone" transform="translate(16 120)"><rect width="440" height="200" rx="8"/><text x="10" y="18">Region 1</text></g>
+        <g class="sd-svc" transform="translate(40 152)"><rect width="180" height="64" rx="6"/><text class="sd-t" x="90" y="24">Order service</text><text class="sd-ts" x="90" y="42">embedded idgen</text><text class="sd-ts" x="90" y="56">worker 1/037</text></g>
+        <g class="sd-svc" transform="translate(252 152)"><rect width="180" height="64" rx="6"/><text class="sd-t" x="90" y="24">Chat service</text><text class="sd-ts" x="90" y="42">embedded idgen</text><text class="sd-ts" x="90" y="56">worker 1/038</text></g>
+        <g class="sd-store" transform="translate(40 244)"><path d="M0 10 V50 A90 10 0 0 0 180 50 V10"/><ellipse cx="90" cy="10" rx="90" ry="10"/><text class="sd-t" x="90" y="40">Sharded DB</text></g>
+        <path class="sd-arrow focal" d="M130 216 V244"/>
+        <text class="sd-elabel start" x="138" y="234">INSERT id=…</text>
+      </g>
+      <g data-step="2">
+        <g class="sd-svc focal" transform="translate(560 152)"><rect width="160" height="64" rx="6"/><text class="sd-t" x="80" y="24">etcd (3 nodes)</text><text class="sd-ts" x="80" y="42">worker leases · Raft</text><text class="sd-ts" x="80" y="56">TTL 30 s</text></g>
+        <path class="sd-arrow" d="M432 170 H560"/>
+        <text class="sd-elabel mid" x="496" y="162">acquire lease</text>
+        <path class="sd-arrow async" d="M432 198 H560"/>
+        <text class="sd-elabel mid" x="496" y="214">keepalive 3 s</text>
+        <g class="sd-num" transform="translate(456 170)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(456 198)"><circle r="9"/><text>2</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-ext" transform="translate(560 28)"><rect width="160" height="52" rx="6"/><text class="sd-t" x="80" y="23">Time servers</text><text class="sd-ts" x="80" y="40">chrony · GPS / PTP</text></g>
+        <path class="sd-arrow async" d="M560 54 H342 V152"/>
+        <text class="sd-elabel mid" x="452" y="46">clock sync, slew only</text>
+        <g class="sd-num" transform="translate(342 110)"><circle r="9"/><text>3</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-svc" transform="translate(560 252)"><rect width="160" height="56" rx="6"/><text class="sd-t" x="80" y="24">ID service</text><text class="sd-ts" x="80" y="42">batches · other runtimes</text></g>
+        <g class="sd-client" transform="translate(756 252)"><rect width="108" height="56" rx="6"/><text class="sd-t" x="54" y="24">Legacy app</text><text class="sd-ts" x="54" y="42">count=100</text></g>
+        <path class="sd-arrow" d="M756 280 H720"/>
+        <path class="sd-arrow" d="M640 252 V216"/>
+      </g>
+      <g data-step="5">
+        <g class="sd-zone" transform="translate(16 340)"><rect width="440" height="68" rx="8"/><text x="10" y="18">Region 2: region bits = 2, own etcd range</text></g>
+        <g class="sd-svc dim" transform="translate(40 362)"><rect width="180" height="36" rx="6"/><text class="sd-t" x="90" y="23">services · workers 2/*</text></g>
+        <text class="sd-ann" x="480" y="390">no cross-region call: region bits keep IDs disjoint</text>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Embedded generator"><b>Embedded generator.</b> Every service process links the ID library. Making an ID is a lock, a clock read and some bit shifts: about a microsecond, no I/O. The ID goes straight into the insert.</li>
+      <li data-title="Worker leases"><b>Worker leases.</b> (1) At startup the library claims a free worker number in etcd with a create-if-absent transaction tied to a 30-second lease. (2) It keeps the lease alive every 5 seconds. If it has not renewed for 20 seconds, the library stops issuing IDs (it fences itself).</li>
+      <li data-title="Clocks"><b>Clocks.</b> (3) Hosts sync with chrony against nearby time servers, configured to slew (speed up or slow down) rather than step, so time almost never jumps backwards.</li>
+      <li data-title="Batch service for other runtimes"><b>Batch service.</b> A thin ID service, itself a lease holder, hands out batches to runtimes without the library. It's optional and not on the main path.</li>
+      <li data-title="Regions"><b>Regions.</b> The top 3 worker bits are the region, so each region leases from its own 128 numbers. No cross-region coordination exists anywhere.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / background</li><li><i class="focal"></i>critical path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>The important property: <strong>etcd is not on the per-ID path</strong>. It is touched at process start and by a keepalive every 5 seconds. If etcd is unreachable, a running process keeps generating IDs for up to 20 seconds, then stops. I do not let it carry on "until it can prove someone else took its number": if only this pod is cut off, etcd expires its lease, gives the number to another pod, and both issue the same IDs. Availability comes from the long TTL instead. etcd also carries leases across its own leader elections, so a normal etcd failover does not fence anyone. The cost I accept: a pod cut off from etcd for more than 20 seconds stops creating IDs, and so stops accepting writes.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>The comparison table is your breadth; one sentence per row, then pick.</li>
+        <li><b>Draw now</b>Services with "idgen" inside them, etcd to the side, a dotted line for keepalive.</li>
+        <li><b>Seniority signal</b>Saying where the coordination is (startup plus a background keepalive, never per ID) and what happens when it's unavailable: fence, never guess.</li>
+        <li><b>Common mistake</b>Hard-coding worker IDs in config. With autoscaling, two pods with the same config collide silently.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Three things can break uniqueness or ordering: <strong>the generator under concurrency</strong>, <strong>two processes with the same worker number</strong>, and <strong>the clock</strong>. I'll take them in that order.</p>
+      <h3>Deep dive A: the generator</h3>
+      <p>Inside one process, IDs are unique if (timestamp, sequence) never repeats. Under a lock: read the clock in milliseconds. If it's the same millisecond as last time, increment the sequence. If the sequence wraps past 4,095, spin until the next millisecond. If it's a new millisecond, reset the sequence to 0.</p>
+      <p class="stage">The core of next_id(); the full file below adds worker leases, small clock-step waits and UUIDv7. (about 22 lines: shift and mask.)</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard: <code>snowflake_core.py</code> · runnable</figcaption>
+        <pre><code>import threading
+import time
+
+EPOCH_MS = 1_704_067_200_000                 # 2024-01-01
+
+
+class Snowflake:
+    """41 bits ms | 10 bits worker | 12 bits sequence."""
+
+    def __init__(self, worker: int):
+        self.worker, self.last_ms, self.seq = worker, -1, 0
+        self.lock = threading.Lock()
+
+    def next_id(self) -&gt; int:
+        with self.lock:
+            now = int(time.time() * 1000)
+            if now &lt; self.last_ms:
+                raise RuntimeError("clock moved back")   # the full version waits up to 5 ms
+            if now == self.last_ms:
+                self.seq = (self.seq + 1) &amp; 0xFFF
+                if self.seq == 0:                         # 4,096 used: wait for the next ms
+                    while now &lt;= self.last_ms:
+                        now = int(time.time() * 1000)
+            else:
+                self.seq = 0
+            self.last_ms = now
+            return ((now - EPOCH_MS) &lt;&lt; 22) | (self.worker &lt;&lt; 12) | self.seq
+
+
+if __name__ == "__main__":
+    g = Snowflake(worker=37)
+    ids = [g.next_id() for _ in range(20_000)]
+    assert ids == sorted(ids) and len(set(ids)) == len(ids)
+    assert (ids[0] &gt;&gt; 12) &amp; 0x3FF == 37</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>snowflake.py · runnable: <code>python3 snowflake.py</code></figcaption>
+        <pre><code>"""Snowflake-style 64-bit IDs: 41-bit ms timestamp | 10-bit worker | 12-bit sequence.
+
+Also a UUIDv7 builder (RFC 9562) for the cases where 128 bits are fine.
+"""
+from __future__ import annotations
+
+import os
+import threading
+import time
+import uuid
+from dataclasses import dataclass
+from typing import Callable
+
+EPOCH_MS = 1_704_067_200_000          # 2024-01-01T00:00:00Z, custom epoch
+TS_BITS, WORKER_BITS, SEQ_BITS = 41, 10, 12
+MAX_WORKER = (1 &lt;&lt; WORKER_BITS) - 1   # 1,023
+MAX_SEQ = (1 &lt;&lt; SEQ_BITS) - 1         # 4,095 ids per ms per worker
+MAX_BACKWARDS_MS = 5                  # wait out small clock steps, refuse big ones
+
+
+class ClockMovedBackwards(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Parts:
+    ts_ms: int                        # unix ms
+    worker: int
+    seq: int
+
+
+class Snowflake:
+    def __init__(self, worker_id: int, clock_ms: Callable[[], int] | None = None) -&gt; None:
+        if not 0 &lt;= worker_id &lt;= MAX_WORKER:
+            raise ValueError(f"worker_id must be 0..{MAX_WORKER}")
+        self.worker_id = worker_id
+        self._clock = clock_ms or (lambda: time.time_ns() // 1_000_000)
+        self._last_ms = -1
+        self._seq = 0
+        self._lock = threading.Lock()
+
+    def _now(self) -&gt; int:
+        return self._clock() - EPOCH_MS
+
+    def next_id(self) -&gt; int:
+        with self._lock:
+            now = self._now()
+            if now &lt; self._last_ms:                       # NTP stepped the clock back
+                behind = self._last_ms - now
+                if behind &gt; MAX_BACKWARDS_MS:
+                    raise ClockMovedBackwards(f"clock is {behind} ms behind; refusing")
+                while now &lt; self._last_ms:                # small step: wait it out
+                    now = self._now()
+            if now == self._last_ms:
+                self._seq = (self._seq + 1) &amp; MAX_SEQ
+                if self._seq == 0:                        # 4,096 used in this ms
+                    while now &lt;= self._last_ms:
+                        now = self._now()
+            else:
+                self._seq = 0
+            if now &gt;= 1 &lt;&lt; TS_BITS:
+                raise OverflowError("timestamp bits exhausted (about 69.7 years after epoch)")
+            self._last_ms = now
+            return (now &lt;&lt; (WORKER_BITS + SEQ_BITS)) | (self.worker_id &lt;&lt; SEQ_BITS) | self._seq
+
+
+def decode(id_: int) -&gt; Parts:
+    return Parts(
+        ts_ms=(id_ &gt;&gt; (WORKER_BITS + SEQ_BITS)) + EPOCH_MS,
+        worker=(id_ &gt;&gt; SEQ_BITS) &amp; MAX_WORKER,
+        seq=id_ &amp; MAX_SEQ,
+    )
+
+
+def uuid7(unix_ms: int | None = None) -&gt; uuid.UUID:
+    """48-bit ms timestamp, version 7, variant 10, 74 random bits."""
+    ms = time.time_ns() // 1_000_000 if unix_ms is None else unix_ms
+    rand = int.from_bytes(os.urandom(10), "big")
+    rand_a = (rand &gt;&gt; 62) &amp; 0xFFF                         # 12 bits
+    rand_b = rand &amp; ((1 &lt;&lt; 62) - 1)                       # 62 bits
+    value = (ms &lt;&lt; 80) | (0x7 &lt;&lt; 76) | (rand_a &lt;&lt; 64) | (0b10 &lt;&lt; 62) | rand_b
+    return uuid.UUID(int=value)
+
+
+class StepClock:
+    """Test clock: returns scripted values, then keeps returning the last + 1 each call."""
+
+    def __init__(self, values: list[int]) -&gt; None:
+        self.values = list(values)
+        self.last = values[0]
+
+    def __call__(self) -&gt; int:
+        if self.values:
+            self.last = self.values.pop(0)
+        else:
+            self.last += 1
+        return self.last
+
+
+if __name__ == "__main__":
+    print(f"{(1 &lt;&lt; TS_BITS) / 1000 / 86_400 / 365.25:.1f} years of timestamps")
+
+    gen = Snowflake(worker_id=37)
+    ids = [gen.next_id() for _ in range(10_000)]
+    assert ids == sorted(ids) and len(set(ids)) == len(ids)
+    p = decode(ids[0])
+    assert p.worker == 37 and abs(p.ts_ms - time.time() * 1000) &lt; 5_000
+
+    # Four threads share one generator: still unique.
+    out: list[list[int]] = [[] for _ in range(4)]
+    threads = [threading.Thread(target=lambda o=o: o.extend(gen.next_id() for _ in range(20_000))) for o in out]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    flat = [i for o in out for i in o]
+    assert len(set(flat)) == 80_000
+
+    # Two workers in the same millisecond never collide.
+    t0 = EPOCH_MS + 1_000
+    a, b = Snowflake(1, clock_ms=lambda: t0), Snowflake(2, clock_ms=lambda: t0)
+    assert a.next_id() != b.next_id()
+
+    # Small backwards step (3 ms) is waited out; a big one (50 ms) is refused.
+    g = Snowflake(5, clock_ms=StepClock([t0, t0 - 3, t0 - 2, t0 - 1, t0, t0]))
+    first, second = g.next_id(), g.next_id()
+    assert second &gt; first
+    g = Snowflake(5, clock_ms=StepClock([t0, t0 - 50]))
+    g.next_id()
+    try:
+        g.next_id()
+        raise AssertionError("expected ClockMovedBackwards")
+    except ClockMovedBackwards:
+        pass
+
+    # Sequence exhaustion: the 4,097th id in one ms rolls to the next ms.
+    g = Snowflake(9, clock_ms=StepClock([t0] * 4_097))
+    burst = [g.next_id() for _ in range(4_097)]
+    assert decode(burst[-1]).ts_ms == t0 + 1 and decode(burst[-1]).seq == 0
+
+    u1, u2 = uuid7(1_700_000_000_000), uuid7(1_700_000_000_001)
+    assert u1.version == 7 and u1 &lt; u2
+    print("ok:", ids[0], decode(ids[0]), u1)</code></pre>
+      </figure>
+      <p>One detail: resetting the sequence to 0 every millisecond means low-traffic services produce IDs that all end in <code>…000</code>. If anything shards by <code>id % N</code>, those all land on shard 0. So anything that shards by ID should shard by a hash of the ID, never by <code>id % N</code>.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-30</span></p>
+      <ul>
+        <li><b>Why say this</b>Writing the 15-line core shows you understand exactly where uniqueness comes from.</li>
+        <li><b>Seniority signal</b>The <code>id % N</code> hot-shard trap with low-traffic generators.</li>
+        <li><b>Common mistake</b>Forgetting sequence overflow within a millisecond.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: never two owners of a worker number</h3>
+      <p>Duplicate IDs only happen if two live processes share a worker number. The lease protocol prevents it in three steps:</p>
+      <ol>
+        <li><strong>Claim atomically.</strong> An etcd transaction "create key if it doesn't exist", bound to a lease. Two pods racing for number 37: one wins, the other tries 38.</li>
+        <li><strong>Fence yourself.</strong> The holder stops issuing IDs if it hasn't renewed for longer than the TTL minus a safety margin: 20 of 30 seconds. A process paused by a long GC pause, or cut off from etcd by a network partition, therefore stops before etcd gives its number away. There is no "grace mode": a pod that cannot renew must assume its number is gone.</li>
+        <li><strong>Respect the old owner's clock.</strong> A new owner waits until its clock passes the previous holder's <code>last_ms</code>, so even a reused number can't repeat a (timestamp, sequence) pair.</li>
+      </ol>
+      <p>With 128 numbers per region and autoscaling churn, numbers come back 30 seconds after a pod dies, so a region supports 128 concurrent processes. If we need more, I'd move one bit from sequence to node: 8 node bits and 11 sequence bits give 256 processes per region and still 2,048 IDs per millisecond per process, 200 times our busiest one.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 30-34</span></p>
+      <ul>
+        <li><b>Why say this</b>This is the part most candidates skip. Leases with self-fencing is the standard answer to "what if a node pauses?".</li>
+        <li><b>Draw now</b>A timeline: lease granted, renewals every 5 s, a GC pause or a partition, "stop at 20 s", etcd expiry at 30 s.</li>
+        <li><b>Seniority signal</b>Re-budgeting bits when the constraint changes, with the new numbers.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: clocks moving backwards</h3>
+      <p>Wall clocks do go backwards: an NTP step correction, a VM migration, a misconfigured host. If the clock goes back 5 ms and we keep issuing, we can repeat a (timestamp, sequence) pair we've already used. My rules:</p>
+      <ul>
+        <li><strong>Small step back, up to 5 ms:</strong> wait it out. The generator spins until the clock passes the last timestamp it used. Callers see a few milliseconds of latency.</li>
+        <li><strong>Large step back:</strong> refuse with an error, alert, and take the instance out of the load balancer. Better a failed request than a duplicate key.</li>
+        <li><strong>Prevention:</strong> run chrony with slewing only, and smear leap seconds over a day instead of repeating a second.</li>
+        <li><strong>Restart safety:</strong> the lease's <code>last_ms</code> covers a process restarting on a host whose clock is behind.</li>
+      </ul>
+      <p>Ordering across machines is only as good as clock sync: with chrony on a good network, hosts agree within about a millisecond, so IDs are sorted to within a few milliseconds across the fleet. That's what "k-sorted" means, and it's enough for feeds and pagination.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 34-38</span></p>
+      <ul>
+        <li><b>Why say this</b>"What if the clock goes backwards?" is the guaranteed follow-up. Have the threshold and both behaviours ready.</li>
+        <li><b>Seniority signal</b>Slew vs step, leap-second smearing, and choosing failure over duplicates.</li>
+        <li><b>Common mistake</b>Using a monotonic clock alone: it doesn't survive restarts and isn't comparable across hosts.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">etcd down</th><td>New processes can't get a worker number; after 20 s nobody can issue</td><td>Running processes keep issuing for up to 20 s, then fence; new pods and deploys wait; etcd is a 3- or 5-node Raft cluster across zones, and its leader elections keep leases alive</td></tr>
+            <tr><th scope="row">Pod partitioned from etcd</th><td>Its lease expires and the number goes to another pod</td><td>The same self-fence at 20 s; never keep issuing on an unrenewed lease</td></tr>
+            <tr><th scope="row">Clock steps back</th><td>Possible duplicates</td><td>Wait if ≤ 5 ms; refuse and drain the host if more; chrony slew-only</td></tr>
+            <tr><th scope="row">Long GC pause</th><td>Lease could expire while the process still thinks it owns the number</td><td>Self-fence at 20 of 30 seconds without a renewal</td></tr>
+            <tr><th scope="row">Worker numbers exhausted</th><td>Autoscaling can't start pods</td><td>Alert at 80% of 128; re-budget bits (8 node bits) with a planned epoch</td></tr>
+            <tr><th scope="row">2093</th><td>Timestamp bits run out</td><td>69.7 years from the 2024 epoch; documented, nothing to do now</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs I'm accepting: <strong>k-sorted, not strictly ordered</strong>, because strict order needs a single sequencer. <strong>IDs reveal creation time and rough volume</strong>: anyone who sees two order IDs a day apart can estimate our daily orders. If that matters, I'd expose a separate opaque public ID, or encrypt the ID with a keyed permutation as in the URL shortener. And <strong>a dependency on clocks</strong>, which UUIDv4 doesn't have.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>The information leak is a trade-off few candidates mention; it shows product sense.</li>
+        <li><b>Seniority signal</b>Naming what strict ordering would cost instead of just saying "not needed".</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up: 64-bit Snowflake-style IDs, 41 bits of milliseconds from a 2024 epoch, 10 bits of worker number split into region and node, 12 bits of sequence. Generation is an in-process library call with no I/O. Worker numbers are etcd leases with self-fencing and a last-timestamp guard. Small clock steps back are waited out; large ones fail loudly.</p>
+      <p>Next, I'd add a fleet-wide duplicate detector in staging that decodes every ID and checks (worker, ms, seq) uniqueness, and a dashboard of clock offsets per host, since clocks are the real risk.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>Ending on "how would I know it's broken" shows operational maturity.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why not just use UUIDv4?</summary><div class="ans"><p>It's 128 bits, which breaks the 64-bit requirement and doubles index size: 160 GB vs 80 GB of primary key at 10 billion rows. It's random, so inserts land all over the B-tree and the whole index must stay in memory. Collisions are not the issue: even a trillion UUIDv4s have about a 10<sup>-13</sup> chance of one.</p></div></details>
+    <details><summary>When would you pick UUIDv7 instead?</summary><div class="ans"><p>When 128 bits are acceptable and I want zero coordination: no worker numbers, no etcd. UUIDv7 puts a 48-bit millisecond timestamp first, so it's time-ordered and index-friendly, with 74 random bits making collisions negligible. Many new systems should just use it; I chose Snowflake only because of the 64-bit constraint.</p></div></details>
+    <details><summary>What if a process needs more than 4,096 IDs in a millisecond?</summary><div class="ans"><p>It waits for the next millisecond, so its ceiling is about 4.1 million a second, 400 times our busiest process. If a batch job really needs more, give it several worker numbers or move a bit from worker to sequence.</p></div></details>
+    <details><summary>How would you guarantee strictly increasing IDs?</summary><div class="ans"><p>Strict global order needs one sequencer: a single leader, replicated with Raft for failover, handing out ranges. With batching it does hundreds of thousands a second, but every client depends on it and pays a round trip per batch. I'd only do that for something like a ledger sequence, not for general IDs.</p></div></details>
+    <details><summary>How do you get the worker number on Kubernetes?</summary><div class="ans"><p>A StatefulSet ordinal works for fixed-size sets, but most services are Deployments that scale, so I use the etcd lease. The pod claims a number at startup, before it reports ready, so it never serves traffic without one.</p></div></details>
+    <details><summary>Can users guess other IDs?</summary><div class="ans"><p>Partly: an ID is a timestamp plus small numbers, so neighbours are easy to guess. IDs must never be a security boundary; authorization checks protect resources. If enumeration or volume leaks matter, expose a separate random public ID.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"Use Twitter's Snowflake."</p><p class="yes">"41 bits of milliseconds from a 2024 epoch gives 69.7 years, 10 worker bits give 1,024 generators, 12 sequence bits give 4,096 IDs per millisecond each."</p></li>
+    <li><p class="no">"Each server gets a machine ID from config."</p><p class="yes">"Worker numbers are etcd leases with a 30-second TTL; the holder self-fences at 20 seconds without a renewal."</p></li>
+    <li><p class="no">"Clocks are synced with NTP, so it's fine."</p><p class="yes">"If the clock steps back up to 5 ms I wait; more than that I refuse and drain the host, because a failed request beats a duplicate key."</p></li>
+    <li><p class="no">"A central ID service generates all IDs."</p><p class="yes">"Generation is an in-process call, about a microsecond; coordination is a lease taken at startup and renewed in the background."</p></li>
+    <li><p class="no">"IDs are globally ordered."</p><p class="yes">"IDs are k-sorted: ordered across hosts to within clock skew, about a millisecond with chrony."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>We need unique, roughly time-ordered 64-bit IDs at a million a second with no network call per ID.</li>
+      <li>Layout: 41 bits of milliseconds from 2024 (69.7 years), 10 bits of worker (3 region + 7 node), 12 bits of sequence (4,096 per ms).</li>
+      <li>Each process embeds the generator; a lock, a clock read and bit shifts make an ID in about a microsecond.</li>
+      <li>Worker numbers are etcd leases with a 30-second TTL, self-fencing at 20 seconds and a last-timestamp guard on reuse.</li>
+      <li>Clock steps back up to 5 ms are waited out; larger ones fail loudly; chrony slews and leap seconds are smeared.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="rate-limiter.html"><small>← Previous</small><span class="title">Design a distributed rate limiter</span></a>
+  <a class="next" href="kv-store.html"><small>Next →</small><span class="title">Design a distributed key-value store</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

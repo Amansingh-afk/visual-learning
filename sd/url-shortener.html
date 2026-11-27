@@ -1,0 +1,884 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>URL shortener · System design</title>
+<meta name="description" content="Design a URL shortener, answered as you would say it in a 45-minute system design interview: requirements, estimates, API, schema, architecture, key generation, the read path and trade-offs.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">URL shortener</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · HLD question 1 of 16</p>
+  <h1>Design a URL shortener</h1>
+  <p class="big-idea">A tiny write path and a huge read path: the whole design is about <em>making unique 7-character keys cheaply and serving 350k redirects a second from memory</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: mid to senior</span><span>Uses: <a href="caching.html">caching</a>, <a href="sharding.html">sharding</a>, <a href="unique-id.html">unique IDs</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a URL shortening service like the ones used in tweets and SMS. Users paste a long URL and get a short link; anyone who opens the short link is redirected.</p>
+    <p class="sd-q-meta">Often the first HLD question of a loop. Easy to start, easy to go shallow.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Can you turn a vague prompt into numbers (100:1 read/write, 7-char keys) and let those numbers drive the design?</li>
+      <li>Do you know more than one way to generate unique keys, and the trade-off of each (collisions, coordination, guessability)?</li>
+      <li>Can you design a read path that survives hot keys, cache failure and abuse, not just "add Redis"?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Before I draw anything, let me make sure I'm building the right thing. I'll split this into what the system does and how well it has to do it.</p>
+      <p>Functional first. I think the core is:</p>
+      <ul class="req">
+        <li><b>F1</b> Given a long URL, create a short link like <code>sho.example/C5yLQjE</code>.</li>
+        <li><b>F2</b> Opening the short link redirects to the long URL.</li>
+        <li><b>F3</b> Optional custom alias (<code>sho.example/summer-sale</code>) and optional expiry.</li>
+        <li><b>F4</b> Basic click analytics per link: counts over time, referrer, country.</li>
+        <li class="out"><b>—</b> Out of scope unless you want it: user accounts UI, link editing, QR codes, billing.</li>
+      </ul>
+      <p>Is that the right set? <span class="stage">Pause. Interviewer: "Yes, analytics can be basic."</span></p>
+      <p>Now the non-functional side, because that is what shapes the architecture:</p>
+      <ul class="req">
+        <li><b>N1</b> Scale: I'll assume <strong>100 million new links a day</strong> and a <strong>100:1 read-to-write ratio</strong>. Does that sound right?</li>
+        <li><b>N2</b> Redirect latency: <strong>p99 under 50 ms</strong> at our edge, because a redirect sits in front of every page load.</li>
+        <li><b>N3</b> Availability: redirects at <strong>99.99%</strong>. A broken short link in a printed ad cannot be fixed. Creating links can be a bit less available.</li>
+        <li><b>N4</b> Durability: once I return a short link, it must never point somewhere else. <span class="hl">Uniqueness is the one hard correctness rule.</span></li>
+        <li><b>N5</b> Links should not be guessable in sequence, so nobody can crawl every link we have.</li>
+        <li><b>N6</b> Retention: links live 10 years by default unless an expiry is set.</li>
+      </ul>
+      <p>So this is a <strong>read-heavy, latency-sensitive key-value lookup</strong> with a small, correctness-critical write path. Analytics can be eventually consistent: a few seconds of lag is fine.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Numbering requirements (F1, N2) lets you point back to them later: "this is for N4".</li>
+        <li><b>Draw now</b>Two short columns on the board: Functional, Non-functional. Nothing else yet.</li>
+        <li><b>Seniority signal</b>Stating which requirement is the hard one (uniqueness) and which can be relaxed (analytics freshness).</li>
+        <li><b>Common mistake</b>Asking ten questions in a row. Propose numbers and let the interviewer correct them.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Let me do quick numbers so the design is sized, not guessed. I'll round a day to about 10<sup>5</sup> seconds when I do it in my head, but I'll write the exact figures here.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>One day = 86,400 s. Peak = 3 × average. One record ≈ 500 bytes (URL about 200 B, key, owner, timestamps, index overhead).</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Writes, average</td><td>100 M ÷ 86,400 s</td><td>≈ 1,160 /s</td></tr>
+            <tr><td>Writes, peak</td><td>1,157 × 3</td><td>≈ 3,500 /s</td></tr>
+            <tr><td>Redirects, average</td><td>1,157 × 100</td><td>≈ 116,000 /s</td></tr>
+            <tr><td>Redirects, peak</td><td>115,741 × 3</td><td>≈ 350,000 /s</td></tr>
+            <tr><td>Links over 10 years</td><td>100 M × 365 × 10</td><td>365 billion</td></tr>
+            <tr><td>Storage, raw</td><td>3.65 × 10<sup>11</sup> × 500 B</td><td>≈ 183 TB</td></tr>
+            <tr class="total"><td>Storage, 3 replicas</td><td>182.5 TB × 3</td><td>≈ 550 TB</td></tr>
+            <tr><td>Key length</td><td>62<sup>6</sup> = 5.7 × 10<sup>10</sup> &lt; 3.65 × 10<sup>11</sup> ≤ 62<sup>7</sup> = 3.5 × 10<sup>12</sup></td><td>7 chars</td></tr>
+            <tr><td>Hot cache</td><td>100 M hot keys × 500 B</td><td>≈ 50 GB</td></tr>
+            <tr><td>Redirect egress, peak</td><td>347,000 /s × 500 B</td><td>≈ 175 MB/s</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Three things fall out of this. <strong>One</strong>: 7 base62 characters give 3.5 trillion keys, about 9.6 times what we need in 10 years, so we have headroom to waste some. <strong>Two</strong>: 50 GB of hot data fits in RAM on a few cache nodes, so the read path can be almost all memory. <strong>Three</strong>: 3,500 writes a second is small. The write path does not need anything exotic. Its only hard part is uniqueness.</p>
+      <p>For the hot set I'm assuming the usual skew: about 500 million distinct links get clicked on a given day, and the top 20%, so 100 million, take around 80% of clicks.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>Each number must change a decision. Say the decision out loud: "so 7 chars", "so it fits in RAM".</li>
+        <li><b>Draw now</b>A small table in the corner of the board. Keep it visible: you will point at it in the deep dives.</li>
+        <li><b>Seniority signal</b>Peak vs average, replication factor, and a sanity check (9.6× headroom).</li>
+        <li><b>Common mistake</b>Spending 10 minutes on arithmetic. Round hard: 10<sup>5</sup> s per day, 3× for peak.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The API contract</h2><span class="phase-time">min 10-13</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Four endpoints. The create call takes an <strong>idempotency key</strong>, because mobile clients retry on timeouts and I don't want one paste to create three links.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>REST API</figcaption>
+        <pre><code>POST /v1/urls
+Authorization: Bearer &lt;token&gt;
+Idempotency-Key: 7f3c9a2e-5b1d-4c8e-9f20-1a2b3c4d5e6f
+{ "long_url": "https://shop.example/p/123?utm=sms", "custom_alias": null, "expires_at": null }
+
+HTTP/1.1 201 Created
+{ "key": "C5yLQjE", "short_url": "https://sho.example/C5yLQjE", "expires_at": null }
+
+GET /C5yLQjE
+HTTP/1.1 302 Found
+Location: https://shop.example/p/123?utm=sms
+Cache-Control: private, max-age=0
+
+DELETE /v1/urls/C5yLQjE                       // owner only: 204, then 404 on redirect
+GET /v1/urls/C5yLQjE/stats?from=2026-11-01&amp;to=2026-11-07&amp;granularity=day</code></pre>
+      </figure>
+      <p>Errors: <code>409</code> if a custom alias is taken, <code>400</code> for invalid or blocked URLs, <code>429</code> when a caller passes their create limit, and <code>404</code> or <code>410 Gone</code> for unknown or expired keys.</p>
+      <p>I'm choosing <strong>302, not 301</strong>, for the redirect. A 301 is cached by the browser forever, which saves us traffic but means we never see repeat clicks and can never change or delete the link. I'll come back to this trade-off.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>Idempotency and status codes show you have run real APIs, in one sentence each.</li>
+        <li><b>Draw now</b>Write the 4 endpoints in one line each. Do not write full JSON on a whiteboard.</li>
+        <li><b>Seniority signal</b>Raising 301 vs 302 yourself, tied to the analytics requirement F4.</li>
+        <li><b>Common mistake</b>Designing a key-only GET API (<code>GET /v1/resolve?key=</code>). The redirect is a plain GET on the short path.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Schema and the choice of store</h2><span class="phase-time">min 13-16</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>The access pattern is one thing: <strong>get by key</strong>. No joins, no range scans on the hot path. That points to a partitioned key-value or wide-column store, such as Cassandra or DynamoDB, with the short key as the partition key, so load spreads evenly by hash.</p>
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>Logical schema (SQL for clarity; same shape as a Cassandra / DynamoDB table)</figcaption>
+        <pre><code>CREATE TABLE urls (
+  short_key   VARCHAR(16) PRIMARY KEY,      -- partition key: hash-distributed
+  long_url    TEXT        NOT NULL,
+  owner_id    BIGINT,
+  created_at  TIMESTAMP   NOT NULL,
+  expires_at  TIMESTAMP                     -- NULL = default 10-year retention
+);
+
+-- Idempotent create: remember the request, not just the result
+CREATE TABLE create_requests (
+  owner_id         BIGINT,
+  idempotency_key  UUID,
+  short_key        VARCHAR(16) NOT NULL,
+  created_at       TIMESTAMP   NOT NULL,
+  PRIMARY KEY (owner_id, idempotency_key)  -- expire rows after 24 h
+);
+
+-- Custom alias: must be a conditional write. In Cassandra:
+--   INSERT INTO urls (...) VALUES (...) IF NOT EXISTS;   (lightweight transaction, Paxos)
+-- In DynamoDB: PutItem with ConditionExpression attribute_not_exists(short_key)</code></pre>
+      </figure>
+      <p>Why not one Postgres? It would be fine for the write rate, and I'd happily start there. But 550 TB with replicas and 17,000 cache-miss reads a second at peak means sharding anyway, and a store that shards by hash and replicates across zones out of the box saves us building that ourselves.</p>
+      <p>I'm <strong>not</strong> deduplicating identical long URLs by default. Two users shortening the same URL get two keys, so each owner has their own analytics and can delete theirs. If we want dedupe, it's a secondary table keyed by <code>hash(owner_id, long_url)</code>.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>Pick the store from the access pattern, then say what you'd lose. "Postgres would work, here is why I don't" beats naming a database by habit.</li>
+        <li><b>Draw now</b>One table box with 5 columns, the key underlined.</li>
+        <li><b>Seniority signal</b>Knowing that "IF NOT EXISTS" in Cassandra is a Paxos round, so you only use it for custom aliases, not every insert.</li>
+        <li><b>Common mistake</b>Using an auto-increment primary key and exposing it. That breaks N5 and makes the DB the bottleneck.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+
+  <div class="beat full">
+    <div class="say">
+      <p>Let me draw it in the order a request meets it. I'll keep reads and writes as separate services because they scale 100 to 1 and fail differently.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">URL shortener: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 456" role="img" aria-label="Clients call an API gateway. Writes go to a shorten service that leases ID ranges from an allocator and writes to a Cassandra URL store. Reads go to a redirect service that checks a Redis cache, falls back to the URL store, returns a 302, and sends click events through Kafka to an analytics job.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 200)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Client</text><text class="sd-ts" x="52" y="40">browser · app</text></g>
+        <g class="sd-lb" transform="translate(160 200)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">API gateway</text><text class="sd-ts" x="60" y="40">L7 LB · TLS · limits</text></g>
+        <path class="sd-arrow" d="M120 226 H160"/>
+      </g>
+      <g data-step="2">
+        <g class="sd-svc" transform="translate(336 96)"><rect width="144" height="52" rx="6"/><text class="sd-t" x="72" y="23">Shorten service</text><text class="sd-ts" x="72" y="40">stateless · ×4</text></g>
+        <g class="sd-store" transform="translate(744 150)"><path d="M0 12 V84 A60 12 0 0 0 120 84 V12"/><ellipse cx="60" cy="12" rx="60" ry="12"/><text class="sd-t" x="60" y="50">URL store</text><text class="sd-ts" x="60" y="66">Cassandra</text><text class="sd-ts" x="60" y="80">RF=3 · by key</text></g>
+        <path class="sd-arrow" d="M280 214 H308 V122 H336"/>
+        <text class="sd-elabel start" x="314" y="178">POST</text>
+        <path class="sd-arrow" d="M480 128 H700 V180 H744"/>
+        <text class="sd-elabel mid" x="600" y="120">insert key → URL</text>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc" transform="translate(560 16)"><rect width="160" height="52" rx="6"/><text class="sd-t" x="80" y="23">ID range allocator</text><text class="sd-ts" x="80" y="40">etcd · 1M ids per lease</text></g>
+        <path class="sd-arrow" d="M440 96 V42 H560"/>
+        <text class="sd-elabel start" x="448" y="76">lease (rare)</text>
+      </g>
+      <g data-step="4">
+        <g class="sd-svc focal" transform="translate(336 304)"><rect width="144" height="52" rx="6"/><text class="sd-t" x="72" y="23">Redirect service</text><text class="sd-ts" x="72" y="40">stateless · ×30</text></g>
+        <g class="sd-cache" transform="translate(560 304)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Redis cache</text><text class="sd-ts" x="70" y="40">≈50 GB hot set · LRU</text></g>
+        <path class="sd-arrow focal" d="M280 238 H308 V330 H336"/>
+        <text class="sd-elabel start" x="314" y="292">GET /key</text>
+        <path class="sd-arrow focal" d="M480 330 H560"/>
+        <path class="sd-arrow" d="M480 314 H512 V222 H744"/>
+        <text class="sd-elabel mid" x="628" y="214">miss: read by key</text>
+        <path class="sd-arrow reply" d="M336 348 H68 V252"/>
+        <text class="sd-elabel mid" x="200" y="342">302 Location</text>
+        <g class="sd-num" transform="translate(140 212)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(308 276)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(520 344)"><circle r="9"/><text>3</text></g>
+        <g class="sd-num" transform="translate(512 262)"><circle r="9"/><text>4</text></g>
+        <g class="sd-num" transform="translate(200 362)"><circle r="9"/><text>5</text></g>
+      </g>
+      <g data-step="5">
+        <g class="sd-queue" transform="translate(560 392)"><rect width="140" height="44" rx="6"/><line x1="112" y1="8" x2="112" y2="36"/><line x1="122" y1="8" x2="122" y2="36"/><line x1="132" y1="8" x2="132" y2="36"/><text class="sd-t" x="56" y="20">Kafka</text><text class="sd-ts" x="56" y="35">clicks · by key</text></g>
+        <g class="sd-svc" transform="translate(744 392)"><rect width="120" height="44" rx="6"/><text class="sd-t" x="60" y="20">Analytics</text><text class="sd-ts" x="60" y="35">Flink → ClickHouse</text></g>
+        <path class="sd-arrow async" d="M408 356 V414 H560"/>
+        <text class="sd-elabel mid" x="484" y="406">click event</text>
+        <path class="sd-arrow async" d="M700 414 H744"/>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Entry point"><b>Entry point.</b> Every request hits an L7 API gateway behind DNS: TLS termination, auth on create, per-caller rate limits, routing by path.</li>
+      <li data-title="Write path"><b>Write path.</b> The shorten service validates the URL, gets a key, and writes <code>key → long_url</code> to a Cassandra table partitioned by key, replication factor 3 across zones.</li>
+      <li data-title="Key allocation"><b>Key allocation.</b> Each shorten node leases a block of 1 million counter values from an allocator (one etcd key, compare-and-set). Keys are made locally from the block, so there is no coordination per request.</li>
+      <li data-title="Read path (hot)"><b>Read path, the hot one.</b> (1) Client opens the link. (2) Gateway routes <code>GET /key</code> to the redirect service. (3) Redis lookup, about 95% hits. (4) On a miss, one read by key from Cassandra, then fill the cache. (5) Return 302 with the Location header.</li>
+      <li data-title="Analytics off the hot path"><b>Analytics, off the hot path.</b> The redirect service fires a click event to Kafka without waiting. A Flink job aggregates per link per minute into ClickHouse, which serves the stats API.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / reply</li><li><i class="focal"></i>hot path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Walking the hot path once more with the numbers: at 350,000 redirects a second, a stateless redirect node doing a cache lookup handles about 20,000 requests a second, so that's around 18 nodes; I'll run 30 for headroom and zone failure. With a 95% cache hit rate the URL store sees about 17,000 reads a second at peak, which a Cassandra cluster of this size handles comfortably.</p>
+      <p>The write path is 3,500 a second at peak across a handful of nodes. Each node hands out keys from its leased block in memory, so creating a link costs one database write.</p>
+      <p class="stage">I point at the two dashed arrows.</p>
+      <p>Everything dashed is asynchronous. If Kafka is slow, redirects don't slow down; we lose some click events at worst, and that's acceptable for "basic analytics".</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Narrating one request end to end with numbered arrows is the clearest proof the design works.</li>
+        <li><b>Draw now</b>Build left to right as the stepper does. Number the read path 1-5.</li>
+        <li><b>Seniority signal</b>Splitting read and write services, and saying what is synchronous vs asynchronous and why.</li>
+        <li><b>Common mistake</b>Drawing 15 boxes (Zookeeper, Prometheus, Vault...) before the request flow works. Every box must carry a request or a reason.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>There are three places this design can go wrong: <strong>generating unique keys</strong>, <strong>the read path under skew</strong>, and <strong>custom aliases plus expiry</strong>. Which would you like first? <span class="stage">If they have no preference, start with keys.</span></p>
+
+      <h3>Deep dive A: generating the key</h3>
+      <p>I see four options. Let me compare them quickly.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-26</span></p>
+      <ul>
+        <li><b>Why say this</b>Naming the hard parts and offering a choice hands the interviewer the steering wheel without losing it.</li>
+        <li><b>Seniority signal</b>Choosing the deep dives yourself. Junior candidates wait to be asked.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Ways to make a 7-character key. The accent row is the choice for this design.</caption>
+      <thead><tr><th scope="col">Approach</th><th scope="col">How</th><th scope="col">Collisions</th><th scope="col">Coordination</th><th scope="col">Guessable</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Hash + truncate</th><td>MD5/SHA-256 of the URL, reduce into the 62<sup>7</sup> space, base62</td><td><span class="mark bad">Yes</span>: by the birthday bound a collision is likely after ≈ √(3.5 × 10<sup>12</sup>) ≈ 1.9 M keys; must check and retry</td><td>A read before every write</td><td><span class="mark good">No</span></td></tr>
+        <tr><th scope="row">Random + check</th><td>Random 7 chars, conditional insert, retry on conflict</td><td><span class="mark meh">Rare</span> while the space is 10% full, rising after</td><td>Conditional write each time</td><td><span class="mark good">No</span></td></tr>
+        <tr class="pick"><th scope="row">Counter ranges + scramble</th><td>Lease 1 M ids per node, permute with a keyed bijection, base62</td><td><span class="mark good">None</span> by construction</td><td>One CAS per 1 M links</td><td><span class="mark good">No</span> (keyed permutation)</td></tr>
+        <tr><th scope="row">Key generation service</th><td>Pre-generate random keys offline, hand out batches</td><td><span class="mark good">None</span></td><td>Extra service and a keys table to keep in sync</td><td><span class="mark good">No</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <p>I'll take <strong>counter ranges</strong>. The allocator is one key in etcd holding "next free id". A shorten node does a compare-and-set to move it forward by 1 million and owns that block. At peak each of the 4 shorten nodes creates about 875 links a second, so a block lasts roughly <strong>19 minutes</strong>. Each node also holds one spare block, so the allocator can be down for over half an hour and nobody notices. If a node crashes, its unused ids are lost. That's fine: we have 9.6 times more keys than we need.</p>
+      <p>Raw counters would be sequential, which breaks N5. So before encoding I pass the counter through a <strong>keyed permutation</strong>: a small Feistel network over 42 bits with cycle-walking, so every counter maps to exactly one key in the 62<sup>7</sup> space, and without the secret you can't predict the next one. Then base62 with a fixed width of 7.</p>
+      <p class="stage">The safe default to write: a leased counter, a simple keyed shuffle (multiply and add modulo 62<sup>7</sup>, which is a bijection), and base62. It hides the order from casual users but is not cryptographic; the Feistel version below is the upgrade if they push on guessability. (about 24 lines: base62, a simple keyed shuffle, leased counter blocks.)</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard: <code>keys_simple.py</code> · runnable</figcaption>
+        <pre><code>import threading
+
+ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+SPACE = 62 ** 7                          # 3.5 trillion 7-character keys
+A, K = 2_654_435_761, 1_234_567_891      # secret; A shares no factor with 62 (odd, not 31)
+BLOCK = 1_000_000                        # counters leased per node at a time
+
+
+def shuffle(n: int) -&gt; int:              # a bijection on [0, SPACE): neighbours look unrelated
+    return (n * A + K) % SPACE
+
+
+def base62(n: int, width: int = 7) -&gt; str:
+    out = []
+    for _ in range(width):
+        n, r = divmod(n, 62)
+        out.append(ALPHABET[r])
+    return "".join(reversed(out))
+
+
+class KeyAllocator:
+    def __init__(self, lease):           # lease() = Redis INCRBY key_counter 1000000
+        self.lease, self.next, self.end = lease, 0, 0
+        self.lock = threading.Lock()
+
+    def new_key(self) -&gt; str:
+        with self.lock:
+            if self.next == self.end:    # block used up: one network call per million keys
+                self.end = self.lease()
+                self.next = self.end - BLOCK
+            n, self.next = self.next, self.next + 1
+        return base62(shuffle(n))
+
+
+if __name__ == "__main__":
+    import math
+    assert math.gcd(A, SPACE) == 1
+    counter = [0]
+    def lease():
+        counter[0] += BLOCK
+        return counter[0]
+    alloc = KeyAllocator(lease)
+    keys = [alloc.new_key() for _ in range(10_000)]
+    assert len(set(keys)) == 10_000 and all(len(k) == 7 for k in keys)
+    print(keys[:3])</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="40">
+        <figcaption>shortkey.py · runnable: <code>python3 shortkey.py</code></figcaption>
+        <pre><code>"""Short keys: leased counter ranges -&gt; keyed bijective scramble -&gt; base62."""
+from __future__ import annotations
+
+import hashlib
+import threading
+from dataclasses import dataclass, field
+
+ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+BASE = len(ALPHABET)                      # 62
+KEY_LEN = 7
+SPACE = BASE ** KEY_LEN                   # 62^7 = 3,521,614,606,208 keys
+
+# A keyed 42-bit Feistel network is a bijection on [0, 2^42). 62^7 &lt; 2^42, so
+# "cycle-walk": re-apply until the value lands inside [0, 62^7). Result: every
+# counter value maps to a unique key, and keys do not reveal the order.
+HALF_BITS = 21
+HALF_MASK = (1 &lt;&lt; HALF_BITS) - 1
+ROUNDS = 4
+SECRET = b"rotate-me-from-a-secret-store"      # demo only
+
+
+def _round(half: int, i: int) -&gt; int:
+    msg = half.to_bytes(3, "big") + bytes([i])
+    digest = hashlib.blake2b(msg, key=SECRET, digest_size=4).digest()
+    return int.from_bytes(digest, "big") &amp; HALF_MASK
+
+
+def _feistel(x: int) -&gt; int:
+    left, right = x &gt;&gt; HALF_BITS, x &amp; HALF_MASK
+    for i in range(ROUNDS):
+        left, right = right, left ^ _round(right, i)
+    return (left &lt;&lt; HALF_BITS) | right
+
+
+def _feistel_inv(x: int) -&gt; int:
+    left, right = x &gt;&gt; HALF_BITS, x &amp; HALF_MASK
+    for i in reversed(range(ROUNDS)):
+        left, right = right ^ _round(left, i), left
+    return (left &lt;&lt; HALF_BITS) | right
+
+
+def scramble(n: int) -&gt; int:
+    x = _feistel(n)
+    while x &gt;= SPACE:                    # cycle-walk, about 1.25 tries on average
+        x = _feistel(x)
+    return x
+
+
+def unscramble(n: int) -&gt; int:
+    x = _feistel_inv(n)
+    while x &gt;= SPACE:
+        x = _feistel_inv(x)
+    return x
+
+
+def encode(n: int, width: int = KEY_LEN) -&gt; str:
+    """Base62-encode n, left-padded to a fixed width."""
+    if not 0 &lt;= n &lt; BASE ** width:
+        raise ValueError("n out of range")
+    out = []
+    for _ in range(width):
+        n, r = divmod(n, BASE)
+        out.append(ALPHABET[r])
+    return "".join(reversed(out))
+
+
+def decode(s: str) -&gt; int:
+    n = 0
+    for ch in s:
+        n = n * BASE + ALPHABET.index(ch)
+    return n
+
+
+class RangeStore:
+    """Stand-in for etcd/ZooKeeper/a DB row: hands out disjoint id blocks."""
+
+    def __init__(self) -&gt; None:
+        self._next = 1                    # 0 would encode to "0000000"
+        self._lock = threading.Lock()
+
+    def lease(self, size: int) -&gt; range:
+        with self._lock:                  # in production: compare-and-set on one key
+            start, self._next = self._next, self._next + size
+        return range(start, start + size)
+
+
+@dataclass
+class KeyGenerator:
+    """One per app server. Only talks to the RangeStore once per block."""
+    store: RangeStore
+    block: int = 1_000_000
+    _ids: range = field(default_factory=lambda: range(0))
+    _pos: int = 0
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def next_key(self) -&gt; str:
+        with self._lock:
+            if self._pos &gt;= len(self._ids):
+                self._ids, self._pos = self.store.lease(self.block), 0
+            n = self._ids[self._pos]
+            self._pos += 1
+        return encode(scramble(n))
+
+
+if __name__ == "__main__":
+    store = RangeStore()
+    a, b = KeyGenerator(store, block=1000), KeyGenerator(store, block=1000)
+    keys = [a.next_key() for _ in range(3)] + [b.next_key() for _ in range(3)]
+    print(keys)
+    assert all(len(k) == KEY_LEN for k in keys)
+    assert unscramble(decode(keys[0])) == 1 and unscramble(decode(keys[3])) == 1001
+    results: list[list[str]] = [[] for _ in range(4)]
+
+    def worker(out: list[str]) -&gt; None:
+        out.extend(a.next_key() for _ in range(5000))
+
+    threads = [threading.Thread(target=worker, args=(r,)) for r in results]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    seen = {k for r in results for k in r}
+    assert len(seen) == 20_000, "duplicate keys under concurrency"
+    print("ok:", f"{SPACE:,} keys in the space")</code></pre>
+      </figure>
+      <p>Multi-region falls out for free: each region's allocator owns a disjoint slice of the counter space, for example by putting the region in the top bits, so regions never need to agree on anything to create a key.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 26-31</span></p>
+      <ul>
+        <li><b>Why say this</b>The comparison shows breadth; the "19 minutes plus a spare block" number shows you thought about the allocator failing.</li>
+        <li><b>Draw now</b>A number line: [node A: 1-1M][node B: 1M-2M]... then the arrow "permute → base62".</li>
+        <li><b>Seniority signal</b>Knowing the birthday bound kills hash-truncation early, and that "base62 of a counter" alone is enumerable.</li>
+        <li><b>Common mistake</b>Saying "MD5 then take 7 chars" with no collision plan, or a single global counter in Redis on every write.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: the read path at 350k a second</h3>
+      <p>The read path is cache-aside. Four details make it survive real traffic:</p>
+      <ol>
+        <li><strong>Request coalescing.</strong> When a popular key misses, hundreds of requests arrive together. Only one per node reads the database; the rest wait on its result. That stops a <strong>cache stampede</strong>.</li>
+        <li><strong>Negative caching.</strong> Scanners request random keys that don't exist. I cache "not found" for 60 seconds so they hit Redis, not Cassandra. The shorten path deletes that entry after it writes a new key, or a scanner that probed the key a moment earlier would make a fresh link return 404 for a minute. A stronger trick: because keys are an invertible permutation of a counter, the redirect service can unscramble a key and reject any counter above the allocator's high-water mark with no lookup at all.</li>
+        <li><strong>Hot keys.</strong> A link in a viral post can take 50,000 requests a second, more than one Redis shard wants. Each redirect node keeps a tiny in-process LRU, about 10,000 entries with a 30-second TTL, in front of Redis. That absorbs the top keys with no network hop.</li>
+        <li><strong>TTL tied to expiry.</strong> The cache TTL is the minimum of one day and the link's remaining life, so an expired link never redirects from cache.</li>
+      </ol>
+      <figure class="sd-code" data-lang="python" data-collapse="30">
+        <figcaption>redirect.py · runnable: <code>python3 redirect.py</code> (local LRU, coalescing, negative caching cleared on create, QUORUM retry before a 404)</figcaption>
+        <pre><code>"""Redirect read path: local LRU, then Redis cache-aside with negative caching and per-key
+request coalescing, then the store at ONE with a QUORUM retry before any 404."""
+from __future__ import annotations
+
+import threading
+import time
+from collections import OrderedDict
+from concurrent.futures import Future
+from dataclasses import dataclass
+
+MISSING = "__missing__"           # cached "this key does not exist" marker
+ONE, QUORUM = "ONE", "QUORUM"
+
+
+@dataclass(frozen=True)
+class Link:
+    long_url: str
+    expires_at: float | None      # unix seconds, None = never
+
+
+class LocalLRU:
+    """Tiny in-process cache for viral keys: ~10,000 entries, 30 s TTL, no network hop."""
+
+    def __init__(self, capacity: int = 10_000, ttl_s: float = 30.0) -&gt; None:
+        self.capacity, self.ttl_s = capacity, ttl_s
+        self._d: OrderedDict[str, tuple[str, float]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: str) -&gt; str | None:
+        with self._lock:
+            hit = self._d.get(key)
+            if hit is None or hit[1] &lt;= time.monotonic():
+                self._d.pop(key, None)
+                return None
+            self._d.move_to_end(key)
+            return hit[0]
+
+    def put(self, key: str, url: str) -&gt; None:
+        with self._lock:
+            self._d[key] = (url, time.monotonic() + self.ttl_s)
+            self._d.move_to_end(key)
+            while len(self._d) &gt; self.capacity:
+                self._d.popitem(last=False)
+
+
+class Redirector:
+    def __init__(self, cache, store, events) -&gt; None:
+        self.cache, self.store, self.events = cache, store, events
+        self.local = LocalLRU()
+        self._inflight: dict[str, Future] = {}
+        self._lock = threading.Lock()
+
+    def resolve(self, key: str) -&gt; tuple[int, str | None]:
+        url = self.local.get(key)
+        if url is None:
+            url = self.cache.get(f"url:{key}")
+            if url is None:
+                url = self._load_once(key)                   # miss: one DB read per key per node
+            if url != MISSING:
+                self.local.put(key, url)                     # never keep 404s locally
+        if url == MISSING:
+            return 404, None
+        self.events.send("clicks", key=key, value={"key": key, "ts": time.time()})  # async, fire-and-forget
+        return 302, url
+
+    def _load_once(self, key: str) -&gt; str:
+        with self._lock:
+            fut = self._inflight.get(key)
+            leader = fut is None
+            if leader:
+                fut = self._inflight[key] = Future()
+        if not leader:
+            return fut.result(timeout=0.2)                   # wait for the leader's read
+        try:
+            link: Link | None = self.store.get(key, consistency=ONE)
+            if link is None:                                 # maybe created ms ago in another zone
+                link = self.store.get(key, consistency=QUORUM)
+            now = time.time()
+            if link is None or (link.expires_at and link.expires_at &lt;= now):
+                url, ttl = MISSING, 60                       # short TTL stops scanners hammering the DB
+            else:
+                url = link.long_url
+                ttl = 86_400 if link.expires_at is None else max(1, int(min(86_400, link.expires_at - now)))
+            self.cache.set(f"url:{key}", url, ex=ttl)
+            fut.set_result(url)
+            return url
+        except Exception as exc:
+            fut.set_exception(exc)
+            raise
+        finally:
+            with self._lock:
+                self._inflight.pop(key, None)
+
+
+def on_created(cache, key: str) -&gt; None:
+    """Shorten path, after the row is written: drop any negative entry a scanner left."""
+    cache.delete(f"url:{key}")
+
+
+if __name__ == "__main__":
+    class FakeCache:
+        def __init__(self) -&gt; None:
+            self.d: dict[str, str] = {}
+
+        def get(self, k: str) -&gt; str | None:
+            return self.d.get(k)
+
+        def set(self, k: str, v: str, ex: int) -&gt; None:
+            self.d[k] = v
+
+        def delete(self, k: str) -&gt; None:
+            self.d.pop(k, None)
+
+    class LaggyStore:
+        """A replica in this zone has not seen the newest rows yet; QUORUM has."""
+
+        def __init__(self) -&gt; None:
+            self.rows: dict[str, Link] = {}
+            self.not_local: set[str] = set()
+            self.reads: list[str] = []
+
+        def get(self, key: str, consistency: str) -&gt; Link | None:
+            self.reads.append(consistency)
+            if consistency == ONE and key in self.not_local:
+                return None
+            return self.rows.get(key)
+
+    class Events:
+        def send(self, *a, **kw) -&gt; None:
+            pass
+
+    cache, store = FakeCache(), LaggyStore()
+    r = Redirector(cache, store, Events())
+
+    store.rows["fresh"] = Link("https://shop.example/a", None)
+    store.not_local.add("fresh")                             # written 2 ms ago in another zone
+    assert r.resolve("fresh") == (302, "https://shop.example/a")
+    assert store.reads == [ONE, QUORUM]                      # the retry closed the gap
+
+    assert r.resolve("nope") == (404, None) and cache.d["url:nope"] == MISSING
+    store.rows["nope"] = Link("https://shop.example/b", None)   # the key is created later ...
+    on_created(cache, "nope")                                # ... and the create clears the 404
+    assert r.resolve("nope") == (302, "https://shop.example/b")
+
+    n = len(store.reads)
+    for _ in range(1_000):                                   # a viral key: served from the local LRU
+        r.resolve("fresh")
+    assert len(store.reads) == n
+    print("ok: local LRU, negative cache cleared on create, QUORUM retry before 404")</code></pre>
+      </figure>
+      <p>And the <strong>301 vs 302</strong> decision belongs here. With 302 every click reaches us: we get analytics and can delete links, at the cost of serving every click. With 301 the browser caches the redirect forever and repeat clicks never reach us. I keep 302, and if load ever becomes a cost problem, I'd cache at the CDN edge with a short <code>s-maxage</code> of about a minute and count clicks from CDN logs.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 31-35</span></p>
+      <ul>
+        <li><b>Why say this</b>"Add a cache" is expected. Stampede, negative caching and hot keys are what get you a strong hire.</li>
+        <li><b>Draw now</b>A small box "local LRU" inside the redirect service, and a note "TTL = min(1 day, expiry)".</li>
+        <li><b>Seniority signal</b>Explaining the 301/302 trade-off in business terms: analytics and the ability to delete.</li>
+        <li><b>Common mistake</b>Write-through caching every new link. Most new links are never clicked; fill the cache on read.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="seq-title">
+    <p class="sd-fig-title" id="seq-title">Sequence: a redirect that misses the cache</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Sequence diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 720 330" role="img" aria-label="Sequence: the client sends GET to the redirect service; Redis returns a miss; the service coalesces concurrent misses, reads the URL store once, writes the value to Redis with a TTL, sends a click event to Kafka asynchronously, and returns a 302 to the client.">
+      <g class="sd-client" transform="translate(16 8)"><rect width="108" height="34" rx="6"/><text class="sd-t" x="54" y="22">Client</text></g>
+      <g class="sd-svc focal" transform="translate(196 8)"><rect width="108" height="34" rx="6"/><text class="sd-t" x="54" y="22">Redirect svc</text></g>
+      <g class="sd-cache" transform="translate(366 8)"><rect width="108" height="34" rx="6"/><text class="sd-t" x="54" y="22">Redis</text></g>
+      <g class="sd-store" transform="translate(516 4)"><path d="M0 8 V34 A54 8 0 0 0 108 34 V8"/><ellipse cx="54" cy="8" rx="54" ry="8"/><text class="sd-t" x="54" y="31">URL store</text></g>
+      <g class="sd-queue" transform="translate(636 8)"><rect width="76" height="34" rx="6"/><text class="sd-t" x="38" y="22">Kafka</text></g>
+      <line class="sd-lifeline" x1="70" y1="44" x2="70" y2="322"/>
+      <line class="sd-lifeline" x1="250" y1="44" x2="250" y2="322"/>
+      <line class="sd-lifeline" x1="420" y1="44" x2="420" y2="322"/>
+      <line class="sd-lifeline" x1="570" y1="46" x2="570" y2="322"/>
+      <line class="sd-lifeline" x1="674" y1="44" x2="674" y2="322"/>
+      <rect class="sd-act" x="245" y="72" width="10" height="230"/>
+      <path class="sd-arrow focal" d="M70 76 H245"/><text class="sd-elabel mid" x="158" y="70">GET /C5yLQjE</text>
+      <path class="sd-arrow" d="M255 106 H420"/><text class="sd-elabel mid" x="338" y="100">GET url:C5yLQjE</text>
+      <path class="sd-arrow reply" d="M420 130 H255"/><text class="sd-elabel mid" x="338" y="124">nil (miss)</text>
+      <g class="sd-note" transform="translate(262 140)"><rect width="150" height="22" rx="3"/><text x="8" y="15">coalesce: 1 read per key</text></g>
+      <path class="sd-arrow" d="M255 182 H570"/><text class="sd-elabel mid" x="412" y="176">SELECT long_url WHERE short_key=?</text>
+      <path class="sd-arrow reply" d="M570 206 H255"/><text class="sd-elabel mid" x="412" y="200">long_url, expires_at</text>
+      <path class="sd-arrow" d="M255 236 H420"/><text class="sd-elabel mid" x="338" y="230">SET … EX 86400</text>
+      <path class="sd-arrow async" d="M255 262 H674"/><text class="sd-elabel mid" x="560" y="256">click event (fire and forget)</text>
+      <path class="sd-arrow reply focal" d="M245 292 H70"/><text class="sd-elabel mid" x="158" y="286">302 Location</text>
+      <g class="sd-num" transform="translate(84 76)"><circle r="8"/><text>1</text></g>
+      <g class="sd-num" transform="translate(268 106)"><circle r="8"/><text>2</text></g>
+      <g class="sd-num" transform="translate(268 182)"><circle r="8"/><text>3</text></g>
+      <g class="sd-num" transform="translate(268 236)"><circle r="8"/><text>4</text></g>
+      <g class="sd-num" transform="translate(268 262)"><circle r="8"/><text>5</text></g>
+      <g class="sd-num" transform="translate(232 292)"><circle r="8"/><text>6</text></g>
+    </svg>
+    </div>
+    <figcaption>The hit path is steps 1, 2 and 6 only: one Redis round trip, under 1 ms inside a data centre.</figcaption>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: custom aliases, expiry and deletes</h3>
+      <p>Custom aliases live in the same table, so they can collide with generated keys. Two rules handle it. First, a custom alias may not be exactly 7 base62 characters (it needs a hyphen or a different length), so it can never equal a generated key. Second, the insert is <strong>conditional</strong>: <code>IF NOT EXISTS</code> in Cassandra or <code>attribute_not_exists</code> in DynamoDB, which costs a consensus round but only for the small share of creates that use an alias. A lost race returns 409.</p>
+      <p>For expiry I write the row with a TTL so the store deletes it itself, and the redirect service also checks <code>expires_at</code>, because a cached value may outlive the row by up to its cache TTL. Deletes do two things: delete the row, then delete the cache key. If the cache delete fails, the cache TTL bounds how long a deleted link keeps working. For abuse takedowns, where "a day" is too long, I publish the key on a small Kafka topic that every redirect node consumes to evict it from its local LRU and from Redis.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+      <ul>
+        <li><b>Why say this</b>Shows you think about the correctness edge (alias vs generated key) and about cache invalidation, the classic hard problem.</li>
+        <li><b>Seniority signal</b>Bounding staleness by TTL and having a fast path for the cases where the bound is too loose.</li>
+        <li><b>Common mistake</b>Forgetting that a cached redirect keeps working after delete or expiry.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Let me go through what breaks, worst first.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Redis shard lost</th><td>Misses jump; up to 350k/s could fall on Cassandra</td><td>Replica per shard with automatic failover; local LRU; coalescing; shed analytics first</td></tr>
+            <tr><th scope="row">Allocator down</th><td>No new blocks</td><td>A block lasts ≈ 19 min at peak and each node holds a spare, so outages under about 30 min are invisible</td></tr>
+            <tr><th scope="row">One zone down</th><td>A third of nodes gone</td><td>RF=3 across 3 zones, quorum reads/writes survive; services run N+1 per zone</td></tr>
+            <tr><th scope="row">Kafka slow</th><td>Click events back up</td><td>Bounded in-memory buffer, then drop and count drops; redirects never wait</td></tr>
+            <tr><th scope="row">Abuse: phishing links</th><td>Domain gets blocklisted by browsers</td><td>Check URLs against a threat list on create, re-scan asynchronously, takedown topic for instant eviction</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>And the trade-offs I made on purpose: <strong>302 over 301</strong>, paying for traffic to keep analytics and deletes. <strong>Availability over consistency on reads</strong>: a read at consistency ONE might miss a link created a few milliseconds ago in another zone, so on a miss I retry once at QUORUM before returning 404. <strong>Wasting key space</strong> on crashed blocks, to avoid coordination per write.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>Raising failures before you are asked is the single strongest senior signal in HLD.</li>
+        <li><b>Seniority signal</b>The "retry at QUORUM on miss" detail: you know the read-after-write gap and you closed it cheaply.</li>
+        <li><b>Common mistake</b>Listing generic risks ("the DB could go down") without the effect and the mitigation.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>To sum up: this is a read-heavy key-value lookup. Keys come from leased counter ranges passed through a keyed permutation and base62, so they are unique with no per-write coordination and not guessable. Links live in Cassandra partitioned by key. Redirects are served from Redis plus a local LRU with coalescing and negative caching, and return 302 so we keep analytics. Clicks flow asynchronously through Kafka.</p>
+      <p>With more time I'd look at three things: multi-region active-active reads with geo-DNS, a CDN edge cache for the top links, and a per-owner quota system for the create API.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>A clean 30-second recap tells the interviewer you know what mattered. "Next steps" shows judgement on priorities.</li>
+        <li><b>Common mistake</b>Running out of time mid-deep-dive with no summary. Watch the clock at minute 40.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why not just hash the long URL?</summary><div class="ans"><p>Squeezing a hash into 7 base62 characters, about 42 bits, makes a collision likely after about 1.9 million links by the birthday bound, so I would need a read-check-retry on every create. It also makes the same URL from two owners collide, which I don't want for per-owner analytics. Counters give zero collisions with one coordination per million links.</p></div></details>
+    <details><summary>Why not just Postgres with random keys and a unique index?</summary><div class="ans"><p>For a v1 that genuinely works: pick 7 random base62 characters, insert, and retry on a unique violation. Even after 10 years only about 1 in 10 random keys is taken, so a retry is rare. I move off it for the 550 TB and 350,000 reads a second, which need a partitioned store and a cache anyway, not because of key generation. If they push, I'd say: "random keys plus a unique index is my fallback; counter blocks just remove the retries."</p></div></details>
+    <details><summary>How do you count unique visitors per link?</summary><div class="ans"><p>Exact unique counts per link are expensive. I'd keep a HyperLogLog per link per day in the stream job: about 12 KB each in Redis's implementation, with around 0.8% standard error, and HLLs merge, so weekly uniques are a union of daily ones.</p></div></details>
+    <details><summary>A link goes viral at 100k requests per second. What happens?</summary><div class="ans"><p>The in-process LRU on each of the 30 redirect nodes takes it: that's about 3,300 requests a second per node, all served from local memory. Redis sees at most one refresh per node per 30 seconds. If it were bigger still, I'd let the CDN cache that one key for a few seconds.</p></div></details>
+    <details><summary>How would you make it multi-region?</summary><div class="ans"><p>Reads are easy: replicate the URL table to every region and route users with geo-DNS or anycast to the nearest one. Writes: each region gets its own slice of the counter space, so keys never conflict. Custom aliases are the exception: they need one global owner, so I'd send alias creates to a home region and accept the extra latency for that rare call.</p></div></details>
+    <details><summary>How do you stop someone enumerating every link?</summary><div class="ans"><p>The keyed permutation means consecutive creates give unrelated keys, so you can't walk the space. On top of that, rate limit redirects per client IP at the gateway, and negative caching makes random guessing cheap for us and slow for them: after 10 years about 1 in 9.6 random keys is valid, so the rate limit, not the key, is what protects private links. Truly private links need an access check, not a short key.</p></div></details>
+    <details><summary>Why Cassandra and not DynamoDB, MySQL or Redis as the main store?</summary><div class="ans"><p>DynamoDB is equally good: same access pattern, conditional writes, TTL. I'd pick it on a cloud where we don't want to run Cassandra. Sharded MySQL works too, but we'd own resharding. Redis as the source of truth would need hundreds of terabytes of RAM, which costs roughly 10 to 30 times as much per GB as SSD, for data that is mostly cold.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We'll use MD5 and take the first 7 characters."</p><p class="yes">"Hash-truncation collides after about 2 million links, so I'll use leased counter ranges with a keyed permutation: zero collisions and one coordination per million writes."</p></li>
+    <li><p class="no">"Add Redis to make it fast."</p><p class="yes">"Cache-aside in Redis for the 50 GB hot set, with request coalescing for stampedes, negative caching for scanners and a local LRU for viral keys."</p></li>
+    <li><p class="no">"301 because it's a permanent redirect."</p><p class="yes">"302, because analytics and deletes need every click to reach us. 301 is a cost optimisation I can add at the CDN later."</p></li>
+    <li><p class="no">"It needs to be highly available and scalable."</p><p class="yes">"Redirects at 99.99% and p99 under 50 ms; creates can be slightly less available; analytics can lag by seconds."</p></li>
+    <li><p class="no">"Cassandra because it scales."</p><p class="yes">"The only query is get-by-key, so a hash-partitioned store fits; Postgres works at this write rate, but 550 TB means sharding anyway."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Read-heavy lookup: 100 M creates a day, 100:1 reads, so about 3,500 writes and 350,000 redirects a second at peak.</li>
+      <li>7 base62 characters give 3.5 trillion keys, 9.6 times the 10-year need of 365 billion.</li>
+      <li>Keys from leased 1 M counter blocks, passed through a keyed permutation, then base62: unique, unguessable, no per-write coordination.</li>
+      <li>Cassandra partitioned by key holds 550 TB with 3 replicas; Redis plus a local LRU holds the 50 GB hot set, with coalescing and negative caching.</li>
+      <li>302 redirects keep analytics and deletes; clicks go async through Kafka to a stream job, so the hot path never waits.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="reliability.html"><small>← Previous</small><span class="title">Reliability patterns</span></a>
+  <a class="next" href="rate-limiter.html"><small>Next →</small><span class="title">Design a distributed rate limiter</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

@@ -1,0 +1,733 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Loss functions · Visual DL notes</title>
+<meta name="description" content="Squared error, absolute error, Huber and cross-entropy: how each one scores a prediction, and why cross-entropy punishes confident wrong answers.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>.formula-map > li { min-width: 0; }   /* long formulas scroll inside their card on phones */
+.panel-title { font-size: 0.85rem; color: var(--muted); margin: 10px 0 2px; }</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="index.html" aria-current="page">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Deep learning &amp; generative AI</a></li>
+    <li aria-current="page">Loss functions</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Deep learning · Topic 3 of 17 · Neural network basics</p>
+  <h1>Loss functions</h1>
+  <p class="big-idea">The loss turns "how wrong was that guess?" into one number. Training makes it small. Pick it well and <em>its slope shouts loudest exactly when the model is most wrong</em>.</p>
+  <div class="hero-meta"><span>About 15 minutes</span><span>Needs: sigmoid and softmax (previous topic); natural log, ln</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>A weather forecaster says "90% chance of sun", and it rains. How embarrassed should she be? Much more than if she had said "50%". A good scoring rule gives zero for a perfect call, grows as the call gets worse, and is brutal on confident mistakes.</p>
+  </div>
+  <p>A <span class="t">loss function</span> is that scoring rule for a network. It compares the <span class="t">prediction</span> with the <span class="t">target</span> (the true answer) and returns one number. A good loss is 0 for a perfect prediction, grows as the prediction gets worse, and has a slope that tells the optimizer clearly which way to move.</p>
+  <ul>
+    <li>Predicting a <strong>number</strong> (a price, a temperature) is <span class="t">regression</span>. It usually uses <span class="t">squared error</span>.</li>
+    <li>Predicting a <strong>class</strong> (cat, dog, bird) is <span class="t">classification</span>. It uses <span class="t">cross-entropy</span>: minus the log of the probability given to the true answer.</li>
+    <li>The forecaster's embarrassment for a confident miss is the <strong>log</strong> in cross-entropy: −ln 0.01 is about 4.6, while −ln 0.5 is only 0.69.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Drag the prediction and compare three scores</h3>
+    <p>A yes/no question with true answer <i>y</i> (pick below). The model outputs a probability <i>ŷ</i> for "yes". Drag the orange line left and right. The top chart shows each loss. The bottom chart shows how hard each loss pushes on the model's raw score (its logit) to fix the mistake.</p>
+  </div>
+  <p class="panel-title">Loss for this one prediction</p>
+  <div class="viz-stage"><svg id="v1-svg" role="img" aria-label="Three loss curves against predicted probability: squared error, absolute error and cross-entropy, with a draggable prediction line."></svg></div>
+  <p class="panel-title">Push on the raw score: how much the loss changes if the score is nudged (bigger means faster learning)</p>
+  <div class="viz-stage"><svg id="v1-grad" role="img" aria-label="Gradient size with respect to the logit for cross-entropy and squared error against predicted probability."></svg></div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-red"><span class="swatch"></span><span class="c-muted">cross-entropy −ln(probability of the true answer)</span></li>
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">squared error ½(ŷ − y)²</span></li>
+    <li class="c-muted"><span class="swatch dash"></span><span class="c-muted">absolute error |ŷ − y|</span></li>
+    <li class="c-accent"><span class="swatch"></span><span class="c-muted">your prediction ŷ</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v1-y-label">True answer <i>y</i></span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-y-label">
+        <input type="radio" name="v1-y" id="v1-y1" value="1" checked><label for="v1-y1">1 (yes)</label>
+        <input type="radio" name="v1-y" id="v1-y0" value="0"><label for="v1-y0">0 (no)</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v1-p">Predicted <span class="m"><i>ŷ</i></span></label>
+      <input type="range" id="v1-p" min="0.01" max="0.99" step="0.01" value="0.8">
+      <output id="v1-p-out" for="v1-p"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout accent"><span class="k">Cross-entropy</span><span class="v" id="v1-ce">0</span></div>
+    <div class="readout"><span class="k">Squared error</span><span class="v" id="v1-se">0</span></div>
+    <div class="readout"><span class="k">Absolute error</span><span class="v" id="v1-ae">0</span></div>
+    <div class="readout"><span class="k">CE push ŷ − y</span><span class="v" id="v1-gce">0</span></div>
+    <div class="readout"><span class="k">SE push (ŷ − y)·ŷ(1 − ŷ)</span><span class="v" id="v1-gse">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>A good guess.</strong> True answer 1, predict 0.8. Cross-entropy is −ln 0.8 = 0.223. The push on the logit is 0.8 − 1 = −0.2: "raise the score a bit".</span><button class="btn small" type="button" data-try="good">Set it up</button></li>
+    <li><span><strong>A bad guess.</strong> Predict 0.2 instead. Cross-entropy jumps to 1.609, about seven times worse.</span><button class="btn small" type="button" data-try="bad">Set it up</button></li>
+    <li><span><strong>Confident and wrong.</strong> Predict 0.01. Cross-entropy is 4.605 and its push is 0.99, almost the maximum. Squared error's push is only about 0.0098: it barely reacts. That is why classifiers use cross-entropy.</span><button class="btn small" type="button" data-try="conf">Set it up</button></li>
+    <li><span><strong>Flip the truth.</strong> Make the true answer 0 and predict 0.99. The curves mirror: now −ln(1 − ŷ) is the one that explodes.</span><button class="btn small" type="button" data-try="flip">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> one example, <i>ŷ</i> = σ(<i>a</i>) where <i>a</i> is the logit. Cross-entropy is −[<i>y</i> ln <i>ŷ</i> + (1 − <i>y</i>) ln(1 − <i>ŷ</i>)], whose slope with respect to <i>a</i> is <i>ŷ</i> − <i>y</i>. Squared error is ½(<i>ŷ</i> − <i>y</i>)<sup>2</sup>, whose slope with respect to <i>a</i> is (<i>ŷ</i> − <i>y</i>) · σ′(<i>a</i>) = (<i>ŷ</i> − <i>y</i>)<i>ŷ</i>(1 − <i>ŷ</i>).</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Only one term is on.</strong> Binary cross-entropy has two parts, but the true label switches one off. If <i>y</i> = 1 the loss is −ln <i>ŷ</i>; if <i>y</i> = 0 it is −ln(1 − <i>ŷ</i>).</li>
+    <li><strong>The log is harsh near zero.</strong> As the probability of the true answer drops toward 0, −ln shoots up toward infinity. Confident mistakes cost the most.</li>
+    <li><strong>Squared error stays small.</strong> For a probability it can never exceed ½ (with the ½ in front). Worse, its slope with respect to the logit contains the sigmoid's slope <i>ŷ</i>(1 − <i>ŷ</i>), which is tiny when the sigmoid is saturated. So a confidently wrong model gets almost no push: learning stalls on a <span class="t">plateau</span>.</li>
+    <li><strong>Cross-entropy cancels that factor.</strong> The log undoes the sigmoid's flatness. What is left is just <span class="m"><i>ŷ</i> − <i>y</i></span>, "predicted minus true", which is large exactly when the prediction is wrong.</li>
+  </ol>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>p(correct)</th><th class="num">1.0</th><th class="num">0.9</th><th class="num">0.7</th><th class="num">0.5</th><th class="num">0.1</th><th class="num">0.01</th></tr></thead>
+      <tbody><tr><td>loss −ln <i>p</i></td><td class="num">0</td><td class="num">0.105</td><td class="num">0.357</td><td class="num">0.693</td><td class="num">2.303</td><td class="num">4.605</td></tr></tbody>
+      <caption>How harsh −ln <i>p</i> is. Halving a high probability costs little; dropping toward 0 costs a lot.</caption>
+    </table>
+  </div>
+</section>
+
+<!-- ============ 03 MULTI-CLASS ============ -->
+<section class="story" aria-labelledby="s-multi">
+  <h2 id="s-multi"><span class="num">03</span>Many classes: cross-entropy with softmax</h2>
+  <p>With <i>K</i> classes, the true label is written <span class="t">one-hot</span>: a list with 1 for the true class and 0 elsewhere, such as [1, 0, 0] for "cat". Cross-entropy multiplies each log-probability by its label and adds. Only the true class survives, so the loss is −ln(probability of the true class).</p>
+  <p>Worked example. Logits <i>z</i> = [2, 1, 0], true class "cat" (the first). Softmax gives <i>ŷ</i> = [0.665, 0.245, 0.090]. The loss is −ln 0.665 ≈ 0.408. The gradient with respect to the logits is <i>ŷ</i> − <i>y</i>:</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>class</th><th class="num">logit <i>z</i></th><th class="num">softmax <i>ŷ</i></th><th class="num">one-hot <i>y</i></th><th class="num">gradient <i>ŷ</i> − <i>y</i></th><th>meaning</th></tr></thead>
+      <tbody>
+        <tr><td>cat (true)</td><td class="num">2</td><td class="num">0.665</td><td class="num">1</td><td class="num">−0.335</td><td>raise this logit</td></tr>
+        <tr><td>dog</td><td class="num">1</td><td class="num">0.245</td><td class="num">0</td><td class="num">0.245</td><td>lower it</td></tr>
+        <tr><td>bird</td><td class="num">0</td><td class="num">0.090</td><td class="num">0</td><td class="num">0.090</td><td>lower it a little</td></tr>
+      </tbody>
+      <caption>Gradient descent subtracts the gradient, so a negative entry means "go up".</caption>
+    </table>
+  </div>
+  <div class="callout term">
+    <span class="callout-label">A built-in sanity check</span>
+    <p>A model that guesses evenly over <i>K</i> classes gives each class 1/<i>K</i>, so its loss is −ln(1/<i>K</i>) = ln <i>K</i>. For 10 classes that is about 2.30. A freshly started classifier should begin near ln <i>K</i>. If it starts far above, something in the setup is wrong.</p>
+  </div>
+</section>
+
+<!-- ============ VIZ 2: outliers ============ -->
+<section class="story" aria-labelledby="s-reg">
+  <h2 id="s-reg"><span class="num">04</span>Regression: squared, absolute and Huber</h2>
+  <p>For numbers, the error is <span class="m"><i>e</i> = prediction − target</span>. Squared error squares it, so big errors count hugely. Absolute error counts every unit of error the same. <span class="t">Huber loss</span> is a blend: squared for small errors, absolute for big ones, switching at a point <i>δ</i>. That keeps <span class="t">outliers</span> (rare, wild values) from taking over.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Drag the outlier and see who it fools</h3>
+    <p>Seven measurements sit on a number line. We want one single number that best summarises them. Each loss picks the number that makes its total smallest. Drag the hollow outlier.</p>
+  </div>
+  <div class="viz-stage"><svg id="v2-line" role="img" aria-label="Number line with seven data points, one draggable outlier, and the best single value chosen by squared, absolute and Huber loss."></svg></div>
+  <p class="panel-title">Loss for one error <i>e</i></p>
+  <div class="viz-stage"><svg id="v2-curves" role="img" aria-label="Loss against error for squared error, absolute error and Huber loss."></svg></div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">squared ½e² (best value: the mean)</span></li>
+    <li class="c-muted"><span class="swatch dash"></span><span class="c-muted">absolute |e| (best value: the median)</span></li>
+    <li class="c-green"><span class="swatch"></span><span class="c-muted">Huber with δ</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control grow">
+      <label for="v2-d">Huber switch point <span class="m"><i>δ</i></span></label>
+      <input type="range" id="v2-d" min="0.1" max="6" step="0.1" value="1">
+      <output id="v2-d-out" for="v2-d"></output>
+    </div>
+    <div class="control grow">
+      <label for="v2-o">Outlier value</label>
+      <input type="range" id="v2-o" min="0" max="12" step="0.1" value="9">
+      <output id="v2-o-out" for="v2-o"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Huber cost of error 1, error 3</span><span class="v" id="v2-h13">0</span></div>
+    <div class="readout"><span class="k">Squared → mean</span><span class="v" id="v2-mean">0</span></div>
+    <div class="readout"><span class="k">Absolute → median</span><span class="v" id="v2-med">0</span></div>
+    <div class="readout accent"><span class="k">Huber best</span><span class="v" id="v2-hub">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>A far outlier.</strong> Drag it to 12. The mean (squared error) chases it. The median and Huber with <i>δ</i> = 1 hardly move.</span><button class="btn small" type="button" data-try2="far">Set it up</button></li>
+    <li><span><strong>Huber as squared error.</strong> Set <i>δ</i> = 6. Every error is now "small", so Huber behaves like squared error and its answer equals the mean.</span><button class="btn small" type="button" data-try2="big">Set it up</button></li>
+    <li><span><strong>Worked Huber example.</strong> With <i>δ</i> = 1, an error of 1 costs ½ × 1<sup>2</sup> = 0.5, and an error of 3 costs 1 × (3 − 0.5) = 2.5 instead of ½ × 9 = 4.5. The "Huber cost" readout shows both numbers.</span><button class="btn small" type="button" data-try2="note">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Data:</strong> 1.5, 2, 2.5, 3, 3.5, 4 and the outlier (start 9). The Huber answer is found by a fine search over all values from 0 to 12.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">05</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Loss function</dt><dd>One number saying how wrong a prediction is; training makes it small.</dd></div>
+    <div><dt>Prediction (ŷ) and target (y)</dt><dd>ŷ ("y-hat") is the model's guess; y is the true answer for an example. Every page on this site uses these two letters this way.</dd></div>
+    <div><dt>Regression / classification</dt><dd>Predict a number / predict a class.</dd></div>
+    <div><dt>Squared error / MSE</dt><dd>½(<i>ŷ</i> − <i>y</i>)<sup>2</sup> per example; the mean of (<i>ŷ</i> − <i>y</i>)<sup>2</sup> over <i>N</i> examples, usually written without the ½, is the MSE. Default for regression.</dd></div>
+    <div><dt>Absolute error (MAE)</dt><dd>|<i>ŷ</i> − <i>y</i>|: every unit of error counts the same; robust to outliers.</dd></div>
+    <div><dt>Huber loss</dt><dd>Squared for errors up to <i>δ</i>, absolute beyond; outliers do not dominate.</dd></div>
+    <div><dt>Outlier</dt><dd>A rare, extreme value far from the rest.</dd></div>
+    <div><dt>Binary cross-entropy</dt><dd>−[<i>y</i> ln <i>ŷ</i> + (1 − <i>y</i>) ln(1 − <i>ŷ</i>)] for a yes/no output from a sigmoid.</dd></div>
+    <div><dt>Cross-entropy (multi-class)</dt><dd>−ln(probability of the true class), with a softmax output.</dd></div>
+    <div><dt>One-hot label</dt><dd>1 for the true class, 0 for all others.</dd></div>
+    <div><dt>Logit (a or z)</dt><dd>The raw score before the sigmoid or softmax.</dd></div>
+    <div><dt>"Predicted minus true"</dt><dd>The gradient of cross-entropy with respect to the logits: <i>ŷ</i> − <i>y</i>.</dd></div>
+    <div><dt>Plateau</dt><dd>A flat stretch of the loss surface where the gradient is tiny and learning stalls.</dd></div>
+    <div><dt>ln K sanity check</dt><dd>An even guess over <i>K</i> classes has loss ln <i>K</i> (2.30 for 10 classes).</dd></div>
+    <div><dt>nn.CrossEntropyLoss</dt><dd>PyTorch's multi-class cross-entropy. It applies log-softmax itself, so feed it raw logits.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">06</span>The maths, gently</h2>
+  <h3>Squared error (regression)</h3>
+  <div class="math left">per example:&nbsp; <i>J</i> = ½(<i>ŷ</i> − <i>y</i>)<sup>2</sup>,&nbsp;&nbsp; d<i>J</i>/d<i>ŷ</i> = <i>ŷ</i> − <i>y</i><br>over <i>N</i> examples (MSE):&nbsp; <i>J</i> = (1/<i>N</i>) Σ<sub><i>i</i></sub> (<i>ŷ</i><sub><i>i</i></sub> − <i>y</i><sub><i>i</i></sub>)<sup>2</sup></div>
+  <p>Libraries define MSE without the ½. The ½ only rescales the slope; it does not move the minimum, so both versions pick the same best answer.</p>
+  <dl class="where">
+    <div><dt><i>ŷ</i></dt><dd>the prediction</dd></div>
+    <div><dt><i>y</i></dt><dd>the true value</dd></div>
+    <div><dt>½</dt><dd>only there to make the slope clean: the 2 from the square cancels it</dd></div>
+    <div><dt><i>N</i></dt><dd>the number of examples; <i>i</i> counts them</dd></div>
+  </dl>
+
+  <h3>Binary cross-entropy</h3>
+  <div class="math left"><i>L</i> = −[ <i>y</i> · ln(<i>ŷ</i>) + (1 − <i>y</i>) · ln(1 − <i>ŷ</i>) ]<br>with <i>ŷ</i> = σ(<i>a</i>):&nbsp; ∂<i>L</i>/∂<i>a</i> = <i>ŷ</i> − <i>y</i></div>
+  <dl class="where">
+    <div><dt><i>ŷ</i></dt><dd>the predicted probability of class 1, from a sigmoid</dd></div>
+    <div><dt><i>y</i></dt><dd>the true label, 0 or 1</dd></div>
+    <div><dt><i>a</i></dt><dd>the logit, the score before the sigmoid</dd></div>
+    <div><dt>ln</dt><dd>the natural log. ln 1 = 0, and ln of a number between 0 and 1 is negative, so −ln is positive</dd></div>
+    <div><dt>∂<i>L</i>/∂<i>a</i></dt><dd>read it as "how much <i>L</i> changes when <i>a</i> is nudged a tiny bit". The curly ∂ means "the slope with respect to one input, holding the others still"</dd></div>
+  </dl>
+  <p>Example: <i>y</i> = 1. Predict 0.8: <i>L</i> = −ln 0.8 = 0.223. Predict 0.2: <i>L</i> = −ln 0.2 = 1.609. The push on the logit at 0.8 is 0.8 − 1 = −0.2.</p>
+
+  <h3>Multi-class cross-entropy</h3>
+  <div class="math left"><i>L</i> = −Σ<sub><i>k</i></sub> <i>y</i><sub><i>k</i></sub> · ln(<i>ŷ</i><sub><i>k</i></sub>) = −ln(<i>ŷ</i><sub>true</sub>)<br>with <i>ŷ</i> = softmax(<i>z</i>):&nbsp; ∂<i>L</i>/∂<i>z</i><sub><i>k</i></sub> = <i>ŷ</i><sub><i>k</i></sub> − <i>y</i><sub><i>k</i></sub></div>
+  <dl class="where">
+    <div><dt><i>y</i><sub><i>k</i></sub></dt><dd>the one-hot true label: 1 for the true class, 0 otherwise</dd></div>
+    <div><dt><i>ŷ</i><sub><i>k</i></sub></dt><dd>the predicted probability of class <i>k</i></dd></div>
+    <div><dt><i>z</i><sub><i>k</i></sub></dt><dd>the logit of class <i>k</i></dd></div>
+  </dl>
+
+  <h3>Huber loss</h3>
+  <div class="math left">Huber(<i>e</i>) = ½<i>e</i><sup>2</sup>&nbsp;&nbsp; if |<i>e</i>| ≤ <i>δ</i><br>Huber(<i>e</i>) = <i>δ</i>(|<i>e</i>| − ½<i>δ</i>)&nbsp;&nbsp; otherwise</div>
+  <dl class="where">
+    <div><dt><i>e</i></dt><dd>the error, prediction − target</dd></div>
+    <div><dt><i>δ</i></dt><dd>the switch-over point between the squared and the straight part</dd></div>
+  </dl>
+  <p>With <i>δ</i> = 1: prediction 21, target 20 gives <i>e</i> = 1 and loss 0.5. Prediction 23 gives <i>e</i> = 3 and loss 1 × (3 − 0.5) = 2.5, where ½<i>e</i><sup>2</sup> would give 4.5.</p>
+
+  <h3>Why not squared error for classification?</h3>
+  <p>With <i>ŷ</i> = σ(<i>a</i>), the chain rule gives ∂(½(<i>ŷ</i> − <i>y</i>)<sup>2</sup>)/∂<i>a</i> = (<i>ŷ</i> − <i>y</i>) · σ′(<i>a</i>). When the sigmoid is saturated, σ′ is close to 0, so the push vanishes even when the answer is badly wrong. Cross-entropy's log cancels σ′ and leaves <i>ŷ</i> − <i>y</i>.</p>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>PyTorch's <code>nn.CrossEntropyLoss</code> already applies log-softmax inside. Give it raw logits and integer class labels. Do not put a softmax layer before it: that applies softmax twice and hurts training.</p>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">07</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>Regression → squared error. Classification → cross-entropy = −ln(probability of the true class).</li>
+      <li>With sigmoid or softmax outputs, the gradient with respect to the logits is "predicted − true".</li>
+      <li>Cross-entropy punishes confident wrong answers hard (−ln 0.01 ≈ 4.6) and keeps a strong push; squared error stalls there.</li>
+      <li>A fresh <i>K</i>-class classifier should start at loss ≈ ln <i>K</i>.</li>
+      <li>Huber = squared for small errors, absolute for big ones; outliers do not dominate.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ 08 GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">08</span>Go deeper</h2>
+  <p>The key loss calculations done slowly, every formula in one place, and the traps people fall into.</p>
+
+  <!-- 1. Worked examples -->
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+  <p>One new symbol first. <strong>∂<i>L</i>/∂<i>a</i></strong> (read "partial <i>L</i> by <i>a</i>") is the slope of <i>L</i> when only <i>a</i> is nudged and every other number is held still. It is the same idea as d(loss)/d<i>w</i> from school calculus, written with a curly ∂ because <i>L</i> depends on many numbers at once.</p>
+
+  <div class="stepper" id="ws1" role="group" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: cross-entropy with softmax, and one step</h4>
+      <p>Three classes (cat, dog, bird), logits <span class="m"><i>z</i> = [2, 1, 0]</span>, true class cat, so the one-hot label is <span class="m"><i>y</i> = [1, 0, 0]</span>. For the last steps we nudge the logits with step size 1.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="Bars of predicted probability for cat, dog and bird. Cat, the true class, is highlighted. Later steps show the gradient on each logit and the bars after one update."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Softmax of [2, 1, 0]: <i>ŷ</i> ≈ [0.665, 0.245, 0.090].</div>
+          <p class="step-why">The model gives cat about two chances in three. Good, but not certain.</p></li>
+        <li><div class="step-work"><i>L</i> = −Σ<sub><i>k</i></sub> <i>y</i><sub><i>k</i></sub> ln <i>ŷ</i><sub><i>k</i></sub> = −ln 0.665 ≈ 0.408.</div>
+          <p class="step-why">The one-hot label switches off every term except the true class. Cross-entropy only asks: what probability did you give the right answer?</p></li>
+        <li><div class="step-work">Gradient on the logits: <i>ŷ</i> − <i>y</i> = [0.665 − 1, 0.245 − 0, 0.090 − 0] ≈ [−0.335, 0.245, 0.090].</div>
+          <p class="step-why">"Predicted minus true". The negative entry says raise cat's logit; the positive ones say lower dog and bird. The entries add up to 0.</p></li>
+        <li><div class="step-work">Why <i>ŷ</i> − <i>y</i>: <i>L</i> = −ln <i>ŷ</i><sub>cat</sub> and <i>ŷ</i><sub>cat</sub> = e<sup><i>z</i><sub>cat</sub></sup> / Σ<sub><i>j</i></sub> e<sup><i>z</i><sub><i>j</i></sub></sup>, so <i>L</i> = −<i>z</i><sub>cat</sub> + ln Σ<sub><i>j</i></sub> e<sup><i>z</i><sub><i>j</i></sub></sup>. Its slope in <i>z</i><sub><i>k</i></sub> is −[<i>k</i> is cat] + e<sup><i>z</i><sub><i>k</i></sub></sup> / Σ<sub><i>j</i></sub> e<sup><i>z</i><sub><i>j</i></sub></sup> = <i>ŷ</i><sub><i>k</i></sub> − <i>y</i><sub><i>k</i></sub>.</div>
+          <p class="step-why">The first term is −1 only for the true class (that is <i>y</i><sub><i>k</i></sub>); the second term is exactly the softmax output. Check: −2 + ln(e<sup>2</sup> + e<sup>1</sup> + e<sup>0</sup>) ≈ 0.408, the same loss as before.</p></li>
+        <li><div class="step-work">Step: <i>z</i> ← <i>z</i> − 1 × (<i>ŷ</i> − <i>y</i>) ≈ [2.335, 0.755, −0.090].</div>
+          <p class="step-why">We moved every logit against its gradient. Cat went up by 0.335, the others went down. (In a real network the logits change only through the weights. Moving the logits directly is a shortcut that shows which way the loss pushes them.)</p></li>
+        <li><div class="step-work">New softmax ≈ [0.772, 0.159, 0.068]; new loss = −ln 0.772 ≈ 0.258.</div>
+          <p class="step-why">Cat's probability rose from 0.665 to 0.772, so the loss fell from 0.408 to 0.258. One step of learning.</p></li>
+        <li><div class="step-work">Sanity check: guessing evenly over 10 classes gives −ln(1/10) = ln 10 ≈ 2.30.</div>
+          <p class="step-why">A fresh 10-class model should start with loss near 2.30. A start far above that means a bug in the setup.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" id="ws2" role="group" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: a confident wrong answer, two losses</h4>
+      <p>Sigmoid output <span class="m"><i>ŷ</i> = σ(<i>a</i>)</span>, true label <span class="m"><i>y</i> = 1</span>, logit <span class="m"><i>a</i> = −4</span>. We compare the push on the logit from cross-entropy and from squared error ½(<i>ŷ</i> − <i>y</i>)<sup>2</sup>.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="The size of the push on the logit as a function of the logit a, for true label 1: cross-entropy's push stays near 1 for very negative a, squared error's push sinks toward 0. A dot marks the current logit."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work"><i>ŷ</i> = σ(−4) = 1 / (1 + e<sup>4</sup>) ≈ 0.018.</div>
+          <p class="step-why">The model is 98% sure the answer is 0, and the answer is 1. Badly and confidently wrong.</p></li>
+        <li><div class="step-work">Cross-entropy: <i>L</i> = −ln 0.018 ≈ 4.02. Push ∂<i>L</i>/∂<i>a</i> = <i>ŷ</i> − <i>y</i> ≈ −0.982.</div>
+          <p class="step-why">A big loss and a big push: almost a full unit, telling the model to raise <i>a</i> fast.</p></li>
+        <li><div class="step-work">Squared error: ½(0.018 − 1)<sup>2</sup> ≈ 0.482.</div>
+          <p class="step-why">Squared error can never exceed 0.5 here, even for the worst possible answer. It barely notices how wrong this is.</p></li>
+        <li><div class="step-work">Its push: (<i>ŷ</i> − <i>y</i>) · σ′(<i>a</i>) = −0.982 × (0.018 × 0.982) ≈ −0.017.</div>
+          <p class="step-why">The chain rule brings in the sigmoid's slope, and at <i>a</i> = −4 the sigmoid is flat. The push almost vanishes.</p></li>
+        <li><div class="step-work">Ratio: 0.982 / 0.0173 ≈ 57. Cross-entropy pushes about 57 times harder.</div>
+          <p class="step-why">Cross-entropy's log cancels σ′, leaving <i>ŷ</i> − <i>y</i>. That is why it is the loss for classification: it learns fastest exactly when the model is most wrong.</p></li>
+        <li><div class="step-work">Compare a nearly right answer, <i>a</i> = 2: <i>ŷ</i> ≈ 0.881, cross-entropy push ≈ −0.119, squared-error push ≈ −0.013.</div>
+          <p class="step-why">When the answer is close, both pushes are small, as they should be. The big difference is only on the confident wrong side.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws3-title">
+    <div class="stepper-head">
+      <h4 id="ws3-title">Example 3: Huber loss with <i>δ</i> = 1</h4>
+      <p>Target 20. Two predictions: 21 and 23. Huber is ½<i>e</i><sup>2</sup> when |<i>e</i>| ≤ <i>δ</i>, and <i>δ</i>(|<i>e</i>| − ½<i>δ</i>) otherwise.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">Prediction 21: <i>e</i> = 21 − 20 = 1. Is |<i>e</i>| ≤ 1? Yes.</div>
+          <p class="step-why">A small error, so Huber uses its squared part.</p></li>
+        <li><div class="step-work">Loss = ½ × 1<sup>2</sup> = 0.5.</div>
+          <p class="step-why">Exactly what squared error would say.</p></li>
+        <li><div class="step-work">Prediction 23: <i>e</i> = 3 &gt; 1, so loss = 1 × (3 − 0.5) = 2.5.</div>
+          <p class="step-why">A big error, so Huber switches to its straight part: each extra unit of error adds only 1.</p></li>
+        <li><div class="step-work">Squared error would give ½ × 3<sup>2</sup> = 4.5.</div>
+          <p class="step-why">Huber charged 2.5 instead of 4.5. Far-off points (outliers) cannot drag the model around as much.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <!-- 2. Formula map -->
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Squared error and MSE</h4>
+      <div class="math left"><i>J</i> = ½(<i>ŷ</i> − <i>y</i>)<sup>2</sup>,&nbsp; d<i>J</i>/d<i>ŷ</i> = <i>ŷ</i> − <i>y</i><br>MSE = (1/<i>N</i>) Σ<sub><i>i</i></sub> (<i>ŷ</i><sub><i>i</i></sub> − <i>y</i><sub><i>i</i></sub>)<sup>2</sup></div>
+      <dl class="where">
+        <div><dt><i>ŷ</i>, <i>y</i></dt><dd>prediction and true value</dd></div>
+        <div><dt>½</dt><dd>only cleans the slope; libraries drop it</dd></div>
+        <div><dt><i>N</i></dt><dd>number of examples</dd></div>
+      </dl>
+      <p class="use-when">you predict a number (regression).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Absolute error</h4>
+      <div class="math">|<i>ŷ</i> − <i>y</i>|</div>
+      <dl class="where">
+        <div><dt>| |</dt><dd>size of the error, sign dropped</dd></div>
+      </dl>
+      <p class="use-when">every unit of error should count the same; its best single value is the median.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Huber loss</h4>
+      <div class="math left">½<i>e</i><sup>2</sup> if |<i>e</i>| ≤ <i>δ</i><br><i>δ</i>(|<i>e</i>| − ½<i>δ</i>) otherwise</div>
+      <dl class="where">
+        <div><dt><i>e</i></dt><dd>error, prediction − target</dd></div>
+        <div><dt><i>δ</i></dt><dd>switch-over point</dd></div>
+      </dl>
+      <p class="use-when">a regression target has outliers that squared error would chase.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Binary cross-entropy</h4>
+      <div class="math left"><i>L</i> = −[<i>y</i> ln <i>ŷ</i> + (1 − <i>y</i>) ln(1 − <i>ŷ</i>)]<br><i>ŷ</i> = σ(<i>a</i>):&nbsp; ∂<i>L</i>/∂<i>a</i> = <i>ŷ</i> − <i>y</i></div>
+      <dl class="where">
+        <div><dt><i>y</i></dt><dd>true label, 0 or 1</dd></div>
+        <div><dt><i>ŷ</i></dt><dd>predicted probability of class 1</dd></div>
+        <div><dt><i>a</i></dt><dd>logit before the sigmoid</dd></div>
+        <div><dt>∂<i>L</i>/∂<i>a</i></dt><dd>"partial <i>L</i> by <i>a</i>": the slope of <i>L</i> when only <i>a</i> is nudged</dd></div>
+      </dl>
+      <p class="use-when">the output is yes/no with a sigmoid.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Multi-class cross-entropy</h4>
+      <div class="math left"><i>L</i> = −Σ<sub><i>k</i></sub> <i>y</i><sub><i>k</i></sub> ln <i>ŷ</i><sub><i>k</i></sub> = −ln <i>ŷ</i><sub>true</sub><br><i>ŷ</i> = softmax(<i>z</i>):&nbsp; ∂<i>L</i>/∂<i>z</i><sub><i>k</i></sub> = <i>ŷ</i><sub><i>k</i></sub> − <i>y</i><sub><i>k</i></sub></div>
+      <dl class="where">
+        <div><dt><i>y</i><sub><i>k</i></sub></dt><dd>one-hot label: 1 for the true class</dd></div>
+        <div><dt><i>ŷ</i><sub><i>k</i></sub></dt><dd>predicted probability of class <i>k</i></dd></div>
+        <div><dt><i>z</i><sub><i>k</i></sub></dt><dd>logit of class <i>k</i></dd></div>
+      </dl>
+      <p class="use-when">the output picks one of several classes with a softmax.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Starting-loss check</h4>
+      <div class="math">−ln(1/<i>K</i>) = ln <i>K</i><span class="eq-note"><i>K</i> = 10: about 2.30</span></div>
+      <dl class="where">
+        <div><dt><i>K</i></dt><dd>number of classes</dd></div>
+      </dl>
+      <p class="use-when">you check that a freshly started classifier is wired correctly.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Squared error through a sigmoid</h4>
+      <div class="math">∂(½(<i>ŷ</i> − <i>y</i>)<sup>2</sup>)/∂<i>a</i> = (<i>ŷ</i> − <i>y</i>) · σ′(<i>a</i>)</div>
+      <dl class="where">
+        <div><dt>σ′(<i>a</i>)</dt><dd>sigmoid slope, near 0 when saturated</dd></div>
+      </dl>
+      <p class="use-when">you need to explain why squared error stalls on classification (Example 2).</p>
+    </li>
+  </ul>
+
+  <!-- 3. Common mistakes -->
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Squared error works fine for classification"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Any loss that is 0 when right and bigger when wrong will do.</p></div>
+        <div class="mistake-right"><p>With a sigmoid output, squared error's push is multiplied by σ′, which is tiny when the model is confidently wrong: −0.017 instead of cross-entropy's −0.982 at <i>a</i> = −4.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Loss against the predicted probability of the true class: cross-entropy shoots up toward infinity as the probability goes to 0, squared error stays below 0.5."></svg>
+        <figcaption>True label 1. Cross-entropy (red) explodes near 0; squared error (blue) never passes 0.5.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"Put a softmax before nn.CrossEntropyLoss"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>The loss needs probabilities, so add a softmax layer at the end of the model.</p></div>
+        <div class="mistake-right"><p><code>nn.CrossEntropyLoss</code> applies log-softmax inside. Give it raw logits and integer labels; an extra softmax squashes twice and hurts training.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Cross-entropy looks at all the wrong classes too"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>The loss adds up how wrong every class's probability is.</p></div>
+        <div class="mistake-right"><p>With a one-hot label, only −ln <i>ŷ</i><sub>true</sub> survives. The other classes matter only through softmax, which shares probability among all of them.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"A starting loss of 2.3 means my model is broken"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>A fresh 10-class classifier should start near loss 0.</p></div>
+        <div class="mistake-right"><p>An untrained model guesses about evenly, so it should start near ln 10 ≈ 2.30. Far above that is the warning sign.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Huber is just squared error with a cap"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Above <i>δ</i>, Huber stops growing.</p></div>
+        <div class="mistake-right"><p>It keeps growing, but in a straight line instead of a square: error 3 costs 2.5, not 4.5, and error 4 costs 3.5.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <!-- 4. Where this leads -->
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="backprop.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Backpropagation &amp; vanishing gradients</span><span class="lead-why">The push ŷ − y on the logits is where backprop starts; it carries it back to every weight.</span></a></li>
+    <li><a class="lead-card" href="activations.html"><span class="lead-kicker">Look back</span><span class="lead-title">Activation functions</span><span class="lead-why">Softmax and the sigmoid's slope, which make cross-entropy the right partner.</span></a></li>
+    <li><a class="lead-card" href="../ml/mle-convexity.html"><span class="lead-kicker">Machine learning</span><span class="lead-title">Maximum likelihood &amp; convexity</span><span class="lead-why">Why cross-entropy and squared error are not arbitrary: each is a negative log-likelihood.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="activations.html"><small>← Previous</small><span class="title">Activation functions</span></a>
+  <a class="next" href="backprop.html"><small>Next →</small><span class="title">Backpropagation &amp; vanishing gradients</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ================= VIZ 1 ================= */
+  var s1 = { y: 1, p: 0.8 };
+  function CE(p, y) { return y ? -Math.log(p) : -Math.log(1 - p); }
+  function SE(p, y) { return 0.5 * (p - y) * (p - y); }
+  function AE(p, y) { return Math.abs(p - y); }
+  function gCE(p, y) { return p - y; }
+  function gSE(p, y) { return (p - y) * p * (1 - p); }
+
+  var svg1 = V.$('#v1-svg'), svgG = V.$('#v1-grad');
+  var P1 = V.plot(svg1, { w: 640, h: 280, m: { t: 16, r: 16, b: 36, l: 44 }, x: [0, 1], y: [0, 5] });
+  V.axes(P1.layer('axes', true), P1.xs, P1.ys, { xTicks: 10, yTicks: 5, xLabel: 'predicted probability ŷ of "yes"', yLabel: 'loss' });
+  var PG = V.plot(svgG, { w: 640, h: 200, m: { t: 12, r: 16, b: 36, l: 44 }, x: [0, 1], y: [0, 1] });
+  V.axes(PG.layer('axes', true), PG.xs, PG.ys, { xTicks: 10, yTicks: 4, xLabel: 'predicted probability ŷ', yLabel: '|push|' });
+  var cAE = V.svg('path', { 'class': 'curve thin dashed s-muted' }, P1.layer('c'));
+  var cSE = V.svg('path', { 'class': 'curve s-blue' }, P1.layer('c'));
+  var cCE = V.svg('path', { 'class': 'curve s-red' }, P1.layer('c'));
+  var gSEl = V.svg('path', { 'class': 'curve s-blue' }, PG.layer('c'));
+  var gCEl = V.svg('path', { 'class': 'curve s-red' }, PG.layer('c'));
+  var dots = P1.layer('dots'), gdots = PG.layer('dots');
+  var vline = V.svg('line', { 'class': 'curve thin s-accent' }, P1.layer('v'));
+  var vlineG = V.svg('line', { 'class': 'curve thin s-accent' }, PG.layer('v'));
+  var handle = V.svg('g', {}, P1.layer('h', true));
+  V.svg('circle', { r: 16, 'class': 'ring' }, handle);
+  V.svg('circle', { r: 8, 'class': 'f-accent' }, handle);
+  var lblG = P1.layer('lbl', true);
+
+  function draw1() {
+    var y = s1.y, p = s1.p, xs = P1.xs, ys = P1.ys;
+    cCE.setAttribute('d', V.fnPath(function (q) { return CE(q, y); }, xs, ys, 0.004, 0.996, 400));
+    cSE.setAttribute('d', V.fnPath(function (q) { return SE(q, y); }, xs, ys, 0, 1, 200));
+    cAE.setAttribute('d', V.fnPath(function (q) { return AE(q, y); }, xs, ys, 0, 1, 200));
+    gCEl.setAttribute('d', V.fnPath(function (q) { return Math.abs(gCE(q, y)); }, PG.xs, PG.ys, 0, 1, 200));
+    gSEl.setAttribute('d', V.fnPath(function (q) { return Math.abs(gSE(q, y)); }, PG.xs, PG.ys, 0, 1, 200));
+    V.attr(vline, { x1: xs(p), x2: xs(p), y1: P1.y1, y2: P1.y0 });
+    V.attr(vlineG, { x1: PG.xs(p), x2: PG.xs(p), y1: PG.y1, y2: PG.y0 });
+    handle.setAttribute('transform', 'translate(' + xs(p).toFixed(2) + ',' + P1.y0 + ')');
+    V.clear(dots); V.clear(gdots); V.clear(lblG);
+    [[CE(p, y), 'f-red'], [SE(p, y), 'f-blue'], [AE(p, y), 'f-muted']].forEach(function (d) {
+      if (d[0] <= 5) V.svg('circle', { cx: xs(p), cy: ys(d[0]), r: 5, 'class': d[1] }, dots);
+    });
+    [[Math.abs(gCE(p, y)), 'f-red'], [Math.abs(gSE(p, y)), 'f-blue']].forEach(function (d) {
+      V.svg('circle', { cx: PG.xs(p), cy: PG.ys(d[0]), r: 5, 'class': d[1] }, gdots);
+    });
+    var lx = y ? 0.06 : 0.94, anchor = y ? 'start' : 'end';
+    V.svg('text', { x: xs(lx), y: ys(Math.min(CE(lx, y), 4.6)) - 6, 'text-anchor': anchor, 'class': 'ann', text: 'cross-entropy' }, lblG);
+    V.svg('text', { x: xs(y ? 0 : 1) + (y ? 6 : -6), y: ys(0.5) - 8, 'text-anchor': anchor, 'class': 'ann', text: 'squared ≤ ½' }, lblG);
+    V.svg('text', { x: xs(y ? 1 : 0) + (y ? -6 : 6), y: ys(0) - 8, 'text-anchor': y ? 'end' : 'start', 'class': 'lbl-muted', text: 'perfect: loss 0' }, lblG);
+    V.text('#v1-ce', V.fmt(CE(p, y), 3));
+    V.text('#v1-se', V.fmt(SE(p, y), 4));
+    V.text('#v1-ae', V.fmt(AE(p, y), 2));
+    V.text('#v1-gce', V.fmt(gCE(p, y), 3));
+    V.text('#v1-gse', V.fmt(gSE(p, y), 4));
+    var pt = y ? p : 1 - p, el = V.$('#v1-verdict'), msg, cls = '';
+    if (pt >= 0.7) { msg = 'Mostly right (' + V.pct(pt) + ' on the true answer). Every loss is small and the push is gentle.'; cls = 'good'; }
+    else if (pt >= 0.3) { msg = 'Unsure. Cross-entropy ' + V.fmt(CE(p, y), 3) + ' and a clear push of ' + V.fmt(Math.abs(gCE(p, y)), 2) + '.'; }
+    else { msg = 'Wrong and confident (' + V.pct(pt) + ' on the true answer). Cross-entropy pushes ' + V.fmt(Math.abs(gCE(p, y)), 2) + ', but squared error pushes only ' + V.fmt(Math.abs(gSE(p, y)), 4) + ': ' + V.num(Math.abs(gCE(p, y) / gSE(p, y)), 3) + ' times weaker.'; cls = 'bad'; }
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  var pS = V.bindSlider('#v1-p', { out: '#v1-p-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s1.p = v; draw1(); } });
+  var yR = V.bindRadios('v1-y', function (v) { s1.y = +v; draw1(); });
+  V.drag(handle, {
+    svg: svg1, keyStep: P1.iw / 100,
+    label: 'Predicted probability. Drag, or use left and right arrow keys.',
+    getPos: function () { return { x: P1.xs(s1.p), y: P1.y0 }; },
+    onMove: function (p) { pS.set(V.clamp(Math.round(P1.xs.invert(p.x) * 100) / 100, 0.01, 0.99)); }
+  });
+  var TRY1 = { good: [1, 0.8], bad: [1, 0.2], conf: [1, 0.01], flip: [0, 0.99] };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var t = TRY1[b.getAttribute('data-try')];
+      yR.set(String(t[0]), true); s1.y = t[0];
+      pS.set(t[1]);
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  s1.p = pS.get();
+  draw1();
+
+  /* ================= VIZ 2 ================= */
+  var BASE = [1.5, 2, 2.5, 3, 3.5, 4];
+  var s2 = { o: 9, d: 1 };
+  function huberE(e, d) { var a = Math.abs(e); return a <= d ? 0.5 * e * e : d * (a - 0.5 * d); }
+  function data() { return BASE.concat([s2.o]); }
+  function huberBest(xs, d) {
+    // convex: ternary search, then round
+    var lo = 0, hi = 12;
+    function tot(c) { var s = 0; xs.forEach(function (x) { s += huberE(x - c, d); }); return s; }
+    for (var i = 0; i < 200; i++) { var m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3; if (tot(m1) <= tot(m2)) hi = m2; else lo = m1; }
+    return (lo + hi) / 2;
+  }
+  function median(a) { var s = a.slice().sort(function (x, y) { return x - y; }); var n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; }
+
+  var svgL = V.$('#v2-line');
+  var PL = V.plot(svgL, { w: 640, h: 170, m: { t: 20, r: 20, b: 36, l: 20 }, x: [0, 12], y: [0, 1] });
+  (function () {
+    var g = PL.layer('axes', true);
+    V.svg('line', { x1: PL.x0, x2: PL.x1, y1: PL.y0, y2: PL.y0, 'class': 'ax' }, g);
+    PL.xs.ticks(12).forEach(function (v) {
+      V.svg('line', { x1: PL.xs(v), x2: PL.xs(v), y1: PL.y0, y2: PL.y0 + 4, 'class': 'ax' }, g);
+      V.svg('text', { x: PL.xs(v), y: PL.y0 + 18, 'text-anchor': 'middle', 'class': 'tick', text: V.num(v) }, g);
+    });
+  })();
+  var ptsG = PL.layer('pts'), mk = PL.layer('mk', true);
+  var outH = V.svg('g', {}, PL.layer('out', true));
+  V.svg('circle', { r: 16, 'class': 'ring' }, outH);
+  V.svg('circle', { r: 8, 'class': 'f-surface s-ink', 'stroke-width': 2 }, outH);
+  var yDots = PL.ys(0.15);
+
+  var svgC = V.$('#v2-curves');
+  var PC = V.plot(svgC, { w: 640, h: 240, m: { t: 16, r: 16, b: 36, l: 44 }, x: [-5, 5], y: [0, 8] });
+  V.axes(PC.layer('axes', true), PC.xs, PC.ys, { xTicks: 10, yTicks: 4, xLabel: 'error e', yLabel: 'loss' });
+  var cS = V.svg('path', { 'class': 'curve s-blue' }, PC.layer('c'));
+  var cA = V.svg('path', { 'class': 'curve thin dashed s-muted' }, PC.layer('c'));
+  var cH = V.svg('path', { 'class': 'curve s-green' }, PC.layer('c'));
+  var dMarks = PC.layer('dm');
+  cS.setAttribute('d', V.fnPath(function (e) { return 0.5 * e * e; }, PC.xs, PC.ys, -5, 5));
+  cA.setAttribute('d', V.fnPath(function (e) { return Math.abs(e); }, PC.xs, PC.ys, -5, 5));
+
+  function marker(x, row, cls, text) {
+    var px = PL.xs(x), y = PL.y1 + 4 + row * 30;
+    V.svg('line', { x1: px, x2: px, y1: y + 6, y2: PL.y0, 'class': 'curve thin ' + cls.replace('f-', 's-') }, mk);
+    V.svg('path', { d: 'M' + (px - 6) + ',' + y + ' L' + (px + 6) + ',' + y + ' L' + px + ',' + (y + 8) + 'Z', 'class': cls }, mk);
+    V.svg('text', { x: px + 9, y: y + 8, 'class': 'lbl-sm', text: text }, mk);
+  }
+  function draw2() {
+    var d = data(), mean = V.mean(d), med = median(d), hb = huberBest(d, s2.d);
+    V.clear(ptsG); V.clear(mk);
+    BASE.forEach(function (x) { V.svg('circle', { cx: PL.xs(x), cy: yDots, r: 6, 'class': 'f-ink2' }, ptsG); });
+    outH.setAttribute('transform', 'translate(' + PL.xs(s2.o).toFixed(2) + ',' + yDots + ')');
+    marker(mean, 0, 'f-blue', 'mean ' + V.fmt(mean, 2));
+    marker(med, 1, 'f-muted', 'median ' + V.fmt(med, 2));
+    marker(hb, 2, 'f-accent', 'Huber ' + V.fmt(hb, 2));
+    cH.setAttribute('d', V.fnPath(function (e) { return huberE(e, s2.d); }, PC.xs, PC.ys, -5, 5));
+    V.clear(dMarks);
+    if (s2.d < 5) [-s2.d, s2.d].forEach(function (x) {
+      V.svg('line', { x1: PC.xs(x), x2: PC.xs(x), y1: PC.y1, y2: PC.y0, 'class': 'leader' }, dMarks);
+    });
+    if (s2.d < 5) V.svg('text', { x: PC.xs(s2.d) + 4, y: PC.y1 + 12, 'class': 'ann', text: 'δ' }, dMarks);
+    V.text('#v2-mean', V.fmt(mean, 3)); V.text('#v2-med', V.fmt(med, 3)); V.text('#v2-hub', V.fmt(hb, 3)); V.text('#v2-h13', V.fmt(huberE(1, s2.d), 2) + ', ' + V.fmt(huberE(3, s2.d), 2));
+    var el = V.$('#v2-verdict');
+    V.text(el, 'The mean is pulled ' + V.fmt(mean - 2.75, 2) + ' away from the middle of the six normal points (2.75). Squared error lets the outlier\'s big error dominate; absolute and Huber (δ = ' + V.fmt(s2.d, 1) + ') cap its influence' + (s2.d >= 4 ? ', although with δ this large Huber acts almost like squared error.' : '.'));
+  }
+  var dS = V.bindSlider('#v2-d', { out: '#v2-d-out', fmt: function (v) { return V.fmt(v, 1); }, onInput: function (v) { s2.d = v; draw2(); } });
+  var oS = V.bindSlider('#v2-o', { out: '#v2-o-out', fmt: function (v) { return V.fmt(v, 1); }, onInput: function (v) { s2.o = v; draw2(); } });
+  V.drag(outH, {
+    svg: svgL, keyStep: PL.iw / 120,
+    label: 'Outlier. Drag, or use left and right arrow keys.',
+    getPos: function () { return { x: PL.xs(s2.o), y: yDots }; },
+    onMove: function (p) { oS.set(V.clamp(Math.round(PL.xs.invert(p.x) * 10) / 10, 0, 12)); }
+  });
+  var TRY2 = { far: [12, 1], big: [9, 6], note: [9, 1] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var t = TRY2[b.getAttribute('data-try2')];
+      oS.set(t[0], true); s2.o = t[0];
+      dS.set(t[1]);
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw2();
+})();
+/* ================= GO DEEPER: worked-example steppers and mistake pictures ================= */
+(function () {
+  'use strict';
+  function softmax(z) { var e = z.map(Math.exp), s = V.sum(e); return e.map(function (v) { return v / s; }); }
+
+  /* ---- Example 1: cross-entropy with softmax, one step ---- */
+  var Y = [1, 0, 0], Z0 = [2, 1, 0], P0 = softmax(Z0);
+  var G = P0.map(function (p, k) { return p - Y[k]; });
+  var Z1 = Z0.map(function (z, k) { return z - 1 * G[k]; }), P1 = softmax(Z1);
+  var NAMES = ['cat', 'dog', 'bird'];
+  var svgA = V.$('#ws1-svg');
+  V.attr(svgA, { viewBox: '0 0 320 230' });
+  var base = 180, top = 40;
+  V.svg('line', { x1: 30, x2: 300, y1: base, y2: base, 'class': 'ax' }, svgA);
+  var gA = V.svg('g', {}, svgA);
+  function drawA(i) {
+    V.clear(gA);
+    var after = i >= 5, P = after ? P1 : P0;
+    P.forEach(function (p, k) {
+      var x = 50 + k * 85, h = (base - top) * p;
+      if (after) V.svg('rect', { x: x, y: base - (base - top) * P0[k], width: 56, height: (base - top) * P0[k], rx: 3, 'class': 'f-none s-muted', 'stroke-dasharray': '4 3' }, gA);
+      V.svg('rect', { x: x, y: base - h, width: 56, height: Math.max(h, 1), rx: 3, 'class': k === 0 ? 'f-accent' : 'fs-blue s-blue' }, gA);
+      V.svg('text', { x: x + 28, y: base - h - 6, 'text-anchor': 'middle', 'class': 'lbl-sm', text: V.fmt(p, 3) }, gA);
+      V.svg('text', { x: x + 28, y: base + 16, 'text-anchor': 'middle', 'class': 'lbl-sm', text: NAMES[k] + (k === 0 ? ' (true)' : '') }, gA);
+      if (i >= 2 && i <= 4) V.svg('text', { x: x + 28, y: base + 34, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'grad ' + V.fmt(G[k], 3) }, gA);
+    });
+    var L = -Math.log(P[0]);
+    V.svg('text', { x: 160, y: 20, 'text-anchor': 'middle', 'class': 'lbl-sm', text: i === 0 ? 'predicted probabilities' : 'loss −ln ŷ(cat) = ' + V.fmt(L, 3) }, gA);
+    V.text('#ws1-cap', (after ? 'after one step: ' : '') + 'ŷ = [' + P.map(function (p) { return V.fmt(p, 3); }).join(', ') + '], loss ' + V.fmt(L, 3));
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Example 2: push on the logit, cross-entropy vs squared error ---- */
+  var sig = function (a) { return 1 / (1 + Math.exp(-a)); };
+  var pushCE = function (a) { return 1 - sig(a); };                       // |ŷ − y| for y = 1
+  var pushSE = function (a) { var s = sig(a); return (1 - s) * s * (1 - s); }; // |(ŷ − y)σ′(a)|
+  var svgB = V.$('#ws2-svg');
+  var PB = V.plot(svgB, { w: 320, h: 230, m: { t: 18, r: 12, b: 34, l: 36 }, x: [-6, 4], y: [0, 1.05] });
+  V.axes(PB.layer('axes', true), PB.xs, PB.ys, { xTicks: 5, yTicks: 4, xLabel: 'logit a', yLabel: 'size of push' });
+  V.svg('path', { 'class': 'curve s-red', d: V.fnPath(pushCE, PB.xs, PB.ys, -6, 4, 200) }, PB.layer('c1'));
+  V.svg('path', { 'class': 'curve s-blue', d: V.fnPath(pushSE, PB.xs, PB.ys, -6, 4, 200) }, PB.layer('c2'));
+  var labB = PB.layer('lab', true);
+  V.svg('text', { x: PB.xs(-5.8), y: PB.ys(0.78), 'class': 'lbl-sm', text: 'cross-entropy (red)' }, labB);
+  V.svg('text', { x: PB.xs(-5.8), y: PB.ys(0.18), 'class': 'lbl-sm', text: 'squared error (blue)' }, labB);
+  var dotsB = PB.layer('dots', true);
+  var STATE_B = [{ a: -4, ce: false, se: false }, { a: -4, ce: true, se: false }, { a: -4, ce: true, se: false }, { a: -4, ce: true, se: true }, { a: -4, ce: true, se: true }, { a: 2, ce: true, se: true }];
+  function drawB(i) {
+    var st = STATE_B[i];
+    V.clear(dotsB);
+    V.svg('line', { x1: PB.xs(st.a), x2: PB.xs(st.a), y1: PB.y0, y2: PB.y1, 'class': 'leader' }, dotsB);
+    if (st.ce) V.svg('circle', { cx: PB.xs(st.a), cy: PB.ys(pushCE(st.a)), r: 6, 'class': 'f-accent' }, dotsB);
+    if (st.se) V.svg('circle', { cx: PB.xs(st.a), cy: PB.ys(pushSE(st.a)), r: 6, 'class': 'f-accent' }, dotsB);
+    var t = 'a = ' + V.fmt(st.a, 0) + ', ŷ = ' + V.fmt(sig(st.a), 3);
+    if (st.ce) t += ', CE push ' + V.fmt(-pushCE(st.a), 3);
+    if (st.se) t += ', SE push ' + V.fmt(-pushSE(st.a), 4);
+    V.text('#ws2-cap', t);
+  }
+  V.stepper('#ws2', { onStep: drawB });
+
+  /* ---- Mistake picture 1: loss vs probability of the true class ---- */
+  var svgM = V.$('#mk1-svg');
+  V.attr(svgM, { viewBox: '0 0 420 170' });
+  var xs = V.scale([0, 1], [50, 400]), ys = V.scale([0, 4.6], [145, 10]);
+  V.svg('line', { x1: 50, x2: 400, y1: ys(0), y2: ys(0), 'class': 'ax' }, svgM);
+  V.svg('line', { x1: 50, x2: 50, y1: ys(0), y2: ys(4.6), 'class': 'ax' }, svgM);
+  [0, 0.5, 1].forEach(function (v) { V.svg('text', { x: xs(v), y: 160, 'text-anchor': 'middle', 'class': 'tick', text: String(v) }, svgM); });
+  [0, 2, 4].forEach(function (v) { V.svg('text', { x: 44, y: ys(v) + 4, 'text-anchor': 'end', 'class': 'tick', text: String(v) }, svgM); });
+  V.svg('path', { 'class': 'curve s-red', d: V.fnPath(function (p) { return -Math.log(p); }, xs, ys, 0.01, 1, 200, 0, 4.6) }, svgM);
+  V.svg('path', { 'class': 'curve s-blue', d: V.fnPath(function (p) { return 0.5 * (p - 1) * (p - 1); }, xs, ys, 0, 1, 100) }, svgM);
+  V.svg('text', { x: xs(0.6), y: 166, 'text-anchor': 'start', 'class': 'tick', text: 'ŷ for the true class' }, svgM);
+})();
+</script>
+</body>
+</html>

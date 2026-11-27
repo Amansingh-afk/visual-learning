@@ -1,0 +1,1018 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compression &amp; multimodal · Visual DL notes</title>
+<meta name="description" content="Small language models (GQA, sliding windows, mixture of experts), model compression (quantization, pruning, distillation, low-rank) and multimodal models (ViT, CLIP, multimodal LLMs), with interactive demos.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+.imgs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="index.html" aria-current="page">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Deep learning &amp; generative AI</a></li>
+    <li aria-current="page">Compression &amp; multimodal</li>
+  </ol>
+</nav>
+
+<main id="main">
+<header class="hero">
+  <p class="kicker">Deep learning · Topic 17 of 17 · Generative &amp; efficient models</p>
+  <h1>Small models, compression &amp; multimodal</h1>
+  <p class="big-idea">Big models are slow, hungry and expensive. You can <em>train small ones on better data, shrink trained ones, and teach them to see</em> as well as read.</p>
+  <div class="hero-meta"><span>About 35 minutes core, plus optional "Extra" boxes</span><span>Needs: the Transformer, attention, softmax with temperature</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Packing for a trip with a small suitcase. You can leave out things you never use (pruning). You can roll clothes tighter, storing each with less space (quantization). Or a seasoned traveller can teach you to pack light from the start (distillation). Then, at the destination, you want to describe photos to a friend, so you need a way to turn pictures into words they understand (multimodal models).</p>
+  </div>
+  <ul>
+    <li>Cutting connections that hardly matter is <span class="t">pruning</span>, like trimming a hedge.</li>
+    <li>Storing each number with fewer bits is <span class="t">quantization</span>, like rounding prices to whole euros.</li>
+    <li>A small <strong>student</strong> network copying a big <strong>teacher</strong> is <span class="t">knowledge distillation</span>.</li>
+    <li>Reusing the same values, or writing a big matrix as two thin ones, is <span class="t">parameter sharing</span> and <span class="t">low-rank decomposition</span>.</li>
+    <li>Models that connect pictures (and sound, video, page layout) with language are <span class="t">multimodal</span>.</li>
+  </ul>
+  <p>Why bother? A network with 60M parameters at 4 bytes each is 240 MB. Running in the cloud brings delay, cost and privacy problems; on a phone you are limited by memory, battery and download size. And moving numbers costs more energy than doing sums: reading from off-chip memory (DRAM) costs about 100× more than from on-chip memory.</p>
+</section>
+
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Squeeze 16 weights: quantize or prune</h3>
+    <p>Sixteen weights of a small layer sit on the number line (top) and in a 4 × 4 grid (bottom). Choose a method and a setting; each weight moves to its stored value.</p>
+  </div>
+  <div class="viz-stage"><svg id="v1-svg" role="img" aria-label="Number line of 16 weights with their compressed values and the allowed levels, and a 4 by 4 grid of the compressed weights."></svg></div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">original weight</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">stored value</span></li>
+    <li class="c-red"><span class="swatch"></span><span class="c-muted">rounding error</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v1-m-label">Method</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-m-label">
+        <input type="radio" name="v1-m" id="v1-m0" value="uni" checked><label for="v1-m0">Uniform levels</label>
+        <input type="radio" name="v1-m" id="v1-m1" value="km"><label for="v1-m1">k-means sharing</label>
+        <input type="radio" name="v1-m" id="v1-m2" value="prune"><label for="v1-m2">Prune</label>
+        <input type="radio" name="v1-m" id="v1-m3" value="rows"><label for="v1-m3">Prune neurons</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v1-b" id="v1-b-lab">Bits per weight</label>
+      <input type="range" id="v1-b" min="1" max="8" step="1" value="2">
+      <output id="v1-b-out" for="v1-b"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k" id="v1-k1">Levels</span><span class="v" id="v1-r1">—</span></div>
+    <div class="readout"><span class="k" id="v1-k2">Average error</span><span class="v" id="v1-r2">—</span></div>
+    <div class="readout"><span class="k" id="v1-k3">Weight 0.3 is stored as</span><span class="v" id="v1-r3">—</span></div>
+    <div class="readout accent"><span class="k" id="v1-k4">Size vs 32-bit</span><span class="v" id="v1-r4">—</span></div>
+    <div class="readout"><span class="k" id="v1-k5">A 7B model would need</span><span class="v" id="v1-r5">—</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>8-bit.</strong> Uniform, 8 bits: 256 levels across [−1, 1], step 2/255. Weight 0.3 is stored as level 166, read back as 0.3020. Error 0.002, and 4× smaller.</span><button class="btn small" type="button" data-try="b8">Set it up</button></li>
+    <li><span><strong>Binary.</strong> 1 bit: every weight becomes +α or −α (α = average size). 32× smaller, but a big error.</span><button class="btn small" type="button" data-try="b1">Set it up</button></li>
+    <li><span><strong>Smarter levels.</strong> k-means, 2 bits: 4 shared values placed where the weights crowd. Storage 16 × 2 + 4 × 32 = 160 bits vs 512: 3.2× smaller, with less error than 4 uniform levels.</span><button class="btn small" type="button" data-try="km">Set it up</button></li>
+    <li><span><strong>Trim the hedge.</strong> Prune 50% by size: the small weights become 0. The matrix is still 4 × 4, so on ordinary hardware it is no faster.</span><button class="btn small" type="button" data-try="pr">Set it up</button></li>
+    <li><span><strong>Remove whole neurons.</strong> Prune neurons (rows) instead: the matrix really shrinks, so it really gets faster.</span><button class="btn small" type="button" data-try="rows">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> 16 seeded weights in (−1, 1), one of them exactly 0.3. Uniform: range fixed to [−1, 1], step <i>s</i> = 2/(2<sup><i>b</i></sup> − 1), <i>q</i> = round((<i>w</i> + 1)/<i>s</i>), <i>ŵ</i> = −1 + <i>q</i><i>s</i>; 1 bit uses sign × average |<i>w</i>|. k-means: <i>k</i> = 2<sup><i>b</i></sup> shared values found by 1-D k-means, rate <i>n</i>·32 / (<i>n</i> log<sub>2</sub><i>k</i> + <i>k</i>·32) with <i>n</i> = 16. Pruning: by |<i>w</i>| for single weights, by the sum of |<i>w</i>| in a row for neurons. Output change uses the input <i>x</i> = (1, 1, 1, 1).</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening in compression</h2>
+  <ol class="steps">
+    <li><strong>Pruning.</strong> Trained networks are over-sized: many weights are near zero. Train big, then prune. Best recipe: <strong>train → prune small weights → retrain</strong>, several times; about 90% of weights can go with no accuracy loss (AlexNet 9× fewer weights, VGG-16 13×). An L1 penalty λΣ|<i>w</i>| pushes weights to exactly zero. Without retraining L1 works better; with iterative retraining L2 works better. <span class="t">Unstructured</span> (fine-grained) pruning removes single weights; <span class="t">structured</span> (coarse) pruning removes neurons, channels or layers. <span class="t">Static</span> pruning happens after training, <span class="t">dynamic</span> pruning during it.</li>
+    <li><strong>Which layers?</strong> Convolution layers are more sensitive than fully connected ones; the first conv layer is the most sensitive. FC layers tolerate 90%+ pruning, handy since they hold most parameters in AlexNet and VGG.</li>
+    <li><strong>The catch.</strong> Single-weight pruning makes matrices full of zeros. That saves disk space in a sparse format, but ordinary hardware still stores and multiplies the zeros, so memory and speed do not improve without special kernels. <span class="t">Neuron pruning</span> (for example DropNeuron) pushes all of a neuron's weights to zero together, then deletes the neuron: the matrices really shrink.</li>
+    <li><strong>Quantization.</strong> <em>8-bit uniform</em>: 256 equal levels, 4× smaller, fast integer maths, small accuracy loss. Done after training (<span class="t">PTQ</span>, post-training quantization) or simulated during training (<span class="t">QAT</span>, quantization-aware training); LLM methods include GPTQ, AWQ and 4-bit NF4. <em>Binary</em>: ±1 with one scale per layer, 32× smaller, multiplications become additions, but accuracy drops. <em>k-means sharing</em>: cluster a layer's weights into <i>k</i> groups; store a small <span class="t">codebook</span> of <i>k</i> values plus a log<sub>2</sub><i>k</i>-bit index per weight. Each centroid is fine-tuned with the sum of its members' gradients.</li>
+    <li><strong>Deep Compression</strong> stacks three tricks. Cut small weights. Round the rest to a few shared values. Then store common values with shorter codes (<span class="t">Huffman coding</span>). AlexNet shrank from 240 MB to 6.9 MB (35×), and VGG-16 from 552 MB to 11.3 MB (49×), with no loss in accuracy. The step-by-step factors are about 9–13× after pruning, 27–31× after sharing and 35–49× after Huffman coding.</li>
+  </ol>
+</section>
+
+<section class="story" aria-labelledby="s-kd">
+  <h2 id="s-kd"><span class="num">03</span>Distillation and dark knowledge</h2>
+  <p>A hard label for a dog photo says [cow 0, dog 1, cat 0, car 0]. A trained teacher might say [cow 0.05, dog 0.7, cat 0.24, car 0.01]: dogs look somewhat like cats and nothing like cars. This hidden similarity information is <span class="t">dark knowledge</span>. The small numbers are nearly invisible, so we <strong>soften</strong> the softmax with a temperature <i>T</i> before the student copies it.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Turn up the temperature to reveal dark knowledge</h3>
+    <p>Grey bars: the hard label. Blue bars: the teacher's softened probabilities at temperature <i>T</i>. The ranking never changes, but the runners-up become visible.</p>
+  </div>
+  <div class="viz-stage"><svg id="v2-svg" role="img" aria-label="Bar chart comparing the hard one-hot label with the teacher's softened probabilities."></svg></div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-s-label">Teacher</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-s-label">
+        <input type="radio" name="v2-s" id="v2-s0" value="dog" checked><label for="v2-s0">Dog photo</label>
+        <input type="radio" name="v2-s" id="v2-s1" value="z" ><label for="v2-s1">Logits (4, 2, 0)</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v2-T">Temperature <span class="m"><i>T</i></span></label>
+      <input type="range" id="v2-T" min="1" max="10" step="0.5" value="1">
+      <output id="v2-T-out" for="v2-T"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Top class</span><span class="v" id="v2-r1">—</span></div>
+    <div class="readout accent"><span class="k">Second class</span><span class="v" id="v2-r2">—</span></div>
+    <div class="readout"><span class="k">Smallest class</span><span class="v" id="v2-r3">—</span></div>
+    <div class="readout"><span class="k">Soft-loss weight T²</span><span class="v" id="v2-r4">—</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>The worked example.</strong> Logits (4, 2, 0): T = 1 gives (0.867, 0.117, 0.016); T = 4 gives (0.506, 0.307, 0.186). Same order, much more information.</span><button class="btn small" type="button" data-try2="z4">Set it up</button></li>
+    <li><span><strong>Dogs look like cats.</strong> Dog photo at T = 4: cat rises to 0.291 while car is 0.132. The student learns which mistakes are "reasonable".</span><button class="btn small" type="button" data-try2="dog">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> dog-photo teacher logits are ln(0.05, 0.7, 0.24, 0.01), so T = 1 gives exactly those probabilities. Softened probabilities: <i>q</i><sub><i>i</i></sub> = exp(<i>z</i><sub><i>i</i></sub>/<i>T</i>) / Σ<sub><i>j</i></sub> exp(<i>z</i><sub><i>j</i></sub>/<i>T</i>).</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-slm">
+  <h2 id="s-slm"><span class="num">04</span>Small language models</h2>
+  <p>Two levers make a small model strong. <strong>Feed it more and cleaner data</strong>: a 7B model trained on trillions of well-filtered tokens can beat a 175B one trained on less. <strong>Cut the running cost</strong>, mostly the memory needed while generating. The figure and the three tricks below are the main path; the named models are in an optional box.</p>
+  <details class="more">
+  <summary>Extra: the small-model zoo (LLaMA, Falcon, Phi, Alpaca, Llama 2–4, SOLAR, Qwen3)</summary>
+  <ul>
+    <li><strong>LLaMA</strong>: a standard decoder with <span class="t">RoPE</span> (rotary positions), pre-normalisation with <span class="t">RMSNorm</span> and the <span class="t">SwiGLU</span> activation; 7B–65B, public data only (1.0–1.4T tokens). LLaMA-13B beat GPT-3 (175B) on most benchmarks.</li>
+    <li><strong>Falcon / RefinedWeb</strong>: about 5T tokens of cleaned web text (URL blocklists, language identification, quality filters, heavy <span class="t">deduplication</span> with MinHash and suffix arrays) is enough for a strong model.</li>
+    <li><strong>Phi</strong> ("textbooks are all you need"): data quality can beat scale. Small models trained on textbook-quality web text plus <span class="t">synthetic</span> (LLM-written) textbooks and exercises. Phi-1 (1.3B) was trained for code; Phi-1.5 added common-sense reasoning; Phi-2 (2.7B) matched models up to about 25× larger; Phi-3-mini (3.8B) fits in about 1.8 GB at 4 bits and runs on a phone; Phi-4 continues the line with even more synthetic data.</li>
+    <li><strong>Instruction and chat tuning on a budget</strong>: Alpaca (52K instruction–response pairs written by a stronger model from 175 seed tasks, the Self-Instruct method), Vicuna (70K shared chat conversations; loss only on the assistant's replies), Orca (learn a strong model's step-by-step explanations; Orca 2 hides the strategy instructions, "prompt erasure").</li>
+    <li><strong>Llama 2-Chat</strong>: pretrain → SFT → RLHF with two reward models (helpfulness, safety), improved with rejection sampling and PPO. DPO is the simpler later alternative.</li>
+    <li><strong>SOLAR 10.7B</strong>: <span class="t">depth up-scaling</span>: two copies of a 32-layer model, drop 8 layers from each, stack to 48 layers, keep pretraining.</li>
+    <li><strong>Llama 3 / 4, Qwen3</strong>: 15T+ tokens, 128K vocabulary, GQA everywhere; Llama 4 uses MoE with a shared expert plus one routed expert (Scout 17B active / 109B total; Maverick 17B active / 400B total, with 128 experts); Qwen3 has one model with a "thinking" mode (long chain-of-thought) and a "non-thinking" mode. "235B-A22B" means 235B total, 22B active.</li>
+  </ul>
+  </details>
+</section>
+
+<div class="story">
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>The model keeps notes on every earlier word, so it does not have to reread them for each new word. Those notes are the <strong>KV cache</strong>, and on long chats they are what fill the GPU's memory. Sharing notes between attention heads makes the pile smaller.</p>
+  </div>
+</div>
+<figure class="fig" aria-labelledby="kv-cap">
+  <svg viewBox="0 0 600 190" role="img" aria-label="Three panels. Multi-head: each of 4 query heads has its own key-value head. Grouped-query: pairs of query heads share a key-value head. Multi-query: all 4 query heads share one key-value head.">
+    <g id="kvp"></g>
+  </svg>
+  <figcaption id="kv-cap">Shrinking the <strong>KV cache</strong> (the stored keys and values of earlier tokens). Multi-head attention (MHA): one key/value head per query head. Grouped-query (GQA): each group of query heads shares one. Multi-query (MQA): all share a single one. Query heads are never removed; only keys and values are shared.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-slm2">
+  <h3 id="s-slm2">Three running-cost tricks</h3>
+  <ol class="steps">
+    <li><strong>GQA / MQA.</strong> Share key/value heads between query heads. Mistral 7B: 32 query heads, 8 KV heads, so the cache is 4× smaller than with MHA, with nearly the same quality.</li>
+    <li><strong>Sliding window attention.</strong> Each token looks only at the previous <i>W</i> tokens: cost O(<i>n</i>·<i>W</i>) instead of O(<i>n</i><sup>2</sup>). Information still travels further because layers stack, like a message passed down a line: reach ≈ <i>L</i> × <i>W</i>. A <span class="t">rolling buffer cache</span> keeps only <i>W</i> slots: position <i>i</i> goes to slot <i>i</i> mod <i>W</i>, overwriting a token that has left the window. A long prompt is first <span class="t">pre-filled</span> into the cache, in chunks of size <i>W</i>.</li>
+    <li><strong>Mixture of experts (MoE).</strong> Picture a hospital with 8 specialists, where each patient (token) sees only 2 of them. Replace each feed-forward block by several <span class="t">experts</span>; a small <span class="t">router</span> sends each token to the top 2. Attention, embeddings and norms are shared. Mixtral 8×7B: 46.7B total parameters, but only 12.9B are used per token. MoE saves compute, not memory: all experts must be loaded.</li>
+  </ol>
+  <figure class="fig">
+    <svg id="moe-svg" viewBox="0 0 600 210" role="img" aria-label="Mixture of experts: one token goes to a router, which sends it to the top 2 of 8 expert blocks; their outputs are weighted and added."></svg>
+    <figcaption>One token, one router, 8 experts. The router scores every expert and sends the token to its top 2 (highlighted). Their two outputs are mixed by the router's weights. The other 6 experts do no work for this token, but they still sit in memory.</figcaption>
+  </figure>
+  <details class="more">
+  <summary>Extra: what the common LLM benchmarks measure</summary>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Benchmark</th><th>Measures</th></tr></thead>
+      <tbody>
+        <tr><td>MMLU / MMLU-Pro</td><td>knowledge across 57 subjects, multiple choice</td></tr>
+        <tr><td>BBH, AGIEval, GPQA</td><td>hard reasoning; admission tests; graduate science</td></tr>
+        <tr><td>ARC, HellaSwag, PIQA, WinoGrande</td><td>science questions; common-sense completion; physical common sense; pronouns</td></tr>
+        <tr><td>Natural Questions, TriviaQA, SimpleQA</td><td>closed-book factual QA</td></tr>
+        <tr><td>GSM8K, MATH, MGSM, AIME</td><td>grade-school to olympiad maths</td></tr>
+        <tr><td>HumanEval, MBPP, LiveCodeBench</td><td>code that passes unit tests (pass@k)</td></tr>
+        <tr><td>MT-Bench, Chatbot Arena, IFEval</td><td>chat judged by a strong LLM; human votes as Elo; following checkable instructions</td></tr>
+        <tr><td>BFCL, Needle-in-a-Haystack</td><td>tool calling; finding a planted fact in a long context</td></tr>
+        <tr><td>MMMU, DocVQA, ChartQA</td><td>multimodal college questions; document images; charts</td></tr>
+      </tbody>
+    </table>
+  </div>
+  </details>
+</section>
+
+<section class="story" aria-labelledby="s-mm">
+  <h2 id="s-mm"><span class="num">05</span>Teaching models to see</h2>
+  <p>An LLM only understands token vectors. To show it a picture you need (1) an <span class="t">image encoder</span> that turns the picture into vectors, (2) training that makes those vectors mean the same as matching words, and (3) a small <span class="t">connector</span> that turns image vectors into "visual tokens" the LLM can read.</p>
+  <ul>
+    <li><strong>Vision Transformer (ViT)</strong>: cut the image into 16 × 16 <span class="t">patches</span>, flatten and project each to a vector (a patch "token"), add a [CLS] token and position embeddings, run a Transformer. A 224 × 224 image gives 14 × 14 = 196 patches of 768 numbers each, 197 tokens with [CLS]. ViT lacks a CNN's built-in assumptions, so it needs huge data (about 300M images) to beat ResNets. Large ViTs secretly use background patches as scratch space; a few extra <span class="t">register tokens</span> fix the resulting attention artifacts.</li>
+    <li><strong>CLIP</strong>: an image encoder and a text encoder, each projected to the same size and normalised to length 1, trained on 400M image–caption pairs with a <span class="t">contrastive loss</span>: in a batch of <i>N</i> pairs, pull the <i>N</i> matching pairs together and push the <i>N</i><sup>2</sup> − <i>N</i> mismatched pairs apart. It enables <span class="t">zero-shot classification</span>: compare an image with "a photo of a {class}" for every class (76.2% on ImageNet, equal to a supervised ResNet-50).</li>
+  </ul>
+</section>
+
+<figure class="viz" id="viz3" aria-labelledby="viz3-title">
+  <div class="viz-head">
+    <h3 id="viz3-title">Match pictures to captions like CLIP</h3>
+    <p>Each cell is the cosine similarity between an image (row) and a caption (column). Click a row: softmax over that row says "which caption is mine?", and the loss is −ln of the correct caption's probability.</p>
+  </div>
+  <div class="viz-stage"><svg id="v3-svg" role="img" aria-label="Similarity matrix between images and captions with the correct pairs on the diagonal."></svg></div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v3-d-label">Batch</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v3-d-label">
+        <input type="radio" name="v3-d" id="v3-d0" value="four" checked><label for="v3-d0">4 pictures</label>
+        <input type="radio" name="v3-d" id="v3-d1" value="ex"><label for="v3-d1">Worked 3 × 3</label>
+        <input type="radio" name="v3-d" id="v3-d2" value="bad"><label for="v3-d2">Confused model</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v3-tau">Temperature <span class="m"><i>τ</i></span></label>
+      <input type="range" id="v3-tau" min="0.02" max="1" step="0.01" value="0.1">
+      <output id="v3-tau-out" for="v3-tau"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Positives N / negatives N² − N</span><span class="v" id="v3-r1">—</span></div>
+    <div class="readout"><span class="k">This row: best caption</span><span class="v" id="v3-r2">—</span></div>
+    <div class="readout"><span class="k">p(correct caption)</span><span class="v" id="v3-r3">—</span></div>
+    <div class="readout accent"><span class="k">Row loss −ln p</span><span class="v" id="v3-r4">—</span></div>
+  </div>
+  <p class="verdict" id="v3-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>A good match.</strong> Worked 3 × 3, row 1, τ = 0.1: similarities (0.5, 0.3, 0.1) become (5, 3, 1), so p = 148.41 / 171.22 = 0.867 and loss 0.143.</span><button class="btn small" type="button" data-try3="good">Set it up</button></li>
+    <li><span><strong>A wrong match.</strong> Confused model, row 1: (0.2, 0.4, 0.1) → p = 0.114, loss 2.17. Training pushes hard to fix it.</span><button class="btn small" type="button" data-try3="bad">Set it up</button></li>
+    <li><span><strong>Why τ matters.</strong> Raise τ to 1: cosines only span −1 to 1, so softmax barely separates them and even correct rows have a high loss. A small τ sharpens the choice.</span><button class="btn small" type="button" data-try3="tau">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> similarities are made up (no real encoder runs here). Row loss <i>L</i><sub>image <i>i</i></sub> = −ln[exp(<i>s</i><sub><i>ii</i></sub>/<i>τ</i>) / Σ<sub><i>j</i></sub> exp(<i>s</i><sub><i>ij</i></sub>/<i>τ</i>)]. CLIP averages this over images and, the same way, over captions (columns), and learns τ.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-mllm">
+  <h3 id="s-mllm">Multimodal LLMs</h3>
+  <p>The common recipe: a vision encoder (often a frozen CLIP-type ViT) → a connector → an LLM. Training has two stages: align the connector on image–caption pairs, then instruction-tune on visual conversations.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th></th><th>Linear / MLP projector (LLaVA)</th><th>Q-Former (BLIP-2)</th></tr></thead>
+      <tbody>
+        <tr><td>What it is</td><td>a linear layer (or 2-layer MLP) on every patch vector</td><td>a small Transformer with 32 learnable query vectors that cross-attend to the image</td></tr>
+        <tr><td>Visual tokens for the LLM</td><td>one per patch: 224 px with 14 × 14 patches → 256; 336 px → 576</td><td>always 32</td></tr>
+        <tr><td>Pros / cons</td><td>simple, keeps all detail / long LLM input</td><td>short, cheap input / harder to train, can lose detail</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <details class="more">
+  <summary>Extra: the multimodal model zoo (Flamingo, BLIP-2, LLaVA and others)</summary>
+  <ul>
+    <li><strong>Flamingo</strong>: frozen vision encoder and frozen LLM; a Perceiver Resampler makes 64 visual tokens; new <span class="t">gated cross-attention</span> layers whose tanh gate starts at 0, so it begins exactly as the original LLM. Strong few-shot learning from web pages with mixed images and text.</li>
+    <li><strong>BLIP-2</strong>: only the Q-Former is trained (contrastive, captioning and matching losses), then its 32 outputs become soft prompts. Beat Flamingo-80B on zero-shot VQA with 54× fewer trainable parameters. <strong>InstructBLIP</strong> also feeds the instruction into the Q-Former.</li>
+    <li><strong>LLaVA</strong>: CLIP ViT-L/14 → linear (later a 2-layer MLP) → an LLM; 158K instruction samples written by a text-only model from captions and boxes. Stage 1 trains the projection, stage 2 projection + LLM. <strong>MiniGPT-4</strong> trains just one linear layer.</li>
+    <li><strong>Others</strong>: VisualBERT (one BERT over words and detected object regions), LayoutLMv2 (text + 2-D boxes + image for documents), DINOv3 (7B self-supervised ViT; frozen features great for segmentation and depth), VideoCLIP, <strong>ImageBind</strong> (one space for 6 modalities, using images as the bridge), Video-LLaMA, MiniCPM-V (phone-sized), Gemma 3 (256 tokens per image; 5 local sliding-window layers per global layer), mPLUG (cheap cross-modal skip connections), UI-TARS (a screen-reading agent that outputs mouse and keyboard actions).</li>
+  </ul>
+  </details>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">06</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Model compression</dt><dd>Making a trained network smaller and faster while keeping accuracy.</dd></div>
+    <div><dt>Pruning</dt><dd>Removing weights or neurons that hardly matter.</dd></div>
+    <div><dt>Unstructured vs structured pruning</dt><dd>Single weights (saves disk) vs whole neurons/channels/layers (saves memory and time).</dd></div>
+    <div><dt>Static vs dynamic pruning</dt><dd>After training vs during training.</dd></div>
+    <div><dt>Neuron pruning (DropNeuron)</dt><dd>Group penalties push a neuron's weights to zero together, then the neuron is deleted.</dd></div>
+    <div><dt>Quantization</dt><dd>Storing numbers with fewer bits.</dd></div>
+    <div><dt>PTQ vs QAT</dt><dd>Quantize after training vs simulate quantization during training.</dd></div>
+    <div><dt>Binary quantization</dt><dd>Each weight becomes ±1 with one scale: 32× smaller, noticeable accuracy loss.</dd></div>
+    <div><dt>k-means weight sharing</dt><dd>k shared values (a codebook) plus a log₂k-bit index per weight.</dd></div>
+    <div><dt>Codebook</dt><dd>The small table of shared values.</dd></div>
+    <div><dt>Huffman coding</dt><dd>Gives frequent values shorter codes.</dd></div>
+    <div><dt>Deep Compression</dt><dd>Prune + share + Huffman: 35–49× smaller with no accuracy loss.</dd></div>
+    <div><dt>Knowledge distillation</dt><dd>A small student learns to copy a large teacher's outputs.</dd></div>
+    <div><dt>Dark knowledge</dt><dd>The similarity information in a teacher's small probabilities.</dd></div>
+    <div><dt>Temperature T (distillation)</dt><dd>Softens the softmax so small probabilities become visible; the student uses T = 1 at test time.</dd></div>
+    <div><dt>KL divergence</dt><dd>How different two distributions are; ≥ 0, and 0 only when equal.</dd></div>
+    <div><dt>Parameter sharing</dt><dd>Many connections reuse the same value (k-means, hashing, ALBERT, tied embeddings).</dd></div>
+    <div><dt>Low-rank decomposition</dt><dd>Write an m × n matrix as U (m × r) · V (r × n), for example by truncated SVD.</dd></div>
+    <div><dt>KV cache</dt><dd>Stored keys and values of earlier tokens, so they are not recomputed.</dd></div>
+    <div><dt>MHA / GQA / MQA</dt><dd>One KV head per query head / per group of query heads / one in total.</dd></div>
+    <div><dt>Sliding window attention</dt><dd>Each token attends to the previous W tokens only; reach ≈ L × W.</dd></div>
+    <div><dt>Rolling buffer cache</dt><dd>W cache slots; position i goes to slot i mod W.</dd></div>
+    <div><dt>Pre-fill</dt><dd>Putting the known prompt's keys and values into the cache before generating.</dd></div>
+    <div><dt>Mixture of experts (MoE)</dt><dd>Several expert feed-forward blocks; a router picks the top k per token.</dd></div>
+    <div><dt>Total vs active parameters</dt><dd>What must sit in memory vs what each token actually uses.</dd></div>
+    <div><dt>RoPE, RMSNorm, SwiGLU</dt><dd>Rotary positions; a simpler LayerNorm; a gated activation in the FFN.</dd></div>
+    <div><dt>Deduplication</dt><dd>Removing repeated documents from training data.</dd></div>
+    <div><dt>Synthetic data</dt><dd>Training text written by another model.</dd></div>
+    <div><dt>Self-Instruct</dt><dd>A strong model writes many instruction–response pairs from a few seeds.</dd></div>
+    <div><dt>Depth up-scaling</dt><dd>Grow a model by stacking trimmed copies of its layers.</dd></div>
+    <div><dt>Multimodal model</dt><dd>Connects images, audio, video or layout with language.</dd></div>
+    <div><dt>ViT, patch</dt><dd>A Transformer that reads an image cut into 16 × 16 patches as tokens.</dd></div>
+    <div><dt>Register tokens</dt><dd>Extra learnable tokens that give a ViT scratch space, removing attention artifacts.</dd></div>
+    <div><dt>CLIP</dt><dd>Image and text encoders trained contrastively into one shared space.</dd></div>
+    <div><dt>Contrastive loss</dt><dd>Pull matching pairs together, push mismatched pairs apart.</dd></div>
+    <div><dt>Zero-shot classification</dt><dd>Pick the class whose text "a photo of a {class}" is most similar to the image.</dd></div>
+    <div><dt>Connector</dt><dd>Turns image features into tokens for the LLM: linear/MLP projector or Q-Former.</dd></div>
+    <div><dt>Q-Former</dt><dd>A small Transformer with 32 learned queries that cross-attend to the image.</dd></div>
+    <div><dt>Gated cross-attention</dt><dd>New cross-attention layers with a gate starting at 0 (Flamingo).</dd></div>
+    <div><dt>ImageBind</dt><dd>One embedding space for 6 modalities, aligned through images.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">07</span>The maths, gently</h2>
+  <h3>8-bit uniform quantization</h3>
+  <div class="math"><i>s</i> = (max − min) / 255,&nbsp; <i>q</i> = round((<i>w</i> − min) / <i>s</i>),&nbsp; <i>ŵ</i> = min + <i>q</i>·<i>s</i></div>
+  <dl class="where">
+    <div><dt><i>s</i></dt><dd>the step between neighbouring levels</dd></div>
+    <div><dt><i>q</i></dt><dd>the stored 8-bit level number, 0 to 255</dd></div>
+    <div><dt><i>ŵ</i></dt><dd>the value read back</dd></div>
+  </dl>
+  <p>Range [−1, 1]: <i>s</i> = 2/255 = 0.007843. For <i>w</i> = 0.3: <i>q</i> = round(1.3 / 0.007843) = round(165.75) = 166, and <i>ŵ</i> = −1 + 166 × 0.007843 = 0.3020. Error 0.002. You need log<sub>2</sub><i>k</i> bits for <i>k</i> levels (4 → 2 bits, 256 → 8 bits).</p>
+
+  <h3>k-means compression rate</h3>
+  <div class="math"><i>r</i> = <i>n</i>·<i>b</i> / (<i>n</i>·log<sub>2</sub><i>k</i> + <i>k</i>·<i>b</i>)</div>
+  <dl class="where">
+    <div><dt><i>n</i></dt><dd>number of weights</dd></div>
+    <div><dt><i>b</i></dt><dd>original bits per weight (32)</dd></div>
+    <div><dt><i>k</i></dt><dd>number of shared values</dd></div>
+  </dl>
+  <p><i>n</i> = 16, <i>b</i> = 32, <i>k</i> = 4: 512 / (32 + 128) = 3.2×. For large <i>n</i> the codebook is negligible and <i>r</i> → 32/2 = 16×.</p>
+
+  <h3>Distillation loss</h3>
+  <div class="math">L = <i>α</i>·CE(<i>y</i>, softmax(<i>z</i><sub>s</sub>)) + (1 − <i>α</i>)·<i>T</i><sup>2</sup>·KL(softmax(<i>z</i><sub>t</sub>/<i>T</i>) ‖ softmax(<i>z</i><sub>s</sub>/<i>T</i>))</div>
+  <dl class="where">
+    <div><dt><i>z</i><sub>t</sub>, <i>z</i><sub>s</sub></dt><dd>teacher and student logits</dd></div>
+    <div><dt><i>y</i></dt><dd>the true (hard) label</dd></div>
+    <div><dt><i>α</i></dt><dd>balance between hard-label and soft-teacher losses (often 0.5)</dd></div>
+    <div><dt><i>T</i></dt><dd>temperature (often 2 to 4)</dd></div>
+    <div><dt><i>T</i><sup>2</sup></dt><dd>makes up for the soft gradients shrinking like 1/<i>T</i><sup>2</sup></dd></div>
+    <div><dt>KL(<i>p</i> ‖ <i>q</i>)</dt><dd>Σ<sub><i>i</i></sub> <i>p</i><sub><i>i</i></sub> log(<i>p</i><sub><i>i</i></sub>/<i>q</i><sub><i>i</i></sub>)</dd></div>
+  </dl>
+  <p>The teacher is frozen. A distilled student can even beat the same network trained on raw labels. Examples: DistilBERT, TinyBERT, Llama 3.2 1B/3B.</p>
+
+  <h3>Low-rank</h3>
+  <div class="math">parameters: <i>m</i>·<i>n</i> → <i>r</i>·(<i>m</i> + <i>n</i>)</div>
+  <p><i>W</i> 4096 × 4096 (16,777,216) with <i>r</i> = 256: 256 × 8192 = 2,097,152, 8× fewer, and a matrix–vector product is 8× cheaper too.</p>
+
+  <h3>KV cache, windows, experts</h3>
+  <div class="math">KV bytes per token = 2 × <i>L</i> × <i>n</i><sub>kv</sub> × <i>d</i><sub>head</sub> × bytes per number</div>
+  <dl class="where">
+    <div><dt>2</dt><dd>one key + one value</dd></div>
+    <div><dt><i>L</i></dt><dd>number of layers</dd></div>
+    <div><dt><i>n</i><sub>kv</sub></dt><dd>number of key/value heads</dd></div>
+    <div><dt><i>d</i><sub>head</sub></dt><dd>size of each head</dd></div>
+  </dl>
+  <p>Mistral 7B (<i>L</i> = 32, <i>n</i><sub>kv</sub> = 8, <i>d</i><sub>head</sub> = 128, 16-bit = 2 bytes): 2 × 32 × 8 × 128 × 2 = 131,072 bytes = 128 KB per token. With MHA (32 KV heads): 512 KB. For 8,192 tokens: 1 GB vs 4 GB. MQA: 16 KB per token. Sliding window <i>W</i> = 4096 over 32 layers reaches about 131,072 tokens; position 5000 lands in slot 5000 mod 4096 = 904; a 32,768-token sequence needs 8× less cache. Mixtral: each SwiGLU expert has 3 × 4096 × 14,336 = 176.2M parameters per layer, 5.64B over 32 layers; total = 1.60 + 8 × 5.64 = 46.7B, active = 1.60 + 2 × 5.64 = 12.9B.</p>
+
+  <h3>Energy and pruning sums</h3>
+  <p>One billion connections at 20 frames per second, 640 pJ per DRAM read: 20 × 10<sup>9</sup> × 640 × 10<sup>−12</sup> J = 12.8 W, far too much for a phone. Structured pruning of distilGPT2's MLPs (6 blocks, width 768, hidden 3072): drop 20% = 614 neurons per block, keeping 2458; each removed neuron loses 768 + 1 + 768 = 1537 parameters; 614 × 1537 × 6 = 5,662,308 ≈ 6.9% of 81.9M.</p>
+
+  <h3>CLIP and ViT</h3>
+  <div class="math"><i>L</i><sub>image <i>i</i></sub> = −log[exp(<i>s</i><sub><i>ii</i></sub>/<i>τ</i>) / Σ<sub><i>j</i></sub> exp(<i>s</i><sub><i>ij</i></sub>/<i>τ</i>)],&nbsp;&nbsp; patches = (<i>H</i>/<i>P</i>) × (<i>W</i>/<i>P</i>)</div>
+  <dl class="where">
+    <div><dt><i>s</i><sub><i>ij</i></sub></dt><dd>cosine similarity of image <i>i</i> and caption <i>j</i> (correct pairs on the diagonal)</dd></div>
+    <div><dt><i>τ</i></dt><dd>a learned temperature</dd></div>
+    <div><dt><i>H</i>, <i>W</i>, <i>P</i></dt><dd>image height, width and patch size</dd></div>
+  </dl>
+  <div class="callout warn"><span class="callout-label">Watch out</span><p>Weight pruning saves disk, not memory or time, unless sparse kernels are used. MoE saves compute, not memory. GQA keeps every query head. Forgetting the T² factor makes the soft term too weak at high temperature.</p></div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">08</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>Prune → retrain → repeat. Unstructured pruning saves disk; only structured pruning saves memory and time.</li>
+      <li>8-bit = 4×, binary = 32×; k-means rate = n·b / (n·log₂k + k·b); Deep Compression = prune + share + Huffman (35–49×).</li>
+      <li>Distillation: α·CE + (1 − α)·T²·KL(teacher<sub>T</sub> ‖ student<sub>T</sub>); temperature reveals dark knowledge.</li>
+      <li>Small models win with more, cleaner (often synthetic) data. GQA shrinks the KV cache; sliding windows cost O(n·W); MoE: total params set memory, active params set compute.</li>
+      <li>ViT: 224 px → 196 patches. CLIP: N positives, N² − N negatives; zero-shot via "a photo of a {class}".</li>
+      <li>Multimodal LLM = vision encoder → connector → LLM; a projector passes every patch, a Q-Former passes 32 tokens.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">09</span>Go deeper</h2>
+  <p>Quantization, distillation, memory sums and CLIP worked through by hand, every formula in one place, and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" id="ws1" role="group" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: store one weight in 8 bits</h4>
+      <p>A layer's weights lie in [−1, 1]. Store <span class="m"><i>w</i> = 0.3</span> with 256 equal levels.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="A zoomed number line around 0.3 with the 8-bit levels drawn as ticks, the true weight and the nearest level marked."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Step size <i>s</i> = (max − min) / 255 = 2 / 255 ≈ 0.007843.</div>
+          <p class="step-why">256 levels have 255 gaps between them, spread evenly from −1 to 1.</p></li>
+        <li><div class="step-work">(<i>w</i> − min) / <i>s</i> = (0.3 + 1) / 0.007843 = 165.75.</div>
+          <p class="step-why">How many steps above the bottom the weight sits. It falls between two levels.</p></li>
+        <li><div class="step-work"><i>q</i> = round(165.75) = 166.</div>
+          <p class="step-why">We store only this whole number, 0 to 255, in one byte instead of 4.</p></li>
+        <li><div class="step-work"><i>ŵ</i> = min + <i>q</i> · <i>s</i> = −1 + 166 × 0.007843 ≈ 0.3020.</div>
+          <p class="step-why">Reading it back gives the nearest level, not the exact weight.</p></li>
+        <li><div class="step-work">Error = 0.3020 − 0.3 ≈ 0.002, at most <i>s</i>/2 ≈ 0.0039. Size: 32 bits → 8 bits, 4× smaller.</div>
+          <p class="step-why">A tiny rounding error in exchange for a model four times smaller and faster integer maths.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" id="ws2" role="group" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: soften a teacher with temperature</h4>
+      <p>Teacher logits <span class="m">(4, 2, 0)</span>. Softened probabilities <span class="m"><i>q</i><sub><i>i</i></sub> = exp(<i>z</i><sub><i>i</i></sub>/<i>T</i>) / Σ<sub><i>j</i></sub> exp(<i>z</i><sub><i>j</i></sub>/<i>T</i>)</span>.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="Three bars showing the teacher's probabilities for three classes; as the temperature rises the bars become more even while keeping their order."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work"><i>T</i> = 1: e<sup>4</sup>, e<sup>2</sup>, e<sup>0</sup> = 54.60, 7.389, 1; sum 62.99; <i>q</i> = (0.867, 0.117, 0.016).</div>
+          <p class="step-why">Plain softmax. The top class dominates; the runners-up are nearly invisible.</p></li>
+        <li><div class="step-work"><i>T</i> = 2: logits/2 = (2, 1, 0); <i>q</i> = (0.665, 0.245, 0.090).</div>
+          <p class="step-why">Dividing by <i>T</i> shrinks the gaps, so the smaller classes get more share.</p></li>
+        <li><div class="step-work"><i>T</i> = 4: logits/4 = (1, 0.5, 0); <i>q</i> = (0.506, 0.307, 0.186).</div>
+          <p class="step-why">Same order, but now the student can see that class 2 is a much more "reasonable" mistake than class 3. That is dark knowledge.</p></li>
+        <li><div class="step-work">Soft-loss weight <i>T</i><sup>2</sup> = 16 at <i>T</i> = 4.</div>
+          <p class="step-why">Soft targets make gradients shrink like 1/<i>T</i><sup>2</sup>: softening divides the logits by <i>T</i>, the softened probabilities move about 1/<i>T</i> as much, and the gradient back to the logits picks up another 1/<i>T</i>. Multiplying by <i>T</i><sup>2</sup> puts the soft term back on a fair footing with the hard-label term.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws3-title">
+    <div class="stepper-head">
+      <h4 id="ws3-title">Example 3: memory sums for a 7B chat model</h4>
+      <p>Mistral 7B: <i>L</i> = 32 layers, 32 query heads, 8 key/value heads, <i>d</i><sub>head</sub> = 128, 16-bit numbers (2 bytes). Then Mixtral 8×7B.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">KV per token = 2 × 32 × 8 × 128 × 2 = 131,072 bytes = 128 KB.</div>
+          <p class="step-why">One key and one value, in every layer, for every KV head, each 128 numbers of 2 bytes.</p></li>
+        <li><div class="step-work">With full MHA (32 KV heads): 4× more, 512 KB per token. MQA (1 KV head): 16 KB.</div>
+          <p class="step-why">Sharing key/value heads is what shrinks the cache. Query heads are untouched.</p></li>
+        <li><div class="step-work">8,192 tokens × 128 KB = 1 GB (GQA) vs 4 GB (MHA).</div>
+          <p class="step-why">On long chats the cache, not the weights, is what fills the GPU.</p></li>
+        <li><div class="step-work">Sliding window <i>W</i> = 4096: reach ≈ 32 × 4096 = 131,072 tokens; position 5000 goes to slot 5000 mod 4096 = 904.</div>
+          <p class="step-why">The rolling buffer keeps only <i>W</i> slots and overwrites tokens that left the window. Stacked layers pass information further.</p></li>
+        <li><div class="step-work">Mixtral, one expert: 3 × 4096 × 14,336 ≈ 176.2M per layer; × 32 layers ≈ 5.64B.</div>
+          <p class="step-why">A SwiGLU feed-forward block has three weight matrices of size 4096 × 14,336. One expert repeated over all 32 layers is 5.64B parameters.</p></li>
+        <li><div class="step-work">Total = 1.60 + 8 × 5.64 ≈ 46.7B; active per token = 1.60 + 2 × 5.64 ≈ 12.9B.</div>
+          <p class="step-why">1.60B is everything that is not an expert (attention, embeddings, norms, router), shared by all tokens. All 8 experts must sit in memory, but each token only runs 2. MoE saves compute, not memory.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws4-title">
+    <div class="stepper-head">
+      <h4 id="ws4-title">Example 4: patches and the CLIP loss</h4>
+      <p>A 224 × 224 image with 16 × 16 patches; then one row of CLIP similarities (0.5, 0.3, 0.1) with the correct caption first, <i>τ</i> = 0.1.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">Patches = (224/16) × (224/16) = 14 × 14 = 196; plus [CLS] = 197 tokens.</div>
+          <p class="step-why">A ViT reads an image as a sentence of 196 patch "words".</p></li>
+        <li><div class="step-work">Divide by <i>τ</i>: (5, 3, 1). Exponentials 148.41, 20.09, 2.72; sum 171.22.</div>
+          <p class="step-why">Cosines only span −1 to 1; a small temperature stretches them so softmax can pick clearly.</p></li>
+        <li><div class="step-work"><i>p</i>(correct) = 148.41 / 171.22 ≈ 0.867. Row loss = −ln 0.867 ≈ 0.143.</div>
+          <p class="step-why">The image is asked "which caption is yours?". A confident right answer gives a small loss.</p></li>
+        <li><div class="step-work">With <i>N</i> pairs in a batch: <i>N</i> positives and <i>N</i><sup>2</sup> − <i>N</i> negatives (for <i>N</i> = 3: 3 and 6).</div>
+          <p class="step-why">Every other caption in the batch acts as a free wrong answer.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Uniform 8-bit quantization</h4>
+      <div class="math"><i>s</i> = (max − min)/255, &nbsp;<i>q</i> = round((<i>w</i> − min)/<i>s</i>), &nbsp;<i>ŵ</i> = min + <i>q</i><i>s</i></div>
+      <dl class="where">
+        <div><dt><i>s</i></dt><dd>step between levels</dd></div>
+        <div><dt><i>q</i></dt><dd>stored level, 0 to 255</dd></div>
+        <div><dt><i>ŵ</i></dt><dd>value read back</dd></div>
+      </dl>
+      <p class="use-when">you shrink a model 4× with a small rounding error (Example 1).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Bits for k levels</h4>
+      <div class="math">bits = log<sub>2</sub> <i>k</i></div>
+      <dl class="where">
+        <div><dt><i>k</i></dt><dd>number of distinct stored values</dd></div>
+      </dl>
+      <p class="use-when">you size an index: 4 levels need 2 bits, 256 need 8.</p>
+    </li>
+    <li class="formula-card">
+      <h4>k-means weight-sharing rate</h4>
+      <div class="math"><i>r</i> = <i>n</i><i>b</i> / (<i>n</i> log<sub>2</sub><i>k</i> + <i>k</i><i>b</i>)</div>
+      <dl class="where">
+        <div><dt><i>n</i></dt><dd>number of weights</dd></div>
+        <div><dt><i>b</i></dt><dd>original bits per weight (32)</dd></div>
+        <div><dt><i>k</i></dt><dd>number of shared values (codebook size)</dd></div>
+      </dl>
+      <p class="use-when">you check how much sharing saves: <i>n</i> = 16, <i>k</i> = 4 gives 512/160 = 3.2×; large <i>n</i> tends to 16×.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Softened softmax</h4>
+      <div class="math"><i>q</i><sub><i>i</i></sub> = exp(<i>z</i><sub><i>i</i></sub>/<i>T</i>) / Σ<sub><i>j</i></sub> exp(<i>z</i><sub><i>j</i></sub>/<i>T</i>)</div>
+      <dl class="where">
+        <div><dt><i>z</i></dt><dd>logits</dd></div>
+        <div><dt><i>T</i></dt><dd>temperature; higher = softer</dd></div>
+      </dl>
+      <p class="use-when">you want the teacher's small probabilities to become visible (Example 2).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Distillation loss</h4>
+      <div class="math"><i>α</i> CE(<i>y</i>, softmax(<i>z</i><sub>s</sub>)) + (1 − <i>α</i>) <i>T</i><sup>2</sup> KL(softmax(<i>z</i><sub>t</sub>/<i>T</i>) ‖ softmax(<i>z</i><sub>s</sub>/<i>T</i>))</div>
+      <dl class="where">
+        <div><dt><i>z</i><sub>t</sub>, <i>z</i><sub>s</sub></dt><dd>teacher and student logits</dd></div>
+        <div><dt><i>α</i></dt><dd>balance, often 0.5</dd></div>
+        <div><dt>KL(<i>p</i> ‖ <i>q</i>)</dt><dd>Σ <i>p</i><sub><i>i</i></sub> log(<i>p</i><sub><i>i</i></sub>/<i>q</i><sub><i>i</i></sub>)</dd></div>
+      </dl>
+      <p class="use-when">you train a small student to copy a big frozen teacher.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Low-rank factorisation</h4>
+      <div class="math"><i>m</i><i>n</i> → <i>r</i>(<i>m</i> + <i>n</i>)</div>
+      <dl class="where">
+        <div><dt><i>m</i>, <i>n</i></dt><dd>matrix shape</dd></div>
+        <div><dt><i>r</i></dt><dd>kept rank</dd></div>
+      </dl>
+      <p class="use-when">you replace one big matrix by two thin ones: 4096 × 4096 with <i>r</i> = 256 is 8× smaller.</p>
+    </li>
+    <li class="formula-card">
+      <h4>KV cache size</h4>
+      <div class="math">bytes per token = 2 × <i>L</i> × <i>n</i><sub>kv</sub> × <i>d</i><sub>head</sub> × bytes per number</div>
+      <dl class="where">
+        <div><dt><i>L</i></dt><dd>layers</dd></div>
+        <div><dt><i>n</i><sub>kv</sub></dt><dd>key/value heads</dd></div>
+        <div><dt><i>d</i><sub>head</sub></dt><dd>size of each head</dd></div>
+      </dl>
+      <p class="use-when">you estimate how long a context fits in GPU memory (Example 3).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Sliding window</h4>
+      <div class="math">cost ∝ <i>n</i> · <i>W</i>, &nbsp;reach ≈ <i>L</i> × <i>W</i>, &nbsp;slot = <i>i</i> mod <i>W</i></div>
+      <dl class="where">
+        <div><dt><i>W</i></dt><dd>window: how many earlier tokens each token sees</dd></div>
+        <div><dt><i>i</i></dt><dd>token position</dd></div>
+      </dl>
+      <p class="use-when">sequences are long and <i>n</i><sup>2</sup> attention is too costly.</p>
+    </li>
+    <li class="formula-card">
+      <h4>CLIP row loss and ViT patches</h4>
+      <div class="math left"><i>L</i><sub><i>i</i></sub> = −log[exp(<i>s</i><sub><i>ii</i></sub>/<i>τ</i>) / Σ<sub><i>j</i></sub> exp(<i>s</i><sub><i>ij</i></sub>/<i>τ</i>)]<br>patches = (<i>H</i>/<i>P</i>) × (<i>W</i>/<i>P</i>)</div>
+      <dl class="where">
+        <div><dt><i>s</i><sub><i>ij</i></sub></dt><dd>cosine of image <i>i</i> and caption <i>j</i></dd></div>
+        <div><dt><i>τ</i></dt><dd>learned temperature</dd></div>
+        <div><dt><i>H</i>, <i>W</i>, <i>P</i></dt><dd>image height, width, patch size</dd></div>
+      </dl>
+      <p class="use-when">you train image and text encoders into one shared space (Example 4).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Energy of memory reads</h4>
+      <div class="math">power = reads per second × energy per read</div>
+      <dl class="where">
+        <div><dt>energy per read</dt><dd>about 640 pJ from DRAM</dd></div>
+        <div><dt>reads per second</dt><dd>one read per weight per frame: 1 billion weights × 20 frames/s = 20 × 10<sup>9</sup> reads/s</dd></div>
+      </dl>
+      <p class="use-when">you ask whether a model can run on a phone: 20 × 10<sup>9</sup> × 640 pJ = 12.8 W is too much.</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Pruning 90% of weights makes the model 10× faster"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Zero out most weights and inference speeds up in proportion.</p></div>
+        <div class="mistake-right"><p>Single-weight pruning leaves matrices full of zeros. Ordinary hardware still stores and multiplies them. It saves disk in a sparse format; only structured pruning (whole neurons or channels) or special sparse kernels save memory and time.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"MoE makes a big model small"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Mixtral uses 12.9B parameters per token, so it needs the memory of a 13B model.</p></div>
+        <div class="mistake-right"><p>All 46.7B parameters must be loaded. Active parameters set the compute; total parameters set the memory.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Two bars: total parameters 46.7 billion, all in memory, and active parameters 12.9 billion, used per token."></svg>
+        <figcaption>Mixtral 8×7B: memory follows the long bar, compute the short one.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"GQA removes query heads"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Grouped-query attention uses fewer heads overall.</p></div>
+        <div class="mistake-right"><p>Every query head stays. Only key/value heads are shared: Mistral keeps 32 query heads with 8 KV heads, so the cache is 4× smaller.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Leave out the T² factor"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Distillation loss = α CE + (1 − α) KL at temperature <i>T</i>.</p></div>
+        <div class="mistake-right"><p>Soft gradients shrink like 1/<i>T</i><sup>2</sup>. Without the <i>T</i><sup>2</sup> factor the teacher's term becomes 16× too weak at <i>T</i> = 4.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Temperature changes the teacher's ranking"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>At high <i>T</i> the teacher might prefer a different class.</p></div>
+        <div class="mistake-right"><p>Dividing every logit by the same positive <i>T</i> keeps the order. (4, 2, 0) stays ranked first, second, third at every <i>T</i>; only the gaps shrink.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="pretraining-finetuning.html"><span class="lead-kicker">Look back</span><span class="lead-title">Pretraining (BERT/GPT/T5), finetuning &amp; LoRA</span><span class="lead-why">QLoRA combines 4-bit quantization with low-rank adapters to finetune big models on one GPU.</span></a></li>
+    <li><a class="lead-card" href="transformer.html"><span class="lead-kicker">Look back</span><span class="lead-title">The Transformer</span><span class="lead-why">Where keys and values come from, and why attention cost grows with the square of the length.</span></a></li>
+    <li><a class="lead-card" href="cnn-architectures.html"><span class="lead-kicker">Look back</span><span class="lead-title">CNN architectures, transfer learning &amp; detection</span><span class="lead-why">The AlexNet and VGG networks that pruning and Deep Compression were first shown on.</span></a></li>
+  </ul>
+
+  <div class="callout remember"><span class="callout-label">You finished the deep-learning track</span><p>This is the last topic. A good next step: go back to the <a href="backprop.html">Backprop</a> and <a href="attention.html">Attention</a> pages and use their formula maps as a self-test. Cover each "where" list and explain every symbol out loud. Then pick another subject from the <a href="../index.html">home page</a>, or go back to the <a href="index.html">deep-learning topic list</a>.</p></div>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="generative-models.html"><small>← Previous</small><span class="title">Generative AI: VAE, GAN, diffusion</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  // keep keyboard focus on the same item when an SVG is rebuilt
+  function focusKey(root) { var a = document.activeElement; return a && root.contains(a) ? a.getAttribute('data-k') : null; }
+  function refocus(root, k) { if (k === null) return; var n = root.querySelector('[data-k="' + k + '"]'); if (n && document.activeElement !== n) n.focus(); }
+
+  /* ================= static: MHA / GQA / MQA ================= */
+  (function () {
+    (function () {
+      var ms = V.$('#moe-svg'), ar = V.arrowMarker(ms, 'ink2', 6), arA = V.arrowMarker(ms, 'accent', 6);
+      var TOP = [2, 5], W = { 2: 0.7, 5: 0.3 };
+      V.svg('rect', { x: 8, y: 84, width: 76, height: 40, rx: 6, 'class': 'node' }, ms);
+      V.svg('text', { x: 46, y: 109, 'text-anchor': 'middle', 'class': 'lbl', text: 'token' }, ms);
+      V.svg('rect', { x: 120, y: 84, width: 84, height: 40, rx: 6, 'class': 'node' }, ms);
+      V.svg('text', { x: 162, y: 109, 'text-anchor': 'middle', 'class': 'lbl', text: 'router' }, ms);
+      V.svg('line', { x1: 84, y1: 104, x2: 117, y2: 104, 'class': 'edge', 'marker-end': ar }, ms);
+      for (var e = 0; e < 8; e++) {
+        var y = 8 + e * 25, on = TOP.indexOf(e) >= 0;
+        V.svg('rect', { x: 290, y: y, width: 120, height: 20, rx: 4, 'class': on ? 'fs-accent s-accent' : 'node soft' }, ms);
+        V.svg('text', { x: 350, y: y + 14, 'text-anchor': 'middle', 'class': on ? 'lbl-sm' : 'lbl-muted', text: 'expert ' + (e + 1) + (on ? '  ·  w = ' + V.fmt(W[e], 1) : '') }, ms);
+        if (on) {
+          V.svg('line', { x1: 204, y1: 104, x2: 287, y2: y + 10, 'class': 's-accent', 'stroke-width': 2, 'marker-end': arA }, ms);
+          V.svg('line', { x1: 410, y1: y + 10, x2: 477, y2: 104, 'class': 'edge', 'marker-end': ar }, ms);
+        }
+      }
+      V.svg('circle', { cx: 494, cy: 104, r: 14, 'class': 'node' }, ms);
+      V.svg('text', { x: 494, y: 109, 'text-anchor': 'middle', 'class': 'lbl', text: '+' }, ms);
+      V.svg('line', { x1: 508, y1: 104, x2: 536, y2: 104, 'class': 'edge', 'marker-end': ar }, ms);
+      V.svg('text', { x: 540, y: 100, 'class': 'lbl-sm', text: '0.7·e₃' }, ms);
+      V.svg('text', { x: 540, y: 116, 'class': 'lbl-sm', text: '+ 0.3·e₆' }, ms);
+    })();
+    var g = V.$('#kvp');
+    [['MHA', 4], ['GQA', 2], ['MQA', 1]].forEach(function (p, k) {
+      var x0 = 10 + k * 200;
+      V.svg('text', { x: x0 + 90, y: 18, 'text-anchor': 'middle', 'class': 'lbl', text: p[0] }, g);
+      for (var i = 0; i < 4; i++) {
+        V.svg('rect', { x: x0 + i * 46, y: 34, width: 38, height: 30, rx: 4, 'class': 'fs-blue s-blue' }, g);
+        V.svg('text', { x: x0 + i * 46 + 19, y: 54, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'Q' + V.subText(i + 1) }, g);
+      }
+      var nkv = p[1], w = 4 / nkv;
+      for (var j = 0; j < nkv; j++) {
+        var cx = x0 + (j * w + w / 2) * 46 - 4;
+        V.svg('rect', { x: cx - 19, y: 120, width: 38, height: 30, rx: 4, 'class': 'node focal' }, g);
+        V.svg('text', { x: cx, y: 140, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'KV' }, g);
+        for (var q = j * w; q < (j + 1) * w; q++) V.svg('line', { x1: x0 + q * 46 + 19, y1: 64, x2: cx, y2: 120, 'class': 'edge' }, g);
+      }
+      V.svg('text', { x: x0 + 90, y: 176, 'text-anchor': 'middle', 'class': 'lbl-mono', text: nkv + ' KV head' + (nkv > 1 ? 's' : '') + ' · cache ×' + (nkv / 4) }, g);
+    });
+  })();
+
+  /* ================= VIZ 1: quantize / prune ================= */
+  var rng = V.rng(21), W = [];
+  for (var i = 0; i < 16; i++) W.push(V.clamp(V.gauss(rng, 0, 0.4), -0.97, 0.97));
+  W[5] = 0.3;
+  var X = [1, 1, 1, 1];
+  var svg1 = V.$('#v1-svg');
+  V.attr(svg1, { viewBox: '0 0 640 330' });
+  var s1 = { m: 'uni', b: 2, p: 50 };
+  function kmeans1d(vals, k) {
+    var s = vals.slice().sort(function (a, b) { return a - b; });
+    var c = []; for (var j = 0; j < k; j++) c.push(s[Math.min(s.length - 1, Math.floor((j + 0.5) * s.length / k))]);
+    for (var it = 0; it < 30; it++) {
+      var sum = c.map(function () { return 0; }), cnt = c.map(function () { return 0; });
+      vals.forEach(function (v) { var bj = 0; c.forEach(function (cc, j2) { if (Math.abs(v - cc) < Math.abs(v - c[bj])) bj = j2; }); sum[bj] += v; cnt[bj]++; });
+      c = c.map(function (cc, j2) { return cnt[j2] ? sum[j2] / cnt[j2] : cc; });
+    }
+    return c;
+  }
+  function compress() {
+    var out, levels = [], info = {};
+    if (s1.m === 'uni') {
+      if (s1.b === 1) {
+        var al = V.mean(W.map(Math.abs));
+        levels = [-al, al];
+        out = W.map(function (w) { return w >= 0 ? al : -al; });
+      } else {
+        var n = Math.pow(2, s1.b), st = 2 / (n - 1);
+        for (var j = 0; j < n; j++) levels.push(-1 + j * st);
+        out = W.map(function (w) { return -1 + Math.round((w + 1) / st) * st; });
+        info.q = Math.round(1.3 / st);
+      }
+    } else if (s1.m === 'km') {
+      var k = Math.min(16, Math.pow(2, s1.b));
+      levels = kmeans1d(W, k);
+      out = W.map(function (w) { var bj = levels[0]; levels.forEach(function (c) { if (Math.abs(w - c) < Math.abs(w - bj)) bj = c; }); return bj; });
+    } else if (s1.m === 'prune') {
+      var nz = Math.round(16 * s1.p / 100);
+      var order = V.range(16).sort(function (a, b) { return Math.abs(W[a]) - Math.abs(W[b]); });
+      var cut = {}; order.slice(0, nz).forEach(function (i2) { cut[i2] = 1; });
+      out = W.map(function (w, i2) { return cut[i2] ? 0 : w; });
+    } else {
+      var nr = Math.min(3, Math.round(4 * s1.p / 100));
+      var rows = [0, 1, 2, 3].sort(function (a, b) { return V.sum(W.slice(a * 4, a * 4 + 4).map(Math.abs)) - V.sum(W.slice(b * 4, b * 4 + 4).map(Math.abs)); });
+      var dead = {}; rows.slice(0, nr).forEach(function (r) { dead[r] = 1; });
+      out = W.map(function (w, i2) { return dead[Math.floor(i2 / 4)] ? 0 : w; });
+      info.dead = dead; info.nr = nr;
+    }
+    return { out: out, levels: levels, info: info };
+  }
+  function draw1() {
+    var C = compress(), out = C.out;
+    V.clear(svg1);
+    var g = V.svg('g', {}, svg1);
+    var xs = V.scale([-1, 1], [30, 610]);
+    V.svg('line', { x1: 30, x2: 610, y1: 70, y2: 70, 'class': 'ax' }, g);
+    [-1, -0.5, 0, 0.5, 1].forEach(function (v) { V.svg('text', { x: xs(v), y: 90, 'text-anchor': 'middle', 'class': 'tick', text: V.num(v) }, g); });
+    if (C.levels.length && C.levels.length <= 64) C.levels.forEach(function (l) { V.svg('line', { x1: xs(l), x2: xs(l), y1: 58, y2: 82, 'class': 's-accent', 'stroke-width': C.levels.length > 32 ? 0.5 : 1.25, 'stroke-opacity': 0.6 }, g); });
+    if (C.levels.length > 64) V.svg('text', { x: 610, y: 108, 'text-anchor': 'end', 'class': 'lbl-muted', text: C.levels.length + ' levels (too many to draw)' }, g);
+    W.forEach(function (w, i2) {
+      var y = 34 - (i2 % 4) * 7;
+      V.svg('line', { x1: xs(w), x2: xs(out[i2]), y1: y, y2: y, 'class': 's-red', 'stroke-width': 2 }, g);
+      V.svg('circle', { cx: xs(w), cy: y, r: 3.5, 'class': 'f-blue' }, g);
+      V.svg('circle', { cx: xs(out[i2]), cy: 70, r: 4, 'class': 'f-accent' }, g);
+    });
+    // grids
+    function grid(x0, vals, title, dead) {
+      V.svg('text', { x: x0, y: 132, 'class': 'lbl-sm', text: title }, g);
+      vals.forEach(function (v, i2) {
+        var r = Math.floor(i2 / 4), c = i2 % 4, cx = x0 + c * 44, cy = 142 + r * 44;
+        if (dead && dead[r]) { V.svg('rect', { x: cx, y: cy, width: 42, height: 42, rx: 3, 'class': 'f-none s-line', 'stroke-dasharray': '3 3' }, g); return; }
+        V.svg('rect', { x: cx, y: cy, width: 42, height: 42, rx: 3, 'class': v === 0 ? 'node soft' : v > 0 ? 'f-blue' : 'f-red', 'fill-opacity': v === 0 ? 1 : 0.12 + 0.48 * Math.min(1, Math.abs(v)) }, g);
+        V.svg('text', { x: cx + 21, y: cy + 26, 'text-anchor': 'middle', 'class': 'lbl-mono', text: v === 0 ? '0' : V.fmt(v, 2) }, g);
+      });
+    }
+    grid(30, W, 'original', null);
+    grid(260, out, s1.m === 'rows' ? 'after (dashed rows deleted)' : 'stored', C.info.dead);
+    var y0 = V.mat.mulVec([W.slice(0, 4), W.slice(4, 8), W.slice(8, 12), W.slice(12)], X);
+    var y1 = V.mat.mulVec([out.slice(0, 4), out.slice(4, 8), out.slice(8, 12), out.slice(12)], X);
+    var rel = V.vec.norm(V.vec.sub(y0, y1)) / V.vec.norm(y0);
+    V.svg('text', { x: 470, y: 160, 'class': 'lbl-sm', text: 'output change' }, g);
+    V.svg('text', { x: 470, y: 180, 'class': 'lbl-sm', text: 'for x = (1, 1, 1, 1):' }, g);
+    V.svg('text', { x: 470, y: 206, 'class': 'lbl', 'font-weight': 600, text: V.pct(rel, 1) }, g);
+
+    var err = V.mean(W.map(function (w, i2) { return Math.abs(w - out[i2]); }));
+    var el = V.$('#v1-verdict'); el.className = 'verdict';
+    if (s1.m === 'uni' || s1.m === 'km') {
+      var k = C.levels.length, bits = s1.m === 'km' ? Math.log2(k) : s1.b;
+      var rate = s1.m === 'km' ? 16 * 32 / (16 * bits + k * 32) : 32 / s1.b;
+      V.text('#v1-k1', 'Levels'); V.text('#v1-r1', String(k));
+      V.text('#v1-k2', 'Average error'); V.text('#v1-r2', V.fmt(err, 4));
+      V.text('#v1-k3', 'Weight 0.3 is stored as');
+      V.text('#v1-r3', (s1.m === 'uni' && s1.b > 1 ? 'q = ' + C.info.q + ' → ' : '') + V.fmt(out[5], 4));
+      V.text('#v1-k4', 'Size vs 32-bit'); V.text('#v1-r4', V.num(rate, 3) + '× smaller');
+      V.text('#v1-k5', 'A 7B model would need'); V.text('#v1-r5', s1.m === 'uni' ? V.num(7 * s1.b / 8, 3) + ' GB' : '≈ ' + V.num(7 * bits / 8, 3) + ' GB + codebooks');
+      V.text(el, s1.m === 'km' ? (k >= 16 ? 'With 16 shared values for 16 weights every weight gets its own value: no error, but the codebook costs as much as the weights (rate below 1).' : 'k-means puts its ' + k + ' levels where the weights crowd, so the error is lower than with ' + k + ' evenly spaced levels.') : s1.b === 1 ? 'Binary: just a sign per weight. Tiny and fast, but the average error is large.' : (s1.b >= 6 ? 'Many fine levels: every weight lands very close to its true value.' : 'Few levels: weights are rounded to the nearest of ' + k + ' evenly spaced values.'));
+    } else {
+      var zeros = out.filter(function (v) { return v === 0; }).length;
+      V.text('#v1-k1', 'Zeros'); V.text('#v1-r1', zeros + ' of 16');
+      V.text('#v1-k2', 'Average error'); V.text('#v1-r2', V.fmt(err, 4));
+      V.text('#v1-k3', 'Matrix shape'); V.text('#v1-r3', s1.m === 'rows' ? (4 - C.info.nr) + ' × 4' : '4 × 4');
+      V.text('#v1-k4', 'Faster on normal hardware?'); V.text('#v1-r4', s1.m === 'rows' && C.info.nr > 0 ? 'yes' : 'no');
+      V.text('#v1-k5', 'Saves disk (sparse format)?'); V.text('#v1-r5', zeros ? 'yes' : '—');
+      V.text(el, s1.m === 'rows' ? 'Whole neurons (rows) are deleted, so the matrix truly shrinks. The weakest rows by total |w| go first.' : 'The smallest weights are set to 0, but zeros are still stored and multiplied by ordinary hardware. In practice you retrain afterwards to recover accuracy.');
+    }
+  }
+  var bS = V.bindSlider('#v1-b', { out: '#v1-b-out', fmt: function (v) { return s1.m === 'prune' || s1.m === 'rows' ? v * 10 + '%' : v + (v === 1 ? ' bit' : ' bits'); }, onInput: function (v) { if (s1.m === 'prune' || s1.m === 'rows') s1.p = v * 10; else s1.b = v; draw1(); } });
+  function setMode(m) {
+    s1.m = m;
+    var pr = m === 'prune' || m === 'rows';
+    V.text('#v1-b-lab', pr ? 'Share pruned' : 'Bits per weight');
+    var inp = V.$('#v1-b'); inp.min = 1; inp.max = pr ? 9 : 8;
+    bS.set(pr ? s1.p / 10 : s1.b, true);
+    draw1();
+  }
+  var m1 = V.bindRadios('v1-m', setMode);
+  var TRY1 = { b8: ['uni', 8], b1: ['uni', 1], km: ['km', 2], pr: ['prune', 5], rows: ['rows', 5] };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY1[b.getAttribute('data-try')];
+      if (p[0] === 'prune' || p[0] === 'rows') s1.p = p[1] * 10; else s1.b = p[1];
+      m1.set(p[0], true); setMode(p[0]);
+    });
+  });
+  setMode('uni');
+
+  /* ================= VIZ 2: distillation temperature ================= */
+  var SETS = { dog: { n: ['cow', 'dog', 'cat', 'car'], z: [0.05, 0.7, 0.24, 0.01].map(Math.log), y: 1 }, z: { n: ['class A', 'class B', 'class C'], z: [4, 2, 0], y: 0 } };
+  var svg2 = V.$('#v2-svg');
+  V.attr(svg2, { viewBox: '0 0 640 240' });
+  var s2 = { set: 'dog', T: 1 };
+  function draw2() {
+    var S = SETS[s2.set], p = V.softmax(S.z, s2.T);
+    V.clear(svg2);
+    var g = V.svg('g', {}, svg2), base = 196, hmax = 160, slot = 600 / S.n.length;
+    V.svg('line', { x1: 30, x2: 630, y1: base + 0.5, y2: base + 0.5, 'class': 'ax' }, g);
+    V.svg('line', { x1: 30, x2: 630, y1: base - hmax + 0.5, y2: base - hmax + 0.5, 'class': 'grid' }, g);
+    V.svg('text', { x: 26, y: base - hmax + 4, 'text-anchor': 'end', 'class': 'tick', text: '1' }, g);
+    S.n.forEach(function (nm, i) {
+      var cx = 30 + slot * i + slot / 2, bw = Math.min(50, slot * 0.3);
+      var hy = i === S.y ? hmax : 0;
+      V.svg('rect', { x: cx - bw - 2, y: base - hy, width: bw, height: Math.max(hy, 0.5), rx: 2, 'class': 'f-line' }, g);
+      V.svg('rect', { x: cx + 2, y: base - hmax * p[i], width: bw, height: Math.max(hmax * p[i], 0.5), rx: 2, 'class': 'f-blue' }, g);
+      V.svg('text', { x: cx + 2 + bw / 2, y: base - hmax * p[i] - 6, 'text-anchor': 'middle', 'class': 'tick', text: V.fmt(p[i], 3) }, g);
+      V.svg('text', { x: cx, y: base + 18, 'text-anchor': 'middle', 'class': 'lbl-sm', text: nm }, g);
+    });
+    var idx = V.range(p.length).sort(function (a, b) { return p[b] - p[a]; });
+    V.text('#v2-r1', S.n[idx[0]] + ' ' + V.fmt(p[idx[0]], 3));
+    V.text('#v2-r2', S.n[idx[1]] + ' ' + V.fmt(p[idx[1]], 3));
+    V.text('#v2-r3', S.n[idx[idx.length - 1]] + ' ' + V.fmt(p[idx[idx.length - 1]], 3));
+    V.text('#v2-r4', V.num(s2.T * s2.T, 3));
+    V.text('#v2-verdict', s2.T === 1 ? 'T = 1: the normal softmax. The small probabilities are nearly invisible.' : 'T = ' + V.num(s2.T) + ': flatter, same order. The student can now see how the teacher ranks the wrong answers. The soft loss is multiplied by T² = ' + V.num(s2.T * s2.T) + ' to keep its gradients a useful size.');
+  }
+  var set2 = V.bindRadios('v2-s', function (v) { s2.set = v; draw2(); });
+  var T2 = V.bindSlider('#v2-T', { out: '#v2-T-out', fmt: function (v) { return V.fmt(v, 1); }, onInput: function (v) { s2.T = v; draw2(); } });
+  var TRY2 = { z4: ['z', 4], dog: ['dog', 4] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () { var p = TRY2[b.getAttribute('data-try2')]; set2.set(p[0], true); s2.set = p[0]; T2.set(p[1]); });
+  });
+  draw2();
+
+  /* ================= VIZ 3: CLIP matrix ================= */
+  var DATA = {
+    four: { img: ['dog', 'cat', 'car', 'apple'], cap: ['a photo of a dog', 'a photo of a cat', 'a photo of a car', 'a photo of an apple'], S: [[0.42, 0.30, 0.05, 0.08], [0.28, 0.40, 0.04, 0.10], [0.04, 0.03, 0.45, 0.12], [0.06, 0.09, 0.10, 0.38]] },
+    ex: { img: ['image 1', 'image 2', 'image 3'], cap: ['caption 1', 'caption 2', 'caption 3'], S: [[0.5, 0.3, 0.1], [0.2, 0.6, 0.1], [0.1, 0.2, 0.7]] },
+    bad: { img: ['image 1', 'image 2', 'image 3'], cap: ['caption 1', 'caption 2', 'caption 3'], S: [[0.2, 0.4, 0.1], [0.2, 0.6, 0.1], [0.1, 0.2, 0.7]] }
+  };
+  var svg3 = V.$('#v3-svg');
+  var s3 = { d: 'four', tau: 0.1, row: 0 };
+  function icon(g, kind, x, y) {
+    var c = 'f-none s-ink2';
+    if (kind === 'dog') { V.svg('circle', { cx: x, cy: y, r: 11, 'class': c, 'stroke-width': 1.5 }, g); V.svg('path', { d: 'M' + (x - 11) + ',' + (y - 6) + ' l-4,10 M' + (x + 11) + ',' + (y - 6) + ' l4,10', 'class': c, 'stroke-width': 1.5 }, g); }
+    else if (kind === 'cat') { V.svg('circle', { cx: x, cy: y + 1, r: 10, 'class': c, 'stroke-width': 1.5 }, g); V.svg('path', { d: 'M' + (x - 9) + ',' + (y - 4) + ' l2,-10 l5,6 M' + (x + 9) + ',' + (y - 4) + ' l-2,-10 l-5,6', 'class': c, 'stroke-width': 1.5 }, g); }
+    else if (kind === 'car') { V.svg('path', { d: 'M' + (x - 15) + ',' + (y + 4) + ' h30 v-6 l-6,-6 h-14 l-6,6 z', 'class': c, 'stroke-width': 1.5 }, g); V.svg('circle', { cx: x - 8, cy: y + 6, r: 3, 'class': 'f-ink2' }, g); V.svg('circle', { cx: x + 8, cy: y + 6, r: 3, 'class': 'f-ink2' }, g); }
+    else if (kind === 'apple') { V.svg('circle', { cx: x, cy: y + 2, r: 10, 'class': c, 'stroke-width': 1.5 }, g); V.svg('path', { d: 'M' + x + ',' + (y - 8) + ' q2,-6 6,-6', 'class': c, 'stroke-width': 1.5 }, g); }
+    else V.svg('rect', { x: x - 12, y: y - 10, width: 24, height: 20, rx: 3, 'class': c, 'stroke-width': 1.5 }, g);
+  }
+  function draw3() { var fk = focusKey(svg3); draw3Inner(); refocus(svg3, fk); }
+  function draw3Inner() {
+    var D = DATA[s3.d], n = D.img.length, cw = 110, ch = 52, x0 = 120, y0 = 70;
+    if (s3.row >= n) s3.row = 0;
+    V.attr(svg3, { viewBox: '0 0 ' + (x0 + n * cw + 130) + ' ' + (y0 + n * ch + 14) });
+    V.clear(svg3);
+    var g = V.svg('g', {}, svg3);
+    D.cap.forEach(function (c, j) {
+      var words = c.split(' ');
+      V.svg('text', { x: x0 + j * cw + cw / 2, y: y0 - 28, 'text-anchor': 'middle', 'class': 'lbl-sm', text: words.slice(0, 3).join(' ') }, g);
+      V.svg('text', { x: x0 + j * cw + cw / 2, y: y0 - 12, 'text-anchor': 'middle', 'class': 'lbl-sm', text: words.slice(3).join(' ') }, g);
+    });
+    var P = D.S.map(function (r) { return V.softmax(r.map(function (v) { return v / s3.tau; })); });
+    D.img.forEach(function (im, i) {
+      var rg = V.svg('g', { tabindex: 0, role: 'button', 'data-k': 'r' + i, 'aria-label': 'Row ' + im, style: 'cursor:pointer' }, g);
+      icon(rg, im, 40, y0 + i * ch + ch / 2);
+      V.svg('text', { x: 62, y: y0 + i * ch + ch / 2 + 4, 'class': 'lbl-sm', text: s3.d === 'four' ? '' : im }, rg);
+      for (var j = 0; j < n; j++) {
+        var v = D.S[i][j];
+        V.svg('rect', { x: x0 + j * cw + 2, y: y0 + i * ch + 2, width: cw - 4, height: ch - 4, rx: 4, 'class': i === j ? 'fs-green s-green' : 'node', 'stroke-width': 1 }, rg);
+        var on = i === s3.row;
+        V.svg('text', { x: x0 + j * cw + cw / 2, y: y0 + i * ch + ch / 2 + (on ? -2 : 5), 'text-anchor': 'middle', 'class': 'lbl-mono', text: V.fmt(v, 2) }, rg);
+        if (on) V.svg('text', { x: x0 + j * cw + cw / 2, y: y0 + i * ch + ch / 2 + 16, 'text-anchor': 'middle', 'class': 'tick', text: 'p ' + V.fmt(P[i][j], 2) }, rg);
+      }
+      (function (ii) {
+        rg.addEventListener('click', function () { s3.row = ii; draw3(); });
+        rg.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); s3.row = ii; draw3(); } });
+      })(i);
+      var loss = -Math.log(P[i][i]);
+      V.svg('text', { x: x0 + n * cw + 10, y: y0 + i * ch + ch / 2 + 4, 'class': i === s3.row ? 'lbl' : 'lbl-muted', text: 'loss ' + V.fmt(loss, 3) }, g);
+    });
+    V.svg('rect', { x: x0, y: y0 + s3.row * ch, width: n * cw, height: ch, rx: 4, 'class': 'f-none s-accent', 'stroke-width': 2.5 }, g);
+    var pr = P[s3.row], best = pr.indexOf(Math.max.apply(null, pr));
+    V.text('#v3-r1', n + ' / ' + (n * n - n));
+    V.text('#v3-r2', D.cap[best]);
+    V.text('#v3-r3', V.fmt(pr[s3.row], 3));
+    V.text('#v3-r4', V.fmt(-Math.log(pr[s3.row]), 3));
+    var el = V.$('#v3-verdict');
+    el.className = 'verdict ' + (best === s3.row ? 'good' : 'bad');
+    V.text(el, best === s3.row ? 'The correct caption wins this row (zero-shot classification would pick it). The loss pushes its probability even closer to 1.' : 'A wrong caption wins this row. The loss is large, so training pulls the true pair together and pushes the others apart.');
+  }
+  var d3 = V.bindRadios('v3-d', function (v) { s3.d = v; s3.row = 0; draw3(); });
+  var t3 = V.bindSlider('#v3-tau', { out: '#v3-tau-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s3.tau = v; draw3(); } });
+  var TRY3 = { good: ['ex', 0.1], bad: ['bad', 0.1], tau: ['four', 1] };
+  V.$$('[data-try3]').forEach(function (b) {
+    b.addEventListener('click', function () { var p = TRY3[b.getAttribute('data-try3')]; d3.set(p[0], true); s3.d = p[0]; s3.row = 0; t3.set(p[1]); });
+  });
+  draw3();
+})();
+/* ================= GO DEEPER: quantization and temperature steppers, mistake picture ================= */
+(function () {
+  'use strict';
+  /* ---- Example 1: zoomed 8-bit levels around 0.3 ---- */
+  var MIN = -1, MAX = 1, S = (MAX - MIN) / 255, W = 0.3;
+  var pos = (W - MIN) / S, Q = Math.round(pos), WH = MIN + Q * S;
+  var svgA = V.$('#ws1-svg');
+  var PA = V.plot(svgA, { w: 320, h: 230, m: { t: 20, r: 16, b: 40, l: 16 }, x: [0.28, 0.32], y: [0, 4] });
+  var ax = PA.layer('axes', true);
+  V.svg('line', { x1: PA.x0, x2: PA.x1, y1: PA.y0, y2: PA.y0, 'class': 'ax' }, ax);
+  [0.28, 0.29, 0.3, 0.31, 0.32].forEach(function (v) {
+    V.svg('text', { x: PA.xs(v), y: PA.y0 + 16, 'text-anchor': 'middle', 'class': 'tick', text: V.fmt(v, 2) }, ax);
+  });
+  var gA = PA.layer('g', true);
+  function drawA(i) {
+    V.clear(gA);
+    if (i >= 0) {
+      for (var q = Math.ceil((0.28 - MIN) / S); MIN + q * S <= 0.32; q++) {
+        var x = PA.xs(MIN + q * S), hot = i >= 2 && q === Q;
+        V.svg('line', { x1: x, x2: x, y1: PA.ys(1.4), y2: PA.ys(hot ? 3.0 : 2.4), 'class': hot ? 'curve s-accent' : 'curve thin s-muted' }, gA);
+        if (i >= 1 && (q === Q || q === Q - 1)) V.svg('text', { x: x, y: PA.ys(hot ? 3.0 : 2.4) - 6, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'q = ' + q }, gA);
+      }
+    }
+    if (i >= 1) {
+      V.svg('line', { x1: PA.xs(W), x2: PA.xs(W), y1: PA.ys(0.7), y2: PA.ys(1.4), 'class': 'leader' }, gA);
+      V.svg('circle', { cx: PA.xs(W), cy: PA.ys(0.7), r: 6, 'class': 'f-blue' }, gA);
+      V.svg('text', { x: PA.xs(W) + 10, y: PA.ys(0.7) + 4, 'class': 'lbl-sm', text: 'w = 0.3 (165.75 steps)' }, gA);
+    }
+    if (i >= 3) {
+      V.svg('circle', { cx: PA.xs(WH), cy: PA.ys(3.6), r: 6, 'class': 'f-accent' }, gA);
+      V.svg('text', { x: PA.xs(WH) + 10, y: PA.ys(3.6) + 4, 'class': 'lbl-sm', text: 'ŵ = ' + V.fmt(WH, 4) }, gA);
+    }
+    var cap = ['s = 2/255 = ' + V.fmt(S, 6), 'position ' + V.fmt(pos, 2) + ' steps', 'q = ' + Q, 'ŵ = ' + V.fmt(WH, 4), 'error = ' + V.fmt(WH - W, 4)][i];
+    V.text('#ws1-cap', cap);
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Example 2: teacher bars at different temperatures ---- */
+  var Z = [4, 2, 0], TS = [1, 2, 4, 4];
+  function soft(T) { var e = Z.map(function (z) { return Math.exp(z / T); }), s = V.sum(e); return e.map(function (x) { return x / s; }); }
+  var svgB = V.$('#ws2-svg');
+  V.attr(svgB, { viewBox: '0 0 320 230' });
+  var gB = V.svg('g', {}, svgB);
+  function drawB(i) {
+    V.clear(gB);
+    var T = TS[i], q = soft(T), base = 190;
+    V.svg('line', { x1: 20, x2: 300, y1: base, y2: base, 'class': 'ax' }, gB);
+    q.forEach(function (p, j) {
+      var x = 40 + j * 90, h = 160 * p;
+      V.svg('rect', { x: x, y: base - h, width: 60, height: h, rx: 3, 'class': j ? 'f-blue' : 'f-accent', 'fill-opacity': 0.85 }, gB);
+      V.svg('text', { x: x + 30, y: base - h - 6, 'text-anchor': 'middle', 'class': 'lbl-sm', text: V.fmt(p, 3) }, gB);
+      V.svg('text', { x: x + 30, y: base + 16, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'class ' + (j + 1) }, gB);
+    });
+    V.svg('text', { x: 300, y: 18, 'text-anchor': 'end', 'class': 'lbl-math', text: 'T = ' + T }, gB);
+    V.text('#ws2-cap', i === 3 ? 'soft-loss weight T² = ' + T * T : 'T = ' + T + ': ' + q.map(function (p) { return V.fmt(p, 3); }).join(', '));
+  }
+  V.stepper('#ws2', { onStep: drawB });
+
+  /* ---- Mistake picture: MoE total vs active ---- */
+  var m = V.$('#mk1-svg');
+  V.attr(m, { viewBox: '0 0 420 130' });
+  var NON = 1.60, EXP = 3 * 4096 * 14336 * 32 / 1e9;
+  [['total (in memory)', NON + 8 * EXP, 'f-muted'], ['active per token', NON + 2 * EXP, 'f-accent']].forEach(function (r, k) {
+    var y = 28 + k * 52, w = 7 * r[1];
+    V.svg('text', { x: 10, y: y - 6, 'class': 'lbl-sm', text: r[0] }, m);
+    V.svg('rect', { x: 10, y: y, width: w, height: 22, rx: 3, 'class': r[2] }, m);
+    V.svg('text', { x: 16 + w, y: y + 16, 'class': 'lbl-sm', text: V.fmt(r[1], 1) + 'B' }, m);
+  });
+})();
+</script>
+</body>
+</html>

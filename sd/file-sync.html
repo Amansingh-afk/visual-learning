@@ -1,0 +1,691 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloud file sync · System design</title>
+<meta name="description" content="Design a cloud file storage and sync service, answered as you would say it in a 45-minute system design interview: content-defined chunking, deduplication, a per-namespace journal with cursors, notifications, conflicts and storage trade-offs.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Cloud file sync</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · HLD question 10 of 16</p>
+  <h1>Design cloud file storage and sync</h1>
+  <p class="big-idea">Split every file into <em>content-addressed blocks</em> and every folder's history into <em>an ordered journal with a cursor</em>: blocks make uploads small and deduplicated, the journal makes sync correct.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: senior</span><span>Uses: <a href="sharding.html">sharding</a>, <a href="cap-consistency.html">consistency</a>, <a href="messaging.html">change streams</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a service where users store files in the cloud and keep them in sync across their laptop, phone and the web, including folders shared with other people.</p>
+    <p class="sd-q-meta">Asked as "design Dropbox" or "design Google Drive". The hard part is sync, not storage.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you split metadata from bytes, and send only changed blocks instead of whole files?</li>
+      <li>Can you design a sync protocol that is correct under offline edits, retries and concurrent writers: cursors, revisions, conflicts?</li>
+      <li>Do you know how to store exabytes cheaply and durably: dedupe, erasure coding, garbage collection?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before I draw anything, let me agree the scope. I'll assume a desktop sync client, mobile apps and a web UI.</p>
+      <ul class="req">
+        <li><b>F1</b> Upload, download, rename, move and delete files and folders, up to <strong>50 GB per file</strong>.</li>
+        <li><b>F2</b> Automatic sync: a change on one device appears on the user's other devices.</li>
+        <li><b>F3</b> Shared folders: several users see and edit the same tree.</li>
+        <li><b>F4</b> Offline edits sync later. Version history for 30 days, so deletes can be undone.</li>
+        <li class="out"><b>—</b> Out of scope: real-time co-editing inside a document (that's the collaborative editor question), full-text search, previews.</li>
+      </ul>
+      <p>Non-functional:</p>
+      <ul class="req">
+        <li><b>N1</b> Scale: <strong>500 M users, 100 M daily active</strong>, about 4 GB stored per user on average.</li>
+        <li><b>N2</b> Durability: <strong>eleven nines</strong>. Losing a user's file is the one unforgivable failure.</li>
+        <li><b>N3</b> A small change appears on other online devices within <strong>a few seconds</strong>.</li>
+        <li><b>N4</b> Bandwidth efficient: editing 1 KB of a 1 GB file must not upload 1 GB.</li>
+        <li><b>N5</b> Consistency: within one namespace (a user's tree or a shared folder), every device sees changes <span class="hl">in the same order, and no edit is silently lost</span>.</li>
+      </ul>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+  <ul>
+    <li><b>Why say this</b>N4 and N5 are the two requirements that shape the design: block-level sync and an ordered journal.</li>
+    <li><b>Draw now</b>Two columns of requirements. Write "never lose an edit" in big letters.</li>
+    <li><b>Seniority signal</b>Defining the namespace as the unit of consistency early. It becomes your shard key.</li>
+    <li><b>Common mistake</b>Treating this as "S3 with a UI". The sync protocol is what is being tested.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Quick numbers for storage, write traffic, metadata and connections.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Assumptions: 4 GB per user, 30% saved by deduplication, erasure coding at 1.4× overhead. Each daily user changes 20 files a day, sending ≈ 1 MB of new blocks per change after delta sync. Peak = 3 × average. 1,000 files per user, ≈ 500 B of metadata per file. Half of daily users online at peak.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Logical data</td><td>500 M × 4 GB</td><td>2 EB</td></tr>
+            <tr><td>After dedupe</td><td>2 EB × 0.7</td><td>1.4 EB</td></tr>
+            <tr class="total"><td>On disk, erasure coded</td><td>1.4 EB × 1.4</td><td>≈ 2 EB (3 replicas would be 4.2 EB)</td></tr>
+            <tr><td>File commits</td><td>100 M × 20 ÷ 86,400 s</td><td>≈ 23,000 /s, peak ≈ 70,000 /s</td></tr>
+            <tr><td>Upload bandwidth</td><td>2 × 10<sup>9</sup> × 1 MB ÷ 86,400 s</td><td>≈ 23 GB/s ≈ 185 Gbps</td></tr>
+            <tr><td>Metadata rows</td><td>500 M × 1,000 files</td><td>500 billion</td></tr>
+            <tr><td>Metadata size</td><td>5 × 10<sup>11</sup> × 500 B</td><td>≈ 250 TB</td></tr>
+            <tr><td>Open notify connections</td><td>100 M × 0.5</td><td>50 M ≈ 500 servers at 100k each</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Three conclusions. Erasure coding instead of 3× replication saves about <strong>2.2 EB</strong> of disk, which is most of the hardware bill. Metadata at 250 TB and 70,000 commits a second must be <strong>sharded</strong>, and the shard key must keep a namespace together so a commit is a single-shard transaction. And 50 million idle connections means notifications need their own cheap, event-driven tier.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+  <ul>
+    <li><b>Why say this</b>Erasure coding vs replication is the biggest cost lever, and the number makes it obvious.</li>
+    <li><b>Draw now</b>The table; circle "70k commits/s" and "50 M connections".</li>
+    <li><b>Seniority signal</b>Separating bytes (EB, cold, cheap) from metadata (hundreds of TB, hot, transactional).</li>
+    <li><b>Common mistake</b>Computing storage with 3× replication and stopping there.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The API contract</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The client describes a file as an <strong>ordered list of block hashes</strong>. The server tells it which blocks it doesn't have. The client uploads only those, then commits. Committing is a <strong>compare-and-set on the revision</strong> the client last saw.</p>
+<figure class="sd-code" data-lang="http">
+  <figcaption>Sync API: commit by block list, upload missing blocks, long-poll, delta by cursor</figcaption>
+  <pre><code>POST /v1/commit                                    // 1. "here is the new file as a list of block hashes"
+Authorization: Bearer &lt;token&gt;
+{ "ns_id": 42, "path": "/docs/plan.pdf", "base_rev": 17, "size": 9437184,
+  "blocks": ["sha256:9f2c…", "sha256:a17e…", "sha256:03bd…"] }
+
+HTTP/1.1 412 Precondition Failed                   // nothing committed yet
+{ "need_blocks": ["sha256:a17e…"] }
+
+PUT /v1/blocks/sha256:a17e…                        // 2. only the missing blocks, ≤ 4 MB each
+Content-Type: application/octet-stream             //    server recomputes SHA-256 and rejects a mismatch
+HTTP/1.1 201 Created
+
+POST /v1/commit                                    // 3. same body again: now it commits
+HTTP/1.1 200 OK
+{ "rev": 18, "journal_id": 9041 }
+HTTP/1.1 409 Conflict                              // ...or, if base_rev is stale
+{ "latest_rev": 18 }
+
+GET /v1/notify?ns=42&amp;cursor=9031                   // 4. long-poll, held up to 60 s
+HTTP/1.1 200 OK
+{ "changes": true }
+
+GET /v1/delta?ns=42&amp;cursor=9031&amp;limit=1000         // 5. what changed since my cursor
+HTTP/1.1 200 OK
+{ "entries": [ { "path": "/docs/plan.pdf", "rev": 18, "blocks": ["…"], "deleted": false } ],
+  "cursor": 9041, "has_more": false }
+
+GET /v1/blocks/sha256:a17e…                        // 6. fetch blocks this device lacks (CDN-cacheable: immutable)</code></pre>
+</figure>
+      <p>Every call is safe to retry. Block PUTs are idempotent because the name <em>is</em> the content hash. A commit with the same base revision either succeeds once or returns 409, so a timeout followed by a retry can't create two versions.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+  <ul>
+    <li><b>Why say this</b>"Commit a list of hashes" and "delta since cursor" are the two calls that make sync work. Name them early.</li>
+    <li><b>Draw now</b>Five short lines: commit, put block, commit, notify, delta.</li>
+    <li><b>Seniority signal</b>Idempotency through content addressing, and the 412 "need blocks" round trip.</li>
+    <li><b>Common mistake</b><code>POST /upload</code> with the whole file and a timestamp to decide who wins.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Schema and the choice of store</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Three kinds of data. <strong>Blocks</strong>: immutable, up to 4 MB, named by SHA-256, in a blob store. <strong>The block index</strong>: hash to location plus a refcount, sharded by hash. <strong>Namespace metadata</strong>: the journal and the current tree, in sharded MySQL keyed by <code>ns_id</code>, because a commit must atomically append to the journal and update the tree. A small file's block list sits inline in the journal row; a big one is stored once, content-addressed, and the row keeps only its hash: a 50 GB file is about 50,000 hashes, 1.6 MB, too big for a row.</p>
+<figure class="sd-code" data-lang="sql">
+  <figcaption>Metadata schema (MySQL, sharded by namespace) and the block index</figcaption>
+  <pre><code>-- Metadata: sharded MySQL, shard key = ns_id (a user's root or a shared folder).
+CREATE TABLE file_journal (                -- append-only: the source of truth for sync
+  ns_id        BIGINT       NOT NULL,
+  journal_id   BIGINT       NOT NULL,      -- dense, per namespace; clients keep it as their cursor
+  path         VARCHAR(1024) NOT NULL,
+  rev          INT          NOT NULL,
+  blocklist    VARBINARY(8192),            -- inline: up to 256 hashes (32 B each), small files
+  blocklist_id BINARY(32),                 -- else: SHA-256 of the list, stored out of row
+  size         BIGINT       NOT NULL,
+  deleted      BOOLEAN      NOT NULL DEFAULT FALSE,
+  device_id    BIGINT,
+  committed_at TIMESTAMP    NOT NULL,
+  PRIMARY KEY (ns_id, journal_id)
+);
+
+-- Big files: a 50 GB file at ~1 MB average chunks is ~50,000 hashes = 1.6 MB per revision,
+-- far too big for a row. The list is content-addressed and stored once (object storage, or
+-- this table split in pages), so an unchanged list costs nothing in a new revision.
+CREATE TABLE block_lists (
+  blocklist_id BINARY(32)    NOT NULL,      -- SHA-256 of the whole ordered list
+  page         INT           NOT NULL,      -- 256 hashes per page
+  hashes       VARBINARY(8192) NOT NULL,
+  PRIMARY KEY (blocklist_id, page)
+);
+
+CREATE TABLE files_latest (                -- current tree: one row per live path
+  ns_id        BIGINT        NOT NULL,
+  path_hash    BINARY(16)    NOT NULL,      -- index on hash, path can be long
+  path         VARCHAR(1024) NOT NULL,
+  rev          INT           NOT NULL,      -- commit = UPDATE ... WHERE rev = :base_rev
+  journal_id   BIGINT        NOT NULL,
+  PRIMARY KEY (ns_id, path_hash)
+);
+
+-- Block index: separate store (sharded by hash prefix), not in the namespace shard.
+CREATE TABLE blocks (
+  hash         BINARY(32)    PRIMARY KEY,   -- SHA-256 of the content: dedupe for free
+  size         INT           NOT NULL,
+  location     VARBINARY(64) NOT NULL,      -- storage cell + extent offset
+  refcount     BIGINT        NOT NULL       -- DERIVED from the journals, asynchronously
+  -- The block index is sharded apart from the namespace, so a commit cannot change refcounts
+  -- atomically. A consumer of the journals applies increments/decrements idempotently (by
+  -- ns_id + journal_id), and GC only deletes a block at 0 after a grace period longer than
+  -- that lag; a periodic mark-and-sweep over live block lists catches any drift.
+);</code></pre>
+</figure>
+      <p>Why relational for metadata? A commit is a small transaction with a condition: insert the journal row and update <code>files_latest</code> only if the revision still matches. That's natural in MySQL or Postgres, and 70,000 commits a second spread over a few hundred shards is a few hundred per shard. A big namespace, such as a company-wide shared folder, can be the one hot shard; I'd watch for that and isolate the largest namespaces on their own shards.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+  <ul>
+    <li><b>Why say this</b>The shard key choice (namespace) follows directly from N5: ordering is per namespace.</li>
+    <li><b>Draw now</b>Three boxes: journal (ns_id, journal_id), files_latest, blocks (hash).</li>
+    <li><b>Seniority signal</b>Append-only journal as the source of truth; the tree is a projection of it.</li>
+    <li><b>Common mistake</b>Sharding metadata by user_id, which splits shared folders across shards and breaks atomic commits.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>I'll follow one edit from laptop A until it lands on laptop B. Metadata and blocks take separate paths from the gateway onwards.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">File sync: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 460" role="img" aria-label="A desktop client sends requests through an API gateway. Commits go to a metadata service backed by a MySQL metadata database sharded by namespace; block uploads go to a block service backed by an erasure-coded block store. After a commit, the metadata service publishes to a Kafka change log, a notify service holding long-poll connections tells the user's other device, and that device pulls the delta and missing blocks through the gateway.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 176)"><rect width="112" height="56" rx="6"/><text class="sd-t" x="56" y="25">Laptop A</text><text class="sd-ts" x="56" y="42">watch · chunk · hash</text></g>
+        <g class="sd-lb" transform="translate(168 176)"><rect width="112" height="56" rx="6"/><text class="sd-t" x="56" y="25">API gateway</text><text class="sd-ts" x="56" y="42">auth · TLS · limits</text></g>
+        <path class="sd-arrow" d="M128 204 H168"/>
+        <g class="sd-num" transform="translate(148 190)"><circle r="9"/><text>1</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-svc focal" transform="translate(336 88)"><rect width="144" height="52" rx="6"/><text class="sd-t" x="72" y="23">Metadata service</text><text class="sd-ts" x="72" y="40">commit · delta</text></g>
+        <g class="sd-store" transform="translate(552 72)"><path d="M0 12 V84 A68 12 0 0 0 136 84 V12"/><ellipse cx="68" cy="12" rx="68" ry="12"/><text class="sd-t" x="68" y="50">Metadata DB</text><text class="sd-ts" x="68" y="66">MySQL · by ns_id</text></g>
+        <path class="sd-arrow focal" d="M280 194 H308 V114 H336"/>
+        <text class="sd-elabel start" x="314" y="160">commit</text>
+        <path class="sd-arrow" d="M480 114 H552"/>
+        <text class="sd-elabel mid" x="516" y="106">txn</text>
+        <g class="sd-num" transform="translate(296 150)"><circle r="9"/><text>2</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc" transform="translate(336 272)"><rect width="144" height="52" rx="6"/><text class="sd-t" x="72" y="23">Block service</text><text class="sd-ts" x="72" y="40">has? · put · get</text></g>
+        <g class="sd-store" transform="translate(552 256)"><path d="M0 12 V84 A68 12 0 0 0 136 84 V12"/><ellipse cx="68" cy="12" rx="68" ry="12"/><text class="sd-t" x="68" y="50">Block store</text><text class="sd-ts" x="68" y="66">SHA-256 · ≤ 4 MB</text><text class="sd-ts" x="68" y="80">erasure coded</text></g>
+        <path class="sd-arrow" d="M280 214 H308 V298 H336"/>
+        <text class="sd-elabel start" x="314" y="256">missing blocks</text>
+        <path class="sd-arrow" d="M480 298 H552"/>
+        <g class="sd-num" transform="translate(296 270)"><circle r="9"/><text>3</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-queue" transform="translate(552 8)"><rect width="136" height="44" rx="6"/><line x1="108" y1="8" x2="108" y2="36"/><line x1="118" y1="8" x2="118" y2="36"/><line x1="128" y1="8" x2="128" y2="36"/><text class="sd-t" x="52" y="20">Change log</text><text class="sd-ts" x="52" y="35">Kafka · by ns</text></g>
+        <g class="sd-svc" transform="translate(744 8)"><rect width="120" height="44" rx="6"/><text class="sd-t" x="60" y="20">Notify service</text><text class="sd-ts" x="60" y="35">long-poll · WS</text></g>
+        <path class="sd-arrow async" d="M408 88 V30 H552"/>
+        <text class="sd-elabel mid" x="480" y="24">committed</text>
+        <path class="sd-arrow async" d="M688 30 H744"/>
+        <g class="sd-num" transform="translate(396 60)"><circle r="9"/><text>4</text></g>
+      </g>
+      <g data-step="5">
+        <g class="sd-client" transform="translate(744 392)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Laptop B</text><text class="sd-ts" x="60" y="40">cursor 9031</text></g>
+        <path class="sd-arrow async" d="M804 52 V392"/>
+        <text class="sd-elabel end" x="796" y="224">ns 42 changed</text>
+        <path class="sd-arrow" d="M744 418 H224 V232"/>
+        <text class="sd-elabel mid" x="480" y="412">GET /delta, then missing blocks</text>
+        <g class="sd-num" transform="translate(816 196)"><circle r="9"/><text>5</text></g>
+        <g class="sd-num" transform="translate(640 418)"><circle r="9"/><text>6</text></g>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Client and gateway"><b>Client and gateway.</b> (1) The desktop client watches the file system, splits changed files into blocks, hashes them and keeps a local SQLite index of what it last synced. All calls go through the gateway.</li>
+      <li data-title="Commit path"><b>Commit path.</b> (2) The client commits the new block list against its base revision. The metadata service checks the block index; if blocks are missing it answers "need these" and commits nothing.</li>
+      <li data-title="Block path"><b>Block path.</b> (3) The client uploads only the missing blocks to the block service, which verifies each hash and writes it to the erasure-coded store. Then the client repeats the commit, which now succeeds in one MySQL transaction.</li>
+      <li data-title="Change log"><b>Change log.</b> (4) After the transaction commits, the change is published to Kafka, keyed by namespace. The notify service holds a long-poll or WebSocket for every online device and knows which namespaces each one follows.</li>
+      <li data-title="The other device"><b>The other device.</b> (5) Laptop B's open long-poll returns "namespace 42 changed". (6) It calls <code>/delta</code> with its cursor, gets the new entries in order, downloads the blocks it lacks and rebuilds the file locally.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / notify</li><li><i class="focal"></i>commit path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Two things to notice. First, the notification carries <strong>no data</strong>, only "something changed". The device always pulls from its cursor, so a lost or duplicated notification is harmless; worst case it syncs on its next periodic poll. Second, blocks are <strong>immutable and named by their hash</strong>, so downloads can be served from a CDN and cached forever.</p>
+      <p>On load: 70,000 commits a second at peak go to the metadata tier; uploads, 185 Gbps on average, go to the block tier, which is a separate fleet scaled on bandwidth, not on queries.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+  <ul>
+    <li><b>Why say this</b>"Notifications are hints, the cursor is the truth" is the sentence that proves the protocol survives lost messages.</li>
+    <li><b>Draw now</b>Build the boxes in this order, numbering 1-6 along one edit's journey.</li>
+    <li><b>Seniority signal</b>Separate fleets for metadata and blocks; CDN for immutable blocks.</li>
+    <li><b>Common mistake</b>Pushing the changed file itself to other devices over the socket.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The hard parts are <strong>chunking and dedupe</strong>, the <strong>sync protocol under conflicts</strong>, and <strong>storing exabytes cheaply</strong>. I'll start with chunking unless you prefer otherwise.</p>
+      <h3>Deep dive A: chunking, deltas and dedupe</h3>
+      <p>Fixed 4 MB blocks are simple, and they're fine for appends. But insert one byte near the start of a file and every block after it shifts, so every hash changes and we re-upload the whole file. <strong>Content-defined chunking</strong> fixes that: a rolling hash (Gear, as in FastCDC) runs over the bytes and cuts wherever the hash matches a pattern. Boundaries follow content, so after an insert they re-align right after the edit.</p>
+<figure class="sd-code" data-lang="python" data-collapse="36">
+  <figcaption>chunker.py · runnable: <code>python3 chunker.py</code> (1 MB file, insert in the middle: CDC re-uploads 1 chunk, fixed blocks re-upload 75)</figcaption>
+  <pre><code>"""Content-defined chunking (Gear rolling hash, FastCDC style) vs fixed-size blocks."""
+from __future__ import annotations
+
+import hashlib
+import random
+
+_rng = random.Random(2024)
+GEAR = [_rng.getrandbits(64) for _ in range(256)]   # fixed random table, same on every client
+MASK64 = (1 &lt;&lt; 64) - 1
+
+
+def cdc_chunks(data: bytes, min_size: int = 2048, avg_size: int = 8192, max_size: int = 65536) -&gt; list[bytes]:
+    """Cut where the rolling hash's top bits are zero. Boundaries depend on content, not offsets,
+    so inserting bytes only changes the chunk(s) around the edit. Production: min 256 KB,
+    avg 1 MB, max 4 MB; small sizes here keep the demo fast."""
+    bits = avg_size.bit_length() - 1
+    mask = ((1 &lt;&lt; bits) - 1) &lt;&lt; (64 - bits)           # test the high bits: they mix best
+    chunks, start, n = [], 0, len(data)
+    while start &lt; n:
+        h = 0
+        i = start + min_size
+        end = min(start + max_size, n)
+        cut = end
+        while i &lt; end:
+            h = ((h &lt;&lt; 1) + GEAR[data[i]]) &amp; MASK64
+            if not h &amp; mask:
+                cut = i + 1
+                break
+            i += 1
+        chunks.append(data[start:cut])
+        start = cut
+    return chunks
+
+
+def fixed_chunks(data: bytes, size: int = 8192) -&gt; list[bytes]:
+    return [data[i:i + size] for i in range(0, len(data), size)]
+
+
+def digests(chunks: list[bytes]) -&gt; list[str]:
+    return [hashlib.sha256(c).hexdigest() for c in chunks]
+
+
+def to_upload(old: list[str], new: list[str]) -&gt; int:
+    """Blocks the server lacks: the client asks 'which of these hashes do you have?'"""
+    have = set(old)
+    return sum(1 for h in new if h not in have)
+
+
+if __name__ == "__main__":
+    rnd = random.Random(7)
+    original = bytes(rnd.getrandbits(8) for _ in range(1_000_000))
+    pos = 400_000
+    edited = original[:pos] + b"one new paragraph inserted in the middle" + original[pos:]
+
+    c_old, c_new = digests(cdc_chunks(original)), digests(cdc_chunks(edited))
+    f_old, f_new = digests(fixed_chunks(original)), digests(fixed_chunks(edited))
+    cdc_up, fixed_up = to_upload(c_old, c_new), to_upload(f_old, f_new)
+    print(f"CDC:   {len(c_new)} chunks, {cdc_up} to upload")
+    print(f"fixed: {len(f_new)} blocks, {fixed_up} to upload")
+    assert b"".join(cdc_chunks(edited)) == edited, "chunks reassemble exactly"
+    assert cdc_up &lt;= 2, "an insert touches only the chunk(s) around it"
+    assert fixed_up &gt; len(f_new) // 2, "fixed blocks: every block after the insert shifts"
+    print("ok")</code></pre>
+</figure>
+      <p>In production I'd use min 256 KB, average 1 MB, max 4 MB. Dedupe falls out for free: if any user already uploaded a block with that hash, we skip the upload. Two caveats. A client must <strong>prove</strong> it has the content, or anyone who knows a hash could claim the file, so the server only dedupes blocks the user uploaded or can already read. And cross-user dedupe leaks "someone has this file", so for end-to-end encrypted folders I'd dedupe only within the user.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 25-30</span></p>
+  <ul>
+    <li><b>Why say this</b>CDC is the detail most candidates lack. The 1 vs 75 blocks demo makes the point in one breath.</li>
+    <li><b>Draw now</b>A row of blocks, an insert arrow, then fixed blocks all red vs CDC blocks one red.</li>
+    <li><b>Seniority signal</b>Naming the dedupe-as-oracle privacy issue and the proof-of-ownership rule.</li>
+    <li><b>Common mistake</b>"We upload the diff" without saying how a diff is computed for binary files.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: the sync protocol and conflicts</h3>
+      <p>Each namespace has an <strong>append-only journal</strong> with a dense <code>journal_id</code>. A device's state is one number, its <strong>cursor</strong>: "I've applied everything up to 9031". Sync is "give me everything after my cursor", in order. That gives N5 for free: every device applies the same changes in the same order.</p>
+      <p>Writes use <strong>optimistic concurrency</strong>: the commit says "my edit is based on rev 17". If the file is still at 17, it becomes 18. If another device already moved it to 18, the server returns 409. The client doesn't overwrite and doesn't merge bytes it doesn't understand. It saves its version as a <strong>conflicted copy</strong> next to the original. Nobody loses work, and the user decides.</p>
+<figure class="sd-code" data-lang="python" data-collapse="36">
+  <figcaption>sync_journal.py · runnable: <code>python3 sync_journal.py</code> (offline edits on two devices, then an 8-thread race on one revision)</figcaption>
+  <pre><code>"""Server side of sync: per-namespace journal, optimistic commits, cursors, conflicted copies."""
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class Entry:
+    journal_id: int          # position in this namespace's journal; the cursor is the last one seen
+    path: str
+    rev: int
+    blocks: tuple[str, ...]  # ordered block hashes = the file content
+    deleted: bool = False
+
+
+class Conflict(Exception):
+    def __init__(self, latest: Entry) -&gt; None:
+        super().__init__(f"{latest.path} is at rev {latest.rev}")
+        self.latest = latest
+
+
+class MissingBlocks(Exception):
+    def __init__(self, missing: list[str]) -&gt; None:
+        super().__init__(f"{len(missing)} blocks missing")
+        self.missing = missing
+
+
+@dataclass
+class Namespace:
+    """One user's or shared folder's tree. One shard owns it, so commits are serialised here."""
+    journal: list[Entry] = field(default_factory=list)
+    latest: dict[str, Entry] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+class MetadataService:
+    def __init__(self) -&gt; None:
+        self.blocks: set[str] = set()           # stand-in for the block index
+        self.ns: dict[int, Namespace] = {}
+
+    def put_block(self, h: str) -&gt; None:
+        self.blocks.add(h)                      # real: verify sha256(body) == h first
+
+    def commit(self, ns_id: int, path: str, base_rev: int, blocks: list[str], deleted: bool = False) -&gt; Entry:
+        missing = [h for h in blocks if h not in self.blocks]
+        if missing:
+            raise MissingBlocks(missing)        # client uploads these, then retries the commit
+        ns = self.ns.setdefault(ns_id, Namespace())
+        with ns.lock:
+            cur = ns.latest.get(path)
+            cur_rev = cur.rev if cur else 0
+            if cur_rev != base_rev:
+                raise Conflict(cur)             # someone else changed it since this client saw it
+            e = Entry(len(ns.journal) + 1, path, cur_rev + 1, tuple(blocks), deleted)
+            ns.journal.append(e)
+            ns.latest[path] = e
+            return e
+
+    def delta(self, ns_id: int, cursor: int, limit: int = 1000) -&gt; tuple[list[Entry], int]:
+        ns = self.ns.setdefault(ns_id, Namespace())
+        with ns.lock:
+            page = ns.journal[cursor:cursor + limit]
+        return page, cursor + len(page)
+
+
+def save(svc: MetadataService, ns_id: int, path: str, base_rev: int, blocks: list[str], device: str) -&gt; Entry:
+    """Client-side commit loop: upload missing blocks, retry; on conflict keep both versions."""
+    try:
+        try:
+            return svc.commit(ns_id, path, base_rev, blocks)
+        except MissingBlocks as mb:
+            for h in mb.missing:
+                svc.put_block(h)
+            return svc.commit(ns_id, path, base_rev, blocks)
+    except Conflict:
+        stem, dot, ext = path.rpartition(".")
+        copy = f"{stem} ({device}'s conflicted copy).{ext}" if dot else f"{path} ({device}'s conflicted copy)"
+        return svc.commit(ns_id, copy, 0, blocks)
+
+
+if __name__ == "__main__":
+    svc = MetadataService()
+    v1 = save(svc, 42, "/plan.txt", 0, ["h1", "h2"], "laptop")
+    assert v1.rev == 1 and svc.blocks == {"h1", "h2"}
+
+    phone_cursor = 0
+    entries, phone_cursor = svc.delta(42, phone_cursor)
+    assert [e.path for e in entries] == ["/plan.txt"] and phone_cursor == 1
+
+    # Both devices edit rev 1 while offline. The laptop syncs first and wins the path.
+    a = save(svc, 42, "/plan.txt", 1, ["h1", "h3"], "laptop")
+    b = save(svc, 42, "/plan.txt", 1, ["h1", "h4"], "phone")
+    assert a.path == "/plan.txt" and a.rev == 2
+    assert b.path == "/plan (phone's conflicted copy).txt", b.path
+
+    entries, phone_cursor = svc.delta(42, phone_cursor)
+    assert [e.journal_id for e in entries] == [2, 3], "delta returns only what the phone has not seen"
+    print([f"{e.path}@{e.rev}" for e in entries])
+
+    # Race: 8 threads commit the same base revision; exactly one wins, the rest become copies.
+    svc.put_block("h9")
+    results: list[Entry] = []
+    def race(i: int) -&gt; None:
+        results.append(save(svc, 42, "/plan.txt", 2, ["h9"], f"dev{i}"))
+    ts = [threading.Thread(target=race, args=(i,)) for i in range(8)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert sum(r.path == "/plan.txt" for r in results) == 1
+    print("ok:", len(svc.ns[42].journal), "journal entries")</code></pre>
+</figure>
+      <ul>
+        <li><strong>Moves and renames</strong> are journal entries too. Ordering is what makes "rename folder, then add file inside it" replay correctly on another device.</li>
+        <li><strong>Deletes</strong> are tombstones in the journal, kept 30 days for version history and undo.</li>
+        <li><strong>A cursor that's too old</strong> (the journal was compacted) gets <code>410 Gone</code>; the client does a full listing and diffs against its local index.</li>
+      </ul>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 30-35</span></p>
+  <ul>
+    <li><b>Why say this</b>Cursor plus base revision is the whole protocol. Conflicted copies are what real products do.</li>
+    <li><b>Draw now</b>A journal strip [9029][9030][9031|cursor B][9032]… and two devices committing on rev 17.</li>
+    <li><b>Seniority signal</b>Choosing "keep both" over last-writer-wins, and handling a stale cursor.</li>
+    <li><b>Common mistake</b>Last-writer-wins by client timestamp: clocks lie, and the loser's edit vanishes.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: storing 2 EB cheaply and durably</h3>
+      <p>Blocks are small, so I pack them into large immutable <strong>extents</strong> of about 1 GB, and erasure-code each extent with something like Reed-Solomon 10+4: 14 fragments across 14 machines in different racks, any 10 rebuild the data, 1.4× overhead. Three full replicas would be 3×. Recently written data stays replicated for fast writes and is erasure-coded in the background once an extent is sealed.</p>
+      <p>Deletion uses <strong>refcounts</strong> on the block index. The block index is sharded by hash, apart from the namespace, so a commit cannot update refcounts in the same transaction. Instead a consumer reads the journals and applies increments and decrements idempotently, and a weekly mark-and-sweep over all live block lists corrects any drift. When a version leaves the 30-day history, its blocks are decremented; a block at zero waits out a grace period, then a compaction job rewrites extents that are mostly garbage. I never delete synchronously on the commit path: a bug there is data loss, a bug in the GC is only wasted space, if the GC is conservative.</p>
+      <p>Durability is checked, not assumed: a scrubber re-reads every extent every few weeks, verifies checksums and rebuilds lost fragments from the rest.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+  <ul>
+    <li><b>Why say this</b>Erasure coding, extents and conservative GC are how you reach eleven nines at an affordable price.</li>
+    <li><b>Seniority signal</b>"GC bugs must fail towards wasted space, never towards data loss."</li>
+    <li><b>Common mistake</b>Storing each 4 MB block as its own S3 object: billions of tiny objects and per-request costs.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>What breaks, worst first.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Metadata shard primary lost</th><td>Commits to those namespaces fail</td><td>Semi-synchronous replica in another zone, automatic failover in under a minute; clients queue and retry, nothing is lost locally</td></tr>
+            <tr><th scope="row">Client bug deletes files</th><td>Deletes sync everywhere</td><td>Tombstones plus 30-day history; bulk-delete detection that pauses sync and asks the user</td></tr>
+            <tr><th scope="row">Notify tier restarts</th><td>50 M reconnects at once</td><td>Reconnect with jittered backoff; devices fall back to polling every few minutes; cursors mean nothing is missed</td></tr>
+            <tr><th scope="row">Hot shared namespace</th><td>One shard overloaded</td><td>Move big namespaces to dedicated shards; batch commits from one client</td></tr>
+            <tr><th scope="row">Disk or rack lost</th><td>Fragments missing</td><td>Erasure-coded across racks; rebuild from any 10 of 14; scrubber finds silent corruption</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs I chose: <strong>consistency per namespace, not global</strong>, so two shared folders can be on different shards and there's no global ordering to coordinate. <strong>Conflicted copies over automatic merge</strong>, which is safe for any file type but asks the user to resolve. <strong>Erasure coding over replication</strong>, which is cheaper but makes reads of a lost fragment slower, as they need 10 machines.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+  <ul>
+    <li><b>Why say this</b>The "client bug deletes everything" case shows product sense as well as systems sense.</li>
+    <li><b>Seniority signal</b>Tying each failure back to a property: cursors make notifications lossy-safe, history makes deletes recoverable.</li>
+    <li><b>Common mistake</b>Forgetting that a buggy client is the most likely cause of data loss.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up: files are content-defined chunks named by SHA-256, so we upload only new blocks and dedupe for free. Each namespace has an append-only journal in MySQL sharded by namespace; commits are compare-and-set on revision, conflicts become conflicted copies, and devices sync by pulling after their cursor when a notification nudges them. Blocks live in an erasure-coded store at 1.4× overhead with refcounted, conservative garbage collection.</p>
+      <p>With more time: LAN sync between devices in the same office, selective sync and on-demand files for small laptops, and client-side encryption for sensitive folders.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+  <ul>
+    <li><b>Why say this</b>Three sentences: blocks, journal, storage. Then three concrete next steps.</li>
+    <li><b>Common mistake</b>Ending without mentioning conflicts. It's the first thing the interviewer will probe.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How does a 50 GB upload survive a flaky connection?</summary><div class="ans"><p>The file is about 50,000 chunks of 1 MB, each uploaded and verified on its own, several in parallel. If the connection drops, the next commit attempt asks again which blocks are missing and resumes from there. The commit happens only after the last block lands, so other devices never see a half-uploaded file.</p></div></details>
+    <details><summary>Why long-polling and not WebSockets?</summary><div class="ans"><p>Either works; the important part is that the message is only a hint. Long-polling over HTTP passes corporate proxies more easily and is trivial to load-balance. I'd use WebSockets for the web app if we also wanted presence or live progress. At 50 million connections, either way it's an event-driven server holding about 100,000 idle connections per box.</p></div></details>
+    <details><summary>How do shared folders work?</summary><div class="ans"><p>A shared folder is its own namespace, mounted into each member's tree. Membership is an access list on the namespace. A device follows all namespaces it can see and keeps one cursor per namespace. Ordering is per namespace, which is all users need.</p></div></details>
+    <details><summary>Can two users edit the same document at the same time?</summary><div class="ans"><p>They can, but this design produces a conflicted copy for whoever commits second. For office documents you'd route editing through a real-time collaborative editor (operational transforms or CRDTs) and store snapshots as file versions here.</p></div></details>
+    <details><summary>How do you rate-limit or protect against abuse?</summary><div class="ans"><p>Per-user quotas on stored bytes and on commit and upload rates at the gateway, plus per-namespace limits so one shared folder can't starve a shard. Block uploads are verified by hash, so a client can't claim content it didn't send.</p></div></details>
+    <details><summary>What does the client store locally?</summary><div class="ans"><p>A SQLite database with each synced file's path, revision, block list and the file's size and mtime at sync time, plus one cursor per namespace. On start it compares the disk to that index to find offline edits, and only re-hashes files whose size or mtime changed.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We upload the file to S3 and store the path in a database."</p><p class="yes">"A file is an ordered list of SHA-256 block hashes; the client uploads only blocks the server lacks, then commits the list."</p></li>
+    <li><p class="no">"We split the file into 4 MB chunks to send diffs."</p><p class="yes">"Content-defined chunking, so an insert in the middle changes one chunk instead of every chunk after it."</p></li>
+    <li><p class="no">"The latest timestamp wins on conflict."</p><p class="yes">"Commits are compare-and-set on the base revision; the loser becomes a conflicted copy, so no edit is lost."</p></li>
+    <li><p class="no">"We push changes to devices over WebSockets."</p><p class="yes">"The notification is only a hint; each device pulls from its journal cursor, so a lost notification costs latency, not correctness."</p></li>
+    <li><p class="no">"Store three replicas for durability."</p><p class="yes">"Erasure-code sealed extents at 10+4 across racks: 1.4× overhead instead of 3×, which saves about 2 EB here."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Metadata and bytes are separate: 250 TB of metadata in MySQL sharded by namespace, about 2 EB of blocks in a blob store.</li>
+      <li>Files are content-defined chunks named by SHA-256, so an edit uploads only new chunks and identical data is stored once.</li>
+      <li>Each namespace has an append-only journal; commits are compare-and-set on the base revision, and a loser becomes a conflicted copy.</li>
+      <li>Devices hold a cursor; a long-poll says "something changed", and the device pulls the delta after its cursor, so lost hints are harmless.</li>
+      <li>Blocks are packed into extents and erasure-coded 10+4 at 1.4× overhead, with refcounted garbage collection that errs towards keeping data.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="video-streaming.html"><small>← Previous</small><span class="title">Design a video streaming platform</span></a>
+  <a class="next" href="ride-hailing.html"><small>Next →</small><span class="title">Design a ride-hailing service</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

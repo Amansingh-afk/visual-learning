@@ -1,0 +1,910 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Concurrency for LLD · System design</title>
+<meta name="description" content="Thread safety for LLD rounds in Python: races, locks vs reentrant locks (Java synchronized vs ReentrantLock), atomics and CAS, ConcurrentHashMap-style striping, deadlock and a bounded blocking queue.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Concurrency for LLD</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD foundations 6 of 7</p>
+  <h1>Concurrency for LLD</h1>
+  <p class="big-idea">Thread safety is three moves: <em>find the shared mutable state, find the compound operations on it, and guard each with the smallest lock that keeps its invariant</em>, always acquired in one global order.</p>
+  <div class="hero-meta"><span>Concept question, ≈ 18 min</span><span>Level: mid to senior</span><span>Code: Python <code>threading</code>, with the Java names alongside</span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Your design has shared state. How do you make it thread-safe? Compare synchronized with ReentrantLock, explain atomics and ConcurrentHashMap, show me a deadlock and how you'd prevent it, and write a bounded producer-consumer.</p>
+    <p class="sd-q-meta">Usually asked in Java terms. Answer the concepts first, then map them to the language you're coding in; here that's Python, with each Java class named next to its equivalent.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Can you name the <strong>two races</strong> (read-modify-write, check-then-act) and show the critical section that fixes each?</li>
+      <li>Do you choose <strong>lock granularity</strong> deliberately, and avoid deadlock with a <strong>lock order</strong> rather than luck?</li>
+      <li>Can you write a <strong>blocking queue</strong> with conditions correctly: waiting in a loop, notifying the right side, backpressure?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Talk time per part, about 18 minutes">
+  <span class="sd-label"><span>Talk time</span><span>≈ 18 min</span></span>
+  <ol>
+    <li style="--m:2"><a href="#p-answer"><span class="tb-n">1</span><span class="tb-name">The answer</span><span class="tb-min">≈2</span></a></li>
+    <li style="--m:12"><a href="#p-how"><span class="tb-n">2</span><span class="tb-name">How it works</span><span class="tb-min">≈12</span></a></li>
+    <li style="--m:2"><a href="#p-use"><span class="tb-n">3</span><span class="tb-name">In a design</span><span class="tb-min">≈2</span></a></li>
+    <li style="--m:2"><a href="#p-compare"><span class="tb-n">4</span><span class="tb-name">Compare</span><span class="tb-min">≈2</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. THE ANSWER ===================== -->
+<section class="phase" id="p-answer" aria-labelledby="h-answer">
+  <div class="phase-head"><span class="phase-tag">1 · The answer</span><h2 id="h-answer">How I make a design thread-safe</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I go in three steps, and I say each one out loud in the round:</p>
+      <ol>
+        <li><strong>Find the shared mutable state.</strong> In a parking lot it's the spot map; in a booking system it's each show's seats. Anything immutable or owned by one thread needs no lock at all, so I make as much as I can immutable.</li>
+        <li><strong>Find the compound operations</strong>: <em>read-modify-write</em> (<code>count += 1</code>) and <em>check-then-act</em> (<code>if seat is free: book it</code>). Each must run as one critical section, or two threads interleave between the check and the act.</li>
+        <li><strong>Pick the smallest mechanism that keeps the invariant</strong>: one lock first, then finer locks (per room, per key stripe) if contention shows up, and atomics or a concurrent collection for single-variable updates.</li>
+      </ol>
+      <ul class="script">
+        <li>Two rules I never break: locks are always taken in one global order, so there's no deadlock, and I never hold a lock across I/O or a callback.</li>
+      </ul>
+      <p>In Python, the GIL doesn't save me: a thread can be switched out between the read and the write of <code>count += 1</code>. And from 3.13 there's a free-threaded build with no GIL at all, officially supported since 3.14 (PEP 779), so code that leans on it is a bug waiting to happen.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>A method beats a list of primitives. It's what you'll actually do at minute 45 of an LLD round.</li>
+        <li><b>Draw now</b>Circle the shared state on your class diagram and write the lock next to it.</li>
+        <li><b>Common mistake</b>"Python has a GIL, so it's thread-safe." That answer ends the concurrency discussion badly.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. HOW IT WORKS ===================== -->
+<section class="phase" id="p-how" aria-labelledby="h-how">
+  <div class="phase-head"><span class="phase-tag">2 · How it works</span><h2 id="h-how">Races, locks, atomics, maps, deadlock, queues</h2><span class="phase-time">≈ 12 min</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>A. The two races, demonstrated</h3>
+      <p>Eight threads each increment a counter 500 times. Without a lock, almost every update is lost: a typical run prints about 500 out of 4,000. And with one free seat, several threads all "win" it. Putting the read and the write, or the check and the act, inside one <code>with lock:</code> fixes both.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>race.py · runnable: <code>python3 race.py</code></figcaption>
+        <pre><code>"""The two races behind almost every LLD concurrency bug, and the fix.
+
+read-modify-write:  count = count + 1
+check-then-act:     if seat is free: book it
+The GIL does not save you: a thread can be switched out between the read and the write.
+
+Run:  python3 race.py
+"""
+import threading
+import time
+
+
+class UnsafeCounter:
+    def __init__(self) -&gt; None:
+        self.value = 0
+
+    def increment(self) -&gt; None:
+        v = self.value          # read
+        time.sleep(0)           # yield, as a real switch or a slow call would
+        self.value = v + 1      # write: may overwrite another thread's update
+
+
+class SafeCounter:
+    def __init__(self) -&gt; None:
+        self.value = 0
+        self._lock = threading.Lock()
+
+    def increment(self) -&gt; None:
+        with self._lock:        # read and write are one critical section now
+            v = self.value
+            time.sleep(0)
+            self.value = v + 1
+
+
+class Seats:
+    def __init__(self, n: int) -&gt; None:
+        self.owner: list[str | None] = [None] * n
+        self._lock = threading.Lock()
+
+    def book_unsafe(self, seat: int, who: str) -&gt; bool:
+        if self.owner[seat] is None:            # check
+            time.sleep(0)
+            self.owner[seat] = who              # act: two threads can both get here
+            return True
+        return False
+
+    def book(self, seat: int, who: str) -&gt; bool:
+        with self._lock:
+            if self.owner[seat] is None:        # the check is inside the same lock as the act
+                self.owner[seat] = who
+                return True
+            return False
+
+
+def hammer(fn, threads: int = 8) -&gt; list:
+    barrier, out, out_lock = threading.Barrier(threads), [], threading.Lock()
+
+    def worker(i: int) -&gt; None:
+        barrier.wait()
+        r = fn(i)
+        with out_lock:
+            out.append(r)
+
+    ts = [threading.Thread(target=worker, args=(i,)) for i in range(threads)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    return out
+
+
+if __name__ == "__main__":
+    N = 500
+    unsafe, safe = UnsafeCounter(), SafeCounter()
+    hammer(lambda i: [unsafe.increment() for _ in range(N)])
+    hammer(lambda i: [safe.increment() for _ in range(N)])
+    print(f"unsafe counter: {unsafe.value} of {8 * N}")
+    assert unsafe.value &lt; 8 * N                 # lost updates
+    assert safe.value == 8 * N
+
+    s = Seats(1)
+    wins = hammer(lambda i: s.book_unsafe(0, f"user{i}"))
+    print(f"unsafe booking: {wins.count(True)} winners for one seat")
+    s = Seats(1)
+    assert hammer(lambda i: s.book(0, f"user{i}")).count(True) == 1
+    print("race: all checks passed")</code></pre>
+      </figure>
+      <p>The <code>time.sleep(0)</code> just makes the switch likely, so the demo fails reliably. In production the gap is a database call or a slow computation, and the bug shows up once a week under load.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Naming the two race shapes lets you find them in any design in seconds.</li>
+        <li><b>Seniority signal</b>"The check must be inside the same lock as the act."</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>B. synchronized vs ReentrantLock, in Python terms</h3>
+      <p>Java's <code>synchronized</code> is a <strong>reentrant</strong> monitor tied to a block: easy, released automatically, but no timeout, no try-lock, can't be interrupted while waiting, and one wait-set per object. <code>ReentrantLock</code> adds <code>tryLock()</code>, <code>tryLock(timeout)</code>, <code>lockInterruptibly()</code>, an optional fair mode, and several <code>Condition</code>s per lock; the price is that I must <code>unlock()</code> in a <code>finally</code>.</p>
+      <p>Python's <code>threading.Lock</code> is <strong>not</strong> reentrant: the same thread taking it twice deadlocks itself. <code>threading.RLock</code> is reentrant, like both Java locks. <code>acquire(timeout=…)</code> is <code>tryLock</code>, and <code>threading.Condition</code> is Java's <code>Condition</code>, with <code>wait_for(predicate)</code> doing the re-check loop for me.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>locks.py · runnable: <code>python3 locks.py</code></figcaption>
+        <pre><code>"""Java's synchronized and ReentrantLock, in Python terms.
+
+synchronized          ~ `with self._lock:` on a threading.RLock (reentrant, block-scoped, no timeout)
+ReentrantLock         ~ threading.RLock + acquire(timeout=...) + threading.Condition
+lock.tryLock()        ~ lock.acquire(blocking=False)
+lock.tryLock(t)       ~ lock.acquire(timeout=t)
+cond.await/signal     ~ cond.wait_for(pred) / cond.notify()
+
+Run:  python3 locks.py
+"""
+import threading
+import time
+
+
+class Account:
+    def __init__(self, balance: int) -&gt; None:
+        self.balance = balance
+        self._lock = threading.RLock()         # reentrant: the same thread may re-enter
+        self._changed = threading.Condition(self._lock)
+
+    def withdraw(self, amount: int) -&gt; None:
+        with self._lock:
+            self._check(amount)                # re-acquires the lock it already holds
+            self.balance -= amount
+
+    def _check(self, amount: int) -&gt; None:
+        with self._lock:                       # would self-deadlock with a plain Lock
+            if amount &lt;= 0 or amount &gt; self.balance:
+                raise ValueError("bad amount")
+
+    def deposit(self, amount: int) -&gt; None:
+        with self._lock:
+            self.balance += amount
+            self._changed.notify_all()         # wake waiters; they re-check their condition
+
+    def withdraw_when_funded(self, amount: int, timeout: float) -&gt; bool:
+        with self._lock:                       # wait_for releases the lock while it sleeps
+            ok = self._changed.wait_for(lambda: self.balance &gt;= amount, timeout=timeout)
+            if ok:
+                self.balance -= amount
+            return ok
+
+    def try_withdraw(self, amount: int, timeout: float) -&gt; bool:
+        if not self._lock.acquire(timeout=timeout):   # tryLock(timeout): give up, don't hang
+            return False
+        try:
+            if amount &gt; self.balance:
+                return False
+            self.balance -= amount
+            return True
+        finally:
+            self._lock.release()               # always in finally, like Java's unlock()
+
+
+if __name__ == "__main__":
+    plain = threading.Lock()
+    plain.acquire()
+    assert plain.acquire(timeout=0.05) is False   # a plain Lock is NOT reentrant
+    plain.release()
+
+    acct = Account(100)
+    acct.withdraw(30)
+    assert acct.balance == 70
+
+    got: list[bool] = []
+    waiter = threading.Thread(target=lambda: got.append(acct.withdraw_when_funded(150, 2.0)))
+    waiter.start()
+    time.sleep(0.05)
+    acct.deposit(100)                          # 170 now; the waiter wakes and takes 150
+    waiter.join()
+    assert got == [True] and acct.balance == 20
+
+    holder_ready, release = threading.Event(), threading.Event()
+    def hold() -&gt; None:
+        with acct._lock:
+            holder_ready.set()
+            release.wait()
+    h = threading.Thread(target=hold)
+    h.start()
+    holder_ready.wait()
+    assert acct.try_withdraw(5, timeout=0.05) is False   # lock busy: timed out instead of hanging
+    release.set()
+    h.join()
+    assert acct.try_withdraw(5, timeout=0.05) is True and acct.balance == 15
+    print("locks: all checks passed")</code></pre>
+      </figure>
+      <p>I use <code>with lock:</code>, the <code>synchronized</code> style, by default. I reach for timeouts when I'd rather fail a request than hang a thread, for example acquiring two locks in a transfer, and for conditions when a thread must wait for state to change, like "funds available" or "queue not empty".</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Listing what ReentrantLock adds (try, timeout, interruptible, fair, conditions) is the exact answer to "compare them".</li>
+        <li><b>Seniority signal</b>Fair locks cost throughput; default to unfair. Before JDK 24, <code>synchronized</code> pinned virtual threads to their carrier, a reason some teams moved to ReentrantLock.</li>
+        <li><b>Common mistake</b><code>acquire()</code> without <code>try/finally</code>, so an exception leaks a held lock.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>C. Atomics and compare-and-set</h3>
+      <p>For one variable, a lock is heavier than needed. Java's <code>AtomicInteger</code> uses the CPU's compare-and-swap instruction: "set to new only if it's still expected", in one step, with no lock. Every lock-free algorithm is the same loop: read, compute, CAS, and retry if someone else changed it first. That's optimistic concurrency, the same idea as a version column in a database.</p>
+      <p>Python has no user-level CAS, so the class below is a tiny lock with the atomic API. The bounded increment shows the retry loop: 8 threads try 400 times for 100 coupons, and exactly 100 are granted.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>atomic.py · runnable: <code>python3 atomic.py</code></figcaption>
+        <pre><code>"""AtomicInteger-style counter and a CAS retry loop.
+
+Python has no user-level compare-and-swap instruction, so the "atomic" here is a tiny lock.
+The point is the API and the retry pattern, which are the same in Java (AtomicLong.compareAndSet).
+
+Run:  python3 atomic.py
+"""
+import threading
+
+
+class AtomicInt:
+    def __init__(self, value: int = 0) -&gt; None:
+        self._v = value
+        self._lock = threading.Lock()
+
+    def get(self) -&gt; int:
+        with self._lock:
+            return self._v
+
+    def increment_and_get(self, delta: int = 1) -&gt; int:
+        with self._lock:
+            self._v += delta
+            return self._v
+
+    def compare_and_set(self, expected: int, new: int) -&gt; bool:
+        with self._lock:
+            if self._v != expected:
+                return False
+            self._v = new
+            return True
+
+
+def bounded_increment(counter: AtomicInt, limit: int) -&gt; bool:
+    """Optimistic update: read, compute, CAS; on conflict, re-read and retry."""
+    while True:
+        cur = counter.get()
+        if cur &gt;= limit:
+            return False                       # e.g. "no more than 100 coupons"
+        if counter.compare_and_set(cur, cur + 1):
+            return True
+        # lost the race: someone changed it between get and CAS -&gt; loop
+
+
+if __name__ == "__main__":
+    hits = AtomicInt()
+    ts = [threading.Thread(target=lambda: [hits.increment_and_get() for _ in range(10_000)])
+          for _ in range(8)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert hits.get() == 80_000
+
+    coupons, granted, glock = AtomicInt(), [], threading.Lock()
+    def claim() -&gt; None:
+        for _ in range(50):
+            if bounded_increment(coupons, 100):
+                with glock:
+                    granted.append(1)
+    ts = [threading.Thread(target=claim) for _ in range(8)]   # 400 tries for 100 coupons
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert coupons.get() == 100 and len(granted) == 100
+    print("atomic: all checks passed")</code></pre>
+      </figure>
+      <details class="more"><summary>Java deep-dive, only if they push</summary>
+      <p>Two Java details worth naming. Under heavy contention, many threads fail their CAS and spin, so a hot counter should be a <code>LongAdder</code>, which spreads updates over cells and sums them on read. And CAS can be fooled by <strong>ABA</strong>: a value goes A to B and back to A between my read and my CAS. <code>AtomicStampedReference</code> adds a version to catch that.</p>
+      </details>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Linking CAS to the database version column shows you see one idea at two scales.</li>
+        <li><b>Seniority signal</b>LongAdder for hot counters and the ABA problem.</li>
+        <li><b>Common mistake</b>Two atomics updated one after the other and called "atomic". Each is atomic; the pair isn't.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>D. ConcurrentHashMap and lock striping</h3>
+      <p>A synchronised map has one lock, so every thread queues on it. Java 7's <code>ConcurrentHashMap</code> split the table into 16 segments with a lock each. Java 8 went further: an insert into an empty bin is a CAS, an insert into a busy bin locks only that bin's first node, and reads take no lock at all. A bin that reaches 8 entries, in a table of at least 64 bins, becomes a red-black tree. <code>size()</code> and iterators are <strong>weakly consistent</strong>: correct for some moment, not a frozen snapshot.</p>
+      <p>The part that matters in LLD is the compound operations. <code>computeIfAbsent</code> and <code>merge</code> are atomic per key, so "count words" or "create one connection per host" are race-free without my own lock. The Python version below stripes 16 locks by key hash and offers the same two operations. A plain <code>dict</code> makes each single operation atomic under the GIL, but get-then-put isn't.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>striped_map.py · runnable: <code>python3 striped_map.py</code></figcaption>
+        <pre><code>"""A ConcurrentHashMap-style map in Python: lock striping + atomic compound operations.
+
+Java 7's ConcurrentHashMap used 16 segments (one lock each). Java 8+ locks a single
+bin (CAS for an empty bin, synchronized on the bin's first node otherwise) and reads
+without locking. In Python a single dict operation is already atomic under the GIL;
+what is NOT atomic is get-then-put, so the value here is compute_if_absent / merge.
+
+Run:  python3 striped_map.py
+"""
+import threading
+from typing import Callable, Generic, Hashable, TypeVar
+
+K = TypeVar("K", bound=Hashable)
+V = TypeVar("V")
+
+
+class StripedMap(Generic[K, V]):
+    def __init__(self, stripes: int = 16) -&gt; None:
+        self._n = stripes
+        self._parts: list[dict[K, V]] = [{} for _ in range(stripes)]
+        self._locks = [threading.Lock() for _ in range(stripes)]
+
+    def _i(self, key: K) -&gt; int:
+        return hash(key) % self._n             # same key -&gt; same stripe, always
+
+    def get(self, key: K, default: V | None = None) -&gt; V | None:
+        i = self._i(key)
+        with self._locks[i]:
+            return self._parts[i].get(key, default)
+
+    def put(self, key: K, value: V) -&gt; None:
+        i = self._i(key)
+        with self._locks[i]:
+            self._parts[i][key] = value
+
+    def compute_if_absent(self, key: K, fn: Callable[[K], V]) -&gt; V:
+        i = self._i(key)
+        with self._locks[i]:                   # fn runs at most once per key
+            part = self._parts[i]
+            if key not in part:
+                part[key] = fn(key)            # keep fn short: it blocks this stripe
+            return part[key]
+
+    def merge(self, key: K, value: V, fn: Callable[[V, V], V]) -&gt; V:
+        i = self._i(key)
+        with self._locks[i]:
+            part = self._parts[i]
+            part[key] = fn(part[key], value) if key in part else value
+            return part[key]
+
+    def __len__(self) -&gt; int:                  # weakly consistent, like CHM.size()
+        return sum(len(p) for p in self._parts)
+
+
+if __name__ == "__main__":
+    counts: StripedMap[str, int] = StripedMap()
+    words = ["kafka", "redis", "kafka", "postgres", "redis", "kafka"] * 2_000
+
+    def count_slice(part: list[str]) -&gt; None:
+        for w in part:
+            counts.merge(w, 1, lambda a, b: a + b)
+
+    ts = [threading.Thread(target=count_slice, args=(words[i::8],)) for i in range(8)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert (counts.get("kafka"), counts.get("redis"), counts.get("postgres")) == (6_000, 4_000, 2_000)
+
+    built: list[str] = []
+    conns: StripedMap[str, str] = StripedMap()
+    def connect(host: str) -&gt; str:
+        built.append(host)
+        return f"conn-to-{host}"
+    ts = [threading.Thread(target=lambda: conns.compute_if_absent("db1", connect)) for _ in range(16)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert built == ["db1"] and len(conns) == 1
+    print("striped_map: all checks passed")</code></pre>
+      </figure>
+      <p>The function passed to <code>compute_if_absent</code> runs while that stripe is locked, so it must be short and must not touch the same map, or it can deadlock. Java has the same rule for <code>computeIfAbsent</code>.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>"Bin-level locking, lock-free reads, atomic compute methods" is the three-part answer they want.</li>
+        <li><b>Seniority signal</b>Weak consistency of size and iteration, and the no-recursion rule for compute functions.</li>
+        <li><b>Also mention</b>Java's ConcurrentHashMap rejects null keys and values, because <code>get</code> returning null must mean "absent".</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>E. Deadlock: show it, then make it impossible</h3>
+      <p>Deadlock needs all four <strong>Coffman conditions</strong>: mutual exclusion, hold-and-wait, no preemption, and a circular wait. I break the last one. Transfer A→B locks A then B; at the same time B→A locks B then A. Each thread holds one lock and waits for the other: a cycle in the wait-for graph.</p>
+      <p>The fix is a <span class="hl">global lock order</span>: always lock the account with the lower id first. Both transfers now go for A first, so one waits before it holds anything, and a cycle can't form. The demo shows the deadlock safely, with timeouts, then runs 80,000 opposite-direction transfers with ordering and checks that the money is conserved.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Draw now</b>The figure below: two threads, two locks, then the red cycle, then the fix.</li>
+        <li><b>Seniority signal</b>Naming which Coffman condition you break and why that one.</li>
+        <li><b>Also mention</b>Detection as a backstop: <code>tryLock</code> with a timeout, back off with jitter, retry. Databases do the same with a wait-for graph and a victim.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="deadlock" aria-labelledby="dl-title">
+    <p class="sd-fig-title" id="dl-title">Deadlock in a bank transfer, and the lock-order fix</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Deadlock diagram, scrollable">
+      <svg class="sd-diagram" viewBox="0 0 880 270" role="img" aria-label="Step 1: thread T1, transferring A to B, holds lock A; thread T2, transferring B to A, holds lock B. Step 2: T1 waits for lock B and T2 waits for lock A, forming a cycle, so both wait forever. Step 3: with a global order, both threads lock A first; T1 holds A then takes B, and T2 waits for A while holding nothing, so no cycle can form.">
+        <g data-step="1">
+          <g class="sd-client" transform="translate(40 40)"><rect width="170" height="52" rx="6"/><text class="sd-t" x="85" y="23">Thread T1</text><text class="sd-ts" x="85" y="40">transfer(A → B)</text></g>
+          <g class="sd-client" transform="translate(40 176)"><rect width="170" height="52" rx="6"/><text class="sd-t" x="85" y="23">Thread T2</text><text class="sd-ts" x="85" y="40">transfer(B → A)</text></g>
+          <g class="sd-queue" transform="translate(600 40)"><rect width="160" height="52" rx="6"/><text class="sd-t" x="80" y="23">Lock A</text><text class="sd-ts" x="80" y="40">account id 1</text></g>
+          <g class="sd-queue" transform="translate(600 176)"><rect width="160" height="52" rx="6"/><text class="sd-t" x="80" y="23">Lock B</text><text class="sd-ts" x="80" y="40">account id 2</text></g>
+          <path class="sd-arrow" d="M210 56 H600"/><text class="sd-elabel mid" x="300" y="50">holds</text>
+        </g>
+        <g data-only="1,2">
+          <path class="sd-arrow" d="M210 212 H600"/><text class="sd-elabel mid" x="300" y="206">holds</text>
+        </g>
+        <g data-only="2">
+          <path class="sd-arrow bad async" d="M210 80 L600 200"/><text class="sd-elabel start" x="290" y="96">T1 waits for B</text>
+          <path class="sd-arrow bad async" d="M210 196 L600 72"/><text class="sd-elabel start" x="230" y="174">T2 waits for A</text>
+          <text class="sd-ann" x="440" y="258">cycle: T1 → B → T2 → A → T1, so both wait forever</text>
+        </g>
+        <g data-only="3">
+          <path class="sd-arrow focal" d="M210 80 L600 200"/><text class="sd-elabel start" x="290" y="96">then takes B</text>
+          <path class="sd-arrow muted async" d="M210 196 L600 72"/><text class="sd-elabel start" x="230" y="174">waits for A, holds nothing</text>
+          <text class="sd-ann" x="440" y="258">lower id first: every thread climbs the same ladder</text>
+        </g>
+      </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Each thread takes its first lock"><b>First locks.</b> Each transfer locks its source account first. So far, fine.</li>
+      <li data-title="Circular wait"><b>Circular wait.</b> Each now wants the other's lock. Neither will release what it holds. With a plain <code>acquire()</code> both threads hang forever.</li>
+      <li data-title="Fix: one global lock order"><b>Fix.</b> Sort the two accounts by id and lock in that order. T2 now queues for A while holding nothing, T1 finishes, and T2 proceeds.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>holds</li><li><i class="async"></i>waits for</li><li><i class="focal"></i>proceeds</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>deadlock.py · runnable: <code>python3 deadlock.py</code></figcaption>
+        <pre><code>"""Deadlock: show it (safely, with timeouts), then remove it with a global lock order.
+
+Run:  python3 deadlock.py
+"""
+import threading
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Account:
+    acct_id: int
+    balance: int
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+
+def transfer_naive(src: Account, dst: Account, amount: int, barrier: threading.Barrier) -&gt; bool:
+    """Locks in argument order. A-&gt;B and B-&gt;A at once = each holds one lock, waits for the other."""
+    with src.lock:
+        barrier.wait()                         # demo: both threads now hold their first lock
+        got = dst.lock.acquire(timeout=0.2)    # a real deadlock would block forever here
+        barrier.wait()                         # demo: keep holding until both have tried
+        if not got:
+            return False
+        try:
+            src.balance -= amount
+            dst.balance += amount
+            return True
+        finally:
+            dst.lock.release()
+
+
+def transfer(src: Account, dst: Account, amount: int) -&gt; None:
+    """Fix: always lock the lower id first. No cycle in the wait-for graph is possible."""
+    if src.acct_id == dst.acct_id:
+        raise ValueError("same account")
+    first, second = sorted((src, dst), key=lambda a: a.acct_id)
+    with first.lock, second.lock:
+        if amount &lt;= 0 or src.balance &lt; amount:
+            raise ValueError("insufficient funds")
+        src.balance -= amount
+        dst.balance += amount
+
+
+if __name__ == "__main__":
+    a, b = Account(1, 1_000), Account(2, 1_000)
+    bar, results = threading.Barrier(2), []
+    t1 = threading.Thread(target=lambda: results.append(transfer_naive(a, b, 10, bar)))
+    t2 = threading.Thread(target=lambda: results.append(transfer_naive(b, a, 10, bar)))
+    for t in (t1, t2):
+        t.start()
+    for t in (t1, t2):
+        t.join()
+    assert results == [False, False], "both timed out: that was a deadlock"
+
+    def churn(x: Account, y: Account) -&gt; None:
+        for _ in range(5_000):
+            transfer(x, y, 1)
+            transfer(y, x, 1)
+    ts = [threading.Thread(target=churn, args=p) for p in [(a, b), (b, a)] * 4]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert a.balance + b.balance == 2_000      # money conserved, and we finished
+    print("deadlock: all checks passed")</code></pre>
+      </figure>
+      <p>The <code>with first.lock, second.lock:</code> line is the whole fix. When the order isn't natural, I order by <code>id()</code> of the lock objects, or keep one lock per pair. And I keep locks out of callbacks: calling unknown code while holding a lock is how a lock order gets broken by someone else.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Running code that both shows and fixes the deadlock is far stronger than a description.</li>
+        <li><b>Common mistake</b>"Use one global lock." It's deadlock-free and kills all parallelism between unrelated accounts.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>F. Producer-consumer with a bounded blocking queue</h3>
+      <p>Producers put work in a buffer of fixed capacity; consumers take it out. When the buffer is full, producers <strong>block</strong>: that's <strong>backpressure</strong>, so a fast producer can't exhaust memory. When it's empty, consumers block instead of spinning.</p>
+      <p>The classic implementation is one lock and two conditions, which is exactly Java's <code>ArrayBlockingQueue</code>. Two rules make it correct: <strong>wait in a loop</strong>, because a wake-up can be spurious or another thread can grab the slot first; and <strong>notify the other side</strong>: a put wakes a consumer, a take wakes a producer.</p>
+      <p>The bug the loop prevents is the <strong>lost wake-up</strong>. Written with <code>if</code>, a consumer checks "empty", and a producer adds an item and notifies before the consumer has started waiting. The consumer then waits forever on an item that is already there, or wakes and takes an item another consumer already took. Checking the condition under the lock in a loop fixes both:</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>the consumer side, a fragment</figcaption>
+        <pre><code>with cond:
+    while not items:      # not "if": re-check after every wake-up
+        cond.wait()
+    item = items.pop()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 3 min</span></p>
+      <ul>
+        <li><b>Why say this</b>"Implement a blocking queue" is a frequent machine-coding warm-up. The two rules are what's graded.</li>
+        <li><b>Draw now</b>The figure below, with the two conditions labelled on the buffer.</li>
+        <li><b>Seniority signal</b>Shutdown with one poison pill per consumer, and timeouts so a stuck producer surfaces as an error.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" id="pc" aria-labelledby="pc-title">
+    <p class="sd-fig-title" id="pc-title">Bounded blocking queue: one lock, two conditions</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Producer-consumer diagram, scrollable">
+      <svg class="sd-diagram" viewBox="0 0 880 250" role="img" aria-label="Three producers call put on a bounded buffer with capacity 8; three consumers call take. Producers wait on the not_full condition when the buffer is full, and consumers wait on not_empty when it is empty. Each put notifies one consumer and each take notifies one producer. At shutdown, one STOP pill per consumer is put on the queue.">
+        <g class="sd-client" transform="translate(20 30)"><rect width="130" height="44" rx="6"/><text class="sd-t" x="65" y="27">Producer 1</text></g>
+        <g class="sd-client" transform="translate(20 100)"><rect width="130" height="44" rx="6"/><text class="sd-t" x="65" y="27">Producer 2</text></g>
+        <g class="sd-client" transform="translate(20 170)"><rect width="130" height="44" rx="6"/><text class="sd-t" x="65" y="27">Producer 3</text></g>
+        <g class="sd-queue focal" transform="translate(300 90)"><rect width="280" height="64" rx="6"/><text class="sd-t" x="140" y="22">BoundedBlockingQueue</text><text class="sd-ts" x="140" y="40">capacity 8 · one Lock</text><text class="sd-ts" x="140" y="55">deque of items</text></g>
+        <g class="sd-svc" transform="translate(730 30)"><rect width="130" height="44" rx="6"/><text class="sd-t" x="65" y="27">Consumer 1</text></g>
+        <g class="sd-svc" transform="translate(730 100)"><rect width="130" height="44" rx="6"/><text class="sd-t" x="65" y="27">Consumer 2</text></g>
+        <g class="sd-svc" transform="translate(730 170)"><rect width="130" height="44" rx="6"/><text class="sd-t" x="65" y="27">Consumer 3</text></g>
+        <path class="sd-arrow" d="M150 52 H230 V114 H300"/>
+        <path class="sd-arrow" d="M150 122 H300"/>
+        <path class="sd-arrow" d="M150 192 H230 V130 H300"/>
+        <text class="sd-elabel mid" x="250" y="96">put()</text>
+        <path class="sd-arrow" d="M580 114 H650 V52 H730"/>
+        <path class="sd-arrow" d="M580 122 H730"/>
+        <path class="sd-arrow" d="M580 130 H650 V192 H730"/>
+        <text class="sd-elabel mid" x="628" y="96">take()</text>
+        <g class="sd-note" transform="translate(300 18)"><rect width="280" height="40" rx="3"/><text x="8" y="16">not_full: producers wait while len == 8</text><text x="8" y="32">a take() notifies one producer</text></g>
+        <g class="sd-note" transform="translate(300 186)"><rect width="280" height="40" rx="3"/><text x="8" y="16">not_empty: consumers wait while len == 0</text><text x="8" y="32">a put() notifies one consumer</text></g>
+        <text class="sd-ann" x="20" y="244">Shutdown: after producers finish, put one STOP pill per consumer.</text>
+      </svg>
+    </div>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>blocking_queue.py · runnable: <code>python3 blocking_queue.py</code></figcaption>
+        <pre><code>"""Producer-consumer: a bounded blocking queue built from one lock and two conditions,
+then the same pipeline with the standard library's queue.Queue (Java: ArrayBlockingQueue).
+
+Run:  python3 blocking_queue.py
+"""
+import queue
+import threading
+from collections import deque
+from typing import Generic, TypeVar
+
+T = TypeVar("T")
+
+
+class BoundedBlockingQueue(Generic[T]):
+    def __init__(self, capacity: int) -&gt; None:
+        if capacity &lt;= 0:
+            raise ValueError("capacity must be positive")
+        self._items: deque[T] = deque()
+        self._cap = capacity
+        self._lock = threading.Lock()
+        self._not_full = threading.Condition(self._lock)    # producers wait here
+        self._not_empty = threading.Condition(self._lock)   # consumers wait here
+
+    def put(self, item: T, timeout: float | None = None) -&gt; None:
+        with self._not_full:
+            # wait_for re-checks in a loop: a wake-up can be spurious or stolen by another thread
+            if not self._not_full.wait_for(lambda: len(self._items) &lt; self._cap, timeout):
+                raise TimeoutError("queue full")             # backpressure reaches the producer
+            self._items.append(item)
+            self._not_empty.notify()                         # wake ONE consumer
+
+    def take(self, timeout: float | None = None) -&gt; T:
+        with self._not_empty:
+            if not self._not_empty.wait_for(lambda: len(self._items) &gt; 0, timeout):
+                raise TimeoutError("queue empty")
+            item = self._items.popleft()
+            self._not_full.notify()                          # wake ONE producer
+            return item
+
+    def __len__(self) -&gt; int:
+        with self._lock:
+            return len(self._items)
+
+
+STOP = object()                                              # poison pill
+
+
+def run_pipeline(q, producers: int, consumers: int, per_producer: int) -&gt; list[int]:
+    done: list[int] = []
+    done_lock = threading.Lock()
+
+    def produce(pid: int) -&gt; None:
+        for i in range(per_producer):
+            q.put(pid * 1_000_000 + i)
+
+    def consume() -&gt; None:
+        while True:
+            item = q.get() if isinstance(q, queue.Queue) else q.take()
+            if item is STOP:
+                return
+            with done_lock:
+                done.append(item)
+
+    ps = [threading.Thread(target=produce, args=(p,)) for p in range(producers)]
+    cs = [threading.Thread(target=consume) for _ in range(consumers)]
+    for t in ps + cs:
+        t.start()
+    for t in ps:
+        t.join()
+    for _ in cs:                                             # one pill per consumer
+        q.put(STOP)
+    for t in cs:
+        t.join()
+    return done
+
+
+if __name__ == "__main__":
+    mine: BoundedBlockingQueue[object] = BoundedBlockingQueue(capacity=8)
+    out = run_pipeline(mine, producers=4, consumers=3, per_producer=2_000)
+    assert len(out) == 8_000 and len(set(out)) == 8_000 and len(mine) == 0
+
+    std = queue.Queue(maxsize=8)
+    out = run_pipeline(std, producers=4, consumers=3, per_producer=2_000)
+    assert sorted(out) == sorted(p * 1_000_000 + i for p in range(4) for i in range(2_000))
+
+    small: BoundedBlockingQueue[int] = BoundedBlockingQueue(1)
+    small.put(1)
+    try:
+        small.put(2, timeout=0.05)
+        raise AssertionError("expected TimeoutError")
+    except TimeoutError:
+        pass
+    print("blocking_queue: all checks passed")</code></pre>
+      </figure>
+      <p>In real Python code I use <code>queue.Queue(maxsize=…)</code>, which is built the same way, plus <code>task_done()</code> and <code>join()</code> for "wait until all work is processed". Java's <code>LinkedBlockingQueue</code> goes one step further with separate locks for the head and the tail, so a put and a take never contend.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Knowing the stdlib version and the two-lock variant shows depth beyond the textbook.</li>
+        <li><b>Common mistake</b><code>if</code> instead of <code>while</code> around <code>wait()</code>, or <code>notify</code> on the wrong condition.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. WHEN I'D USE IT ===================== -->
+<section class="phase" id="p-use" aria-labelledby="h-use">
+  <div class="phase-head"><span class="phase-tag">3 · When I'd use it in a design</span><h2 id="h-use">Picking the mechanism per LLD question</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Question</th><th scope="col">Shared state</th><th scope="col">What I use</th></tr></thead>
+          <tbody>
+            <tr><th scope="row"><a href="movie-booking-lld.html">Seat booking</a></th><td>Seats of one show</td><td>Lock per show; hold seats with an expiry; all seats of a request or none</td></tr>
+            <tr><th scope="row"><a href="parking-lot.html">Parking lot</a></th><td>Free spots per floor and size</td><td>Lock per floor, or a concurrent free-list per size; check and claim in one step</td></tr>
+            <tr><th scope="row"><a href="rate-limiter-lld.html">Rate limiter</a></th><td>Bucket per client key</td><td>Striped map of buckets; lock per bucket for refill-and-take</td></tr>
+            <tr><th scope="row"><a href="lru-cache.html">LRU cache</a></th><td>Map + recency list</td><td>One lock, because even <code>get</code> moves a node; shard for scale</td></tr>
+            <tr><th scope="row"><a href="pub-sub.html">Pub-sub</a>, <a href="logger.html">logger</a></th><td>Message buffer</td><td>Bounded blocking queue; worker threads; poison-pill shutdown</td></tr>
+            <tr><th scope="row"><a href="task-scheduler.html">Task scheduler</a></th><td>Heap of due tasks</td><td>Lock + condition; wait until the earliest due time or a new earlier task</td></tr>
+            <tr><th scope="row"><a href="splitwise.html">Expense sharing</a></th><td>Balances between users</td><td>Lock both users in id order, like the transfer above</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>And beyond one process, the same ideas move into the database or a coordinator: a row lock with <code>SELECT … FOR UPDATE</code> (pessimistic), a <code>version</code> column with a conditional update (optimistic, the CAS of databases), or a lease in Redis with <code>SET key value NX PX 30000</code> plus a fencing token, so a paused holder can't write after its lease expires.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Interviewers often follow with "what if there are three app servers?" Having the database and lease answers ready closes the loop to HLD.</li>
+        <li><b>Seniority signal</b>Fencing tokens. A distributed lock without one isn't safe.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. COMPARE ===================== -->
+<section class="phase" id="p-compare" aria-labelledby="h-compare">
+  <div class="phase-head"><span class="phase-tag">4 · Compare</span><h2 id="h-compare">Java names, Python equivalents</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <thead><tr><th scope="col">Java</th><th scope="col">Python</th><th scope="col">Reentrant</th><th scope="col">Try / timeout</th><th scope="col">Use when</th></tr></thead>
+      <tbody>
+        <tr class="pick"><th scope="row"><code>synchronized</code></th><td><code>with rlock:</code> (<code>threading.RLock</code>, block form, no timeout)</td><td>Yes</td><td><span class="mark bad">No</span></td><td>Default: simple critical sections</td></tr>
+        <tr><th scope="row"><code>ReentrantLock</code></th><td><code>RLock</code> + <code>acquire(timeout=)</code></td><td>Yes</td><td><span class="mark good">Yes</span></td><td>Timeouts, try-lock, several conditions</td></tr>
+        <tr><th scope="row">(no direct equivalent)</th><td><code>threading.Lock</code></td><td><span class="mark meh">No</span></td><td><span class="mark good">Yes</span></td><td>Cheaper; when no method re-enters</td></tr>
+        <tr><th scope="row"><code>Condition</code> / <code>wait</code>, <code>notify</code></th><td><code>threading.Condition</code>, <code>wait_for</code></td><td>(uses its lock)</td><td><span class="mark good">Yes</span></td><td>Wait for state to change</td></tr>
+        <tr><th scope="row"><code>ReentrantReadWriteLock</code>, <code>StampedLock</code></th><td>None in stdlib</td><td>Yes / no</td><td>Yes</td><td>Read-heavy data with rare writes</td></tr>
+        <tr><th scope="row"><code>AtomicInteger</code>, <code>LongAdder</code></th><td>Lock-guarded counter; <code>itertools.count</code> for ids</td><td>n/a</td><td>n/a</td><td>One variable, many threads</td></tr>
+        <tr><th scope="row"><code>ConcurrentHashMap</code></th><td><code>dict</code> + striped locks</td><td>n/a</td><td>n/a</td><td>Shared map with atomic compute and merge</td></tr>
+        <tr><th scope="row"><code>ArrayBlockingQueue</code></th><td><code>queue.Queue(maxsize=n)</code></td><td>n/a</td><td><span class="mark good">Yes</span></td><td>Producer-consumer with backpressure</td></tr>
+        <tr><th scope="row"><code>Semaphore</code></th><td><code>threading.BoundedSemaphore</code></td><td>n/a</td><td><span class="mark good">Yes</span></td><td>Cap concurrent use: N connections</td></tr>
+        <tr><th scope="row"><code>CountDownLatch</code>, <code>CyclicBarrier</code></th><td><code>threading.Event</code>, <code>threading.Barrier</code></td><td>n/a</td><td><span class="mark good">Yes</span></td><td>Start or finish together</td></tr>
+        <tr><th scope="row"><code>ExecutorService</code></th><td><code>concurrent.futures.ThreadPoolExecutor</code></td><td>n/a</td><td>n/a</td><td>Run tasks on a fixed pool</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="beat">
+    <div class="say">
+      <p>Where each tool shows up in the LLD problems (the <a href="lld-playbook.html#concurrency-tools">playbook</a> has the full decision table): <a href="parking-lot.html">parking lot</a>, heap pop under a per-size lock; <a href="elevator.html">elevator</a>, <code>queue.Queue</code> with one writer; <a href="cab-booking-lld.html">cab booking</a>, compare-and-set on driver status; <a href="kv-store-lld.html">KV store</a>, version check at commit; <a href="task-scheduler.html">scheduler</a> and <a href="pub-sub.html">pub-sub</a>, a <code>Condition</code>; <a href="lru-cache.html">LRU cache</a>, one plain lock.</p>
+      <p>One Python-specific choice: threads help for I/O-bound work, because the GIL is released while waiting on sockets and disks. For CPU-bound work in standard CPython I use <code>multiprocessing</code> or <code>ProcessPoolExecutor</code>, or the free-threaded 3.13+ build when its libraries support it.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul><li><b>Why say this</b>Mapping Java names to Python shows you know the concepts, not just one library.</li><li><b>Common mistake</b>Using threads for CPU-bound Python work and expecting a speed-up.</li></ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>What does volatile do, and is it enough for a counter?</summary><div class="ans"><p>In Java, <code>volatile</code> makes every read see the latest write and stops reordering around it. It does not make <code>count++</code> atomic, because that's still a read, an add and a write. For a counter I use <code>AtomicInteger</code> or <code>LongAdder</code>; <code>volatile</code> is for flags like "stop requested".</p></div></details>
+    <details><summary>Lock per object or one lock for everything?</summary><div class="ans"><p>I start with one lock if contention is low; it's easy to get right. When threads queue on it, I split by the natural key: per room, per show, or 16 stripes by hash. Finer locks bring more lock-ordering risk, so I keep the rule "never hold two, or hold them in id order".</p></div></details>
+    <details><summary>How do you detect a deadlock in production?</summary><div class="ans"><p>In Java, a thread dump (<code>jstack</code>) lists deadlocked threads and the locks they hold. In Python, <code>faulthandler.dump_traceback_later</code> or <code>py-spy dump</code> shows where every thread is stuck. Prevention is still the real answer: lock ordering, timeouts on acquire, and alerts on requests that exceed their deadline.</p></div></details>
+    <details><summary>When would you use a read-write lock?</summary><div class="ans"><p>When reads vastly outnumber writes and reads take long enough that letting them run in parallel matters, such as a config or a routing table. For short reads a plain lock is often faster, because a read-write lock costs more per acquisition. Copy-on-write, replacing an immutable snapshot atomically, is often simpler still.</p></div></details>
+    <details><summary>notify or notifyAll?</summary><div class="ans"><p><code>notify</code> when every waiter is waiting for the same condition and any one can proceed, as with two separate conditions in the blocking queue. <code>notifyAll</code> when waiters wait for different things on one condition, as in the account example, where each waiter wants a different amount. Waking all is safe but costs a thundering herd.</p></div></details>
+    <details><summary>Is Python's dict thread-safe?</summary><div class="ans"><p>In CPython with the GIL, a single operation like <code>d[k] = v</code> or <code>d.get(k)</code> is atomic. Sequences like "if key not in d: d[key] = make()" aren't, and the free-threaded build changes the guarantees further. So I treat any compound operation on a shared dict as needing a lock, or use <code>setdefault</code> when it fits.</p></div></details>
+    <details><summary>What's a livelock, and starvation?</summary><div class="ans"><p>Livelock: threads keep reacting to each other and make no progress, like two people stepping aside in a corridor; randomised backoff fixes it. Starvation: a thread never gets the lock because others always win; a fair lock or a queue fixes it, at some cost in throughput.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"I'll make the methods synchronized."</p><p class="yes">"The shared state is each show's seats; check-and-hold runs under that show's lock, and nothing else waits."</p></li>
+    <li><p class="no">"Python's GIL makes this safe."</p><p class="yes">"The GIL doesn't make read-modify-write atomic, so the increment is inside a lock."</p></li>
+    <li><p class="no">"I'll add timeouts in case of deadlocks."</p><p class="yes">"Locks are always taken in account-id order, so a cycle can't form; timeouts are only a backstop."</p></li>
+    <li><p class="no">"ConcurrentHashMap is thread-safe, so my code is too."</p><p class="yes">"Each map call is atomic; get-then-put isn't, so I use computeIfAbsent or merge."</p></li>
+    <li><p class="no">"The consumer checks the queue in a loop."</p><p class="yes">"Consumers block on not_empty; producers block on not_full, which gives backpressure."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Find the shared mutable state, find read-modify-write and check-then-act on it, and make each one critical section.</li>
+      <li>synchronized is a reentrant block lock; ReentrantLock adds try-lock, timeouts, interruptible waits, fairness and several conditions.</li>
+      <li>Atomics are a CAS retry loop for one variable; ConcurrentHashMap locks per bin, reads without locks, and makes compute and merge atomic.</li>
+      <li>Deadlock needs a circular wait, so I take locks in one global order and never hold one across I/O or callbacks.</li>
+      <li>A bounded blocking queue is one lock and two conditions: wait in a loop, notify the other side, and get backpressure for free.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="behavioral.html"><small>← Previous</small><span class="title">Behavioral patterns</span></a>
+  <a class="next" href="lru-cache.html"><small>Next →</small><span class="title">Design an LRU cache</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

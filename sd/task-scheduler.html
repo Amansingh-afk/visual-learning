@@ -1,0 +1,839 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Task scheduler · System design</title>
+<meta name="description" content="How to answer the LLD question &#x27;design a task scheduler&#x27;: delayed and recurring jobs on a min-heap, one dispatcher thread, a worker pool, retries, misfires, cancellation and shutdown, with runnable Python.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Task scheduler</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD question 14 of 14</p>
+  <h1>Design a task / job scheduler (delayed + recurring, thread pool)</h1>
+  <p class="big-idea">Keep jobs in a <em>min-heap by next run time</em>, let <em>one dispatcher thread sleep on a condition variable until the earliest is due</em>, and hand each due job to a <em>worker pool</em>; recurring jobs and retries simply go back into the heap.</p>
+  <div class="hero-meta"><span>60-minute LLD round</span><span>Level: senior</span><span>Uses: <a href="concurrency.html">condition variables, thread pools</a>, <a href="reliability.html">retries with backoff</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a task scheduler. Clients can schedule a task to run after a delay, or repeatedly at a fixed interval, and can cancel it. Tasks run on a pool of worker threads. Failed tasks should be retried. Implement it.</p>
+    <p class="sd-q-meta">Essentially Java's ScheduledThreadPoolExecutor, from scratch. It tests data structures and real multithreading at the same time.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>The right data structure (a heap) and the right waiting primitive (a condition variable with a timeout), not polling or a thread per task.</li>
+      <li>Correct semantics: fixed-rate vs fixed-delay, missed runs, retries, cancellation of a job that is already running.</li>
+      <li>Thread-safety and lifecycle: no lost wake-ups, user code never run under the lock, clean shutdown.</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 60-minute LLD round">
+  <span class="sd-label"><span>Time budget</span><span>60 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:10"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">10-20</span></a></li>
+    <li style="--m:5"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">20-25</span></a></li>
+    <li style="--m:20"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">25-45</span></a></li>
+    <li style="--m:7"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Concurrency</span><span class="tb-min">45-52</span></a></li>
+    <li style="--m:5"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">52-57</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">57-60</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Semantics first: what "every 10 seconds" means</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Before I pick a data structure, I want to pin down the timing semantics, because "run every 10 seconds" has two different meanings and they behave differently when a run is slow.</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> Run a job once after a delay.</li>
+        <li><b>F2</b> Run a job repeatedly: <strong>fixed rate</strong> (every N seconds from the planned start; missed slots are skipped, not bunched up) or <strong>fixed delay</strong> (N seconds after the previous run finishes).</li>
+        <li><b>F3</b> Cancel a job. It never starts again, even if a worker queue already holds it; a run already in progress finishes.</li>
+        <li><b>F4</b> A failed run is retried with exponential backoff, up to <strong>3 attempts</strong>; then the job is marked FAILED.</li>
+        <li><b>F5</b> Jobs run on a pool of <strong>N worker threads</strong>; one slow job doesn't delay other jobs' start.</li>
+        <li><b>N1</b> No polling: the scheduler sleeps until the next job is due, and wakes early if an earlier job is added.</li>
+        <li><b>N2</b> Graceful shutdown: refuse new jobs, stop dispatching, let running jobs finish.</li>
+        <li><b>N3</b> Start times accurate to a few milliseconds.</li>
+        <li class="out"><b>—</b> Out of scope: cron expressions, persistence across restarts, running across several machines, priorities, job dependencies. I'll say where each would plug in.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Fixed-rate vs fixed-delay is the question behind the question. Raising it first marks you as someone who has used a scheduler in anger.</li>
+        <li><b>Draw now</b>A timeline: runs at 0, 10, 20 for fixed rate; 0, 13, 26 for fixed delay with a 3-second job.</li>
+        <li><b>Seniority signal</b>Defining what cancel means for a running job, and the misfire policy.</li>
+        <li><b>Common mistake</b>Jumping to Kafka and distributed workers. This is in-process.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">Entities and two design choices</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Nouns: <strong>Job</strong> (id, function, trigger, state, attempt count, a done event), <strong>JobState</strong> (enum), <strong>Trigger</strong> (interface: when is the first run, when is the next) with <strong>Once</strong>, <strong>FixedRate</strong> and <strong>FixedDelay</strong>, and the <strong>Scheduler</strong>.</p>
+      <p>Choice one: <strong>how to find the next due job</strong>.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Structure</th><th scope="col">Add</th><th scope="col">Next due</th><th scope="col">Note</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Unsorted list</th><td>O(1)</td><td><span class="mark bad">O(n) scan</span></td><td>Fine for 10 jobs</td></tr>
+            <tr><th scope="row">Sorted list</th><td><span class="mark meh">O(n) insert</span></td><td>O(1)</td><td>Shifting on every add</td></tr>
+            <tr class="pick"><th scope="row">Min-heap</th><td>O(log n)</td><td><span class="mark good">O(1) peek, O(log n) pop</span></td><td><code>heapq</code>; what Java's DelayedWorkQueue uses</td></tr>
+            <tr><th scope="row">Timing wheel</th><td>O(1)</td><td>O(1) per tick</td><td>For millions of timers at coarse resolution: Kafka, Netty</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Choice two: <strong>how to wait</strong>.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Threads</th><th scope="col">How</th><th scope="col">Problem</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Thread per job</th><td><code>threading.Timer</code> each</td><td><span class="mark bad">10,000 jobs = 10,000 threads</span></td></tr>
+            <tr><th scope="row">Polling loop</th><td>Wake every 100 ms, scan</td><td><span class="mark meh">Up to 100 ms late, burns CPU idle</span></td></tr>
+            <tr class="pick"><th scope="row">Dispatcher + pool</th><td>One thread waits on a condition with timeout = next due − now; due jobs go to N workers</td><td><span class="mark good">Exact wake-ups</span>; one extra thread</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <figure class="sd-fig" aria-labelledby="rate-title">
+        <p class="sd-fig-title" id="rate-title">Fixed rate vs fixed delay, period 10 s, a job that takes 3 s</p>
+        <div class="sd-canvas" tabindex="0" role="region" aria-label="Timeline diagram, scrollable">
+          <svg class="sd-diagram fit" viewBox="0 0 720 156" role="img" aria-label="Timeline. Fixed rate starts runs at 0, 10 and 20 seconds, on the grid, whatever the job's length. Fixed delay starts at 0, 13 and 26 seconds, because each run waits 10 seconds after the previous 3-second run ends.">
+            <text class="sd-t" x="40" y="44">Fixed rate</text><g class="sd-svc focal" transform="translate(80 30)"><rect width="60" height="20" rx="4"/><text class="sd-ts" x="30" y="14">run</text></g><g class="sd-svc focal" transform="translate(280 30)"><rect width="60" height="20" rx="4"/><text class="sd-ts" x="30" y="14">run</text></g><g class="sd-svc focal" transform="translate(480 30)"><rect width="60" height="20" rx="4"/><text class="sd-ts" x="30" y="14">run</text></g>
+            <text class="sd-elabel start" x="80" y="24">0, 10, 20: on the grid</text>
+            <text class="sd-t" x="40" y="104">Fixed delay</text><g class="sd-svc" transform="translate(80 90)"><rect width="60" height="20" rx="4"/><text class="sd-ts" x="30" y="14">run</text></g><g class="sd-svc" transform="translate(340 90)"><rect width="60" height="20" rx="4"/><text class="sd-ts" x="30" y="14">run</text></g><g class="sd-svc" transform="translate(600 90)"><rect width="60" height="20" rx="4"/><text class="sd-ts" x="30" y="14">run</text></g>
+            <text class="sd-elabel start" x="80" y="84">0, 13, 26: 10 s after each end</text>
+            <path class="sd-arrow muted nohead" d="M80 128 H690"/><line class="sd-lifeline" x1="80" y1="128" x2="80" y2="134"/><text class="sd-ts" x="80" y="148">0 s</text><line class="sd-lifeline" x1="180" y1="128" x2="180" y2="134"/><text class="sd-ts" x="180" y="148">5 s</text><line class="sd-lifeline" x1="280" y1="128" x2="280" y2="134"/><text class="sd-ts" x="280" y="148">10 s</text><line class="sd-lifeline" x1="380" y1="128" x2="380" y2="134"/><text class="sd-ts" x="380" y="148">15 s</text><line class="sd-lifeline" x1="480" y1="128" x2="480" y2="134"/><text class="sd-ts" x="480" y="148">20 s</text><line class="sd-lifeline" x1="580" y1="128" x2="580" y2="134"/><text class="sd-ts" x="580" y="148">25 s</text><line class="sd-lifeline" x1="680" y1="128" x2="680" y2="134"/><text class="sd-ts" x="680" y="148">30 s</text>
+          </svg>
+        </div>
+      </figure>
+      <ul class="script">
+        <li>A min-heap keyed by run time, one dispatcher thread that sleeps until the top is due, and a fixed pool of workers. The dispatcher never runs user code; it only hands jobs over.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>Two small tables decide the whole design; the rest is careful code.</li>
+        <li><b>Seniority signal</b>Mentioning the timing wheel and when it beats a heap.</li>
+        <li><b>Term</b><i>Timing wheel</i>: a ring of buckets, one per tick (say 1 ms); a timer goes in bucket (now + delay) mod size, so add and cancel are O(1) and precision is one tick.</li>
+        <li><b>Common mistake</b>A <code>while True: sleep(0.1)</code> loop.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Class diagram, then the moving parts</h2><span class="phase-time">min 10-20</span></div>
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">Task scheduler: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 450" role="img" aria-label="Class diagram. A Job has a JobState enum and a Trigger. Trigger is an interface implemented by Once, FixedRate and FixedDelay. The Scheduler composes many Jobs in a min-heap and owns a threading Condition and a ThreadPoolExecutor from the standard library."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Job"><b>Job.</b> What to run, its state, and its attempt count. <code>done</code> is an Event, so callers and tests can wait for completion.</li>
+      <li data-title="Triggers"><b>Triggers.</b> When to run is a strategy: <code>first(now)</code> and <code>next_after(scheduled, finished)</code>, which returns None when there are no more runs.</li>
+      <li data-title="Scheduler"><b>Scheduler.</b> A heap of <code>(run_at, seq, job)</code>; <code>seq</code> breaks ties first-in, first-out and stops Python comparing two Jobs.</li>
+      <li data-title="Threading"><b>Threading.</b> One Condition guards the heap and the job states; a ThreadPoolExecutor runs the jobs.</li>
+    </ol>
+  </figure>
+
+  <figure class="sd-fig" aria-labelledby="flow-title">
+    <p class="sd-fig-title" id="flow-title">The moving parts</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Scheduler flow diagram, scrollable">
+      <svg class="sd-diagram" viewBox="0 0 880 300" role="img" aria-label="Flow. 1: a caller schedules a job; it is pushed onto the min-heap and the condition is notified. 2: the dispatcher thread waits on the condition with a timeout equal to the time until the earliest job, and pops it when due. 3: it submits the job to the worker pool. 4: a worker runs the job's function outside any lock; afterwards the job is pushed back into the heap for its next run or for a retry with backoff. 5: otherwise it is marked succeeded, failed or cancelled and its done event is set.">
+        <g class="sd-client" transform="translate(16 40)"><rect width="148" height="52" rx="6"/><text class="sd-t" x="74" y="23">Caller</text><text class="sd-ts" x="74" y="40">schedule(job, trigger)</text></g>
+        <g class="sd-queue" transform="translate(220 40)"><rect width="170" height="52" rx="6"/><line x1="142" y1="10" x2="142" y2="42"/><line x1="152" y1="10" x2="152" y2="42"/><line x1="162" y1="10" x2="162" y2="42"/><text class="sd-t" x="68" y="23">Min-heap</text><text class="sd-ts" x="68" y="40">(run_at, seq, job)</text></g>
+        <g class="sd-svc focal" transform="translate(452 40)"><rect width="176" height="52" rx="6"/><text class="sd-t" x="88" y="23">Dispatcher thread</text><text class="sd-ts" x="88" y="40">cv.wait(run_at − now)</text></g>
+        <g class="sd-svc" transform="translate(696 40)"><rect width="168" height="52" rx="6"/><text class="sd-t" x="84" y="23">Worker pool</text><text class="sd-ts" x="84" y="40">ThreadPoolExecutor · 4</text></g>
+        <g class="sd-svc" transform="translate(696 150)"><rect width="168" height="52" rx="6"/><text class="sd-t" x="84" y="23">job.fn()</text><text class="sd-ts" x="84" y="40">user code, no lock held</text></g>
+        <g class="sd-svc" transform="translate(436 232)"><rect width="208" height="52" rx="6"/><text class="sd-t" x="104" y="23">Finished</text><text class="sd-ts" x="104" y="40">SUCCEEDED / FAILED · done.set()</text></g>
+        <path class="sd-arrow" d="M164 66 H220"/>
+        <text class="sd-elabel mid" x="192" y="58">push</text>
+        <path class="sd-arrow focal" d="M390 66 H452"/>
+        <text class="sd-elabel mid" x="421" y="58">pop due</text>
+        <path class="sd-arrow focal" d="M628 66 H696"/>
+        <text class="sd-elabel mid" x="662" y="58">submit</text>
+        <path class="sd-arrow" d="M780 92 V150"/>
+        <path class="sd-arrow async" d="M696 176 H305 V92"/>
+        <text class="sd-elabel mid" x="500" y="170">next run, or retry after backoff</text>
+        <path class="sd-arrow" d="M780 202 V258 H644"/>
+        <text class="sd-ann" x="16" y="128">cancel(): mark CANCELLED,</text>
+        <text class="sd-ann" x="16" y="146">dropped when it reaches the top</text>
+        <g class="sd-num" transform="translate(192 84)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(421 84)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(662 84)"><circle r="9"/><text>3</text></g>
+        <g class="sd-num" transform="translate(796 120)"><circle r="9"/><text>4</text></g>
+        <g class="sd-num" transform="translate(796 232)"><circle r="9"/><text>5</text></g>
+      </svg>
+    </div>
+    <figcaption>The dispatcher only moves jobs from the heap to the pool. Workers put recurring jobs and retries back into the heap when they finish.</figcaption>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>The trigger decides <em>when</em>, the scheduler decides <em>how</em>. Fixed rate is <code>scheduled + period</code>, jumped forward past any slots already missed; fixed delay is <code>finished + delay</code>. A recurring job is rescheduled <strong>only after its run finishes</strong>, so it can never overlap itself.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-20</span></p>
+      <ul>
+        <li><b>Why say this</b>"Rescheduled after it finishes, so it never overlaps itself" answers the most common follow-up in advance.</li>
+        <li><b>Draw now</b>The class diagram, then the five-step flow.</li>
+        <li><b>Common mistake</b>Rescheduling a fixed-rate job at dispatch time, so a slow job ends up running twice at once.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">Patterns and primitives</h2><span class="phase-time">min 20-25</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Pattern</th><th scope="col">Requirement</th><th scope="col">Where</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">Strategy</th><td>F1, F2: when to run</td><td><code>Trigger</code>: Once, FixedRate, FixedDelay; a CronTrigger later</td></tr>
+            <tr class="pick"><th scope="row">Producer-consumer</th><td>F5: N workers</td><td>Dispatcher produces, pool consumes</td></tr>
+            <tr class="pick"><th scope="row">Condition variable</th><td>N1: sleep until due, wake on earlier job</td><td><code>cv.wait(timeout)</code> + <code>notify()</code> in <code>_push</code></td></tr>
+            <tr class="pick"><th scope="row">Lazy deletion</th><td>F3: O(1) cancel</td><td>Mark CANCELLED; skip when popped</td></tr>
+            <tr><th scope="row">Retry + backoff</th><td>F4</td><td>50 ms, then 100 ms: backoff_s × 2<sup>attempt − 1</sup></td></tr>
+            <tr><th scope="row">Command</th><td>A job is a request object</td><td><code>Job</code> wraps a callable with its metadata</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul class="script">
+        <li>Cancel doesn't search the heap, which would be O(n). It marks the job, and the dispatcher drops it when it reaches the top. The cost is a few stale entries for a while.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 20-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Lazy deletion is a named technique; using it on purpose, with its cost, is the senior version.</li>
+        <li><b>Seniority signal</b>Adding jitter to backoff when many jobs fail together (a downstream outage), so retries don't arrive in one wave.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code</h2><span class="phase-time">min 25-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Order: <strong>JobState → Trigger and three triggers → Job → Scheduler (schedule, cancel, shutdown, _dispatch, _run) → demo</strong>. The dispatcher loop is the part to get exactly right:</p>
+      <ul class="script">
+        <li>If the heap is empty, wait. If the top isn't due, wait with a timeout of exactly the remaining time, then loop, because someone may have added an earlier job. If it's due, pop it, skip it if cancelled, and submit it.</li>
+      </ul>
+      <p class="core-lead"><strong>Type this first</strong> (52 lines, about 15 minutes). The loop is the hardest correct code in the round, so type it alone first and say its two rules aloud: <em>wait inside a while loop</em>, and <em>notify on every push</em>. Jobs, triggers, retries and cancel plug in at the <code># later:</code> comment. Full reference version below.</p>
+      <figure class="sd-code core" data-lang="python">
+        <figcaption>scheduler_core.py · the dispatcher loop on its own · runnable: <code>python3 scheduler_core.py</code></figcaption>
+        <pre><code>"""The canonical dispatcher loop: a min-heap, one condition, one dispatcher thread."""
+import heapq
+import itertools
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from typing import Callable
+
+
+class MiniScheduler:
+    def __init__(self, workers: int = 4) -&gt; None:
+        self.heap: list[tuple[float, int, Callable[[], None]]] = []
+        self.seq = itertools.count()                 # tie-break: never compare functions
+        self.cond = threading.Condition()
+        self.running = True
+        self.pool = ThreadPoolExecutor(workers)
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def schedule(self, delay_s: float, fn: Callable[[], None]) -&gt; None:
+        with self.cond:
+            heapq.heappush(self.heap, (time.monotonic() + delay_s, next(self.seq), fn))
+            self.cond.notify()                       # rule 2: notify on EVERY push
+
+    def _loop(self) -&gt; None:
+        with self.cond:
+            while self.running:                      # rule 1: wait inside a while loop
+                if not self.heap:
+                    self.cond.wait()
+                    continue
+                delay = self.heap[0][0] - time.monotonic()
+                if delay &gt; 0:
+                    self.cond.wait(delay)            # an earlier push wakes us early
+                    continue                         # re-check: the top may have changed
+                _, _, fn = heapq.heappop(self.heap)
+                self.pool.submit(fn)                 # user code never runs under the lock
+        # later: Job objects, recurring triggers, retries, cancel, shutdown that drains
+
+    def stop(self) -&gt; None:
+        with self.cond:
+            self.running = False
+            self.cond.notify()
+        self.pool.shutdown(wait=True)
+
+
+if __name__ == "__main__":
+    s, order = MiniScheduler(), []
+    s.schedule(0.30, lambda: order.append("slow"))
+    s.schedule(0.05, lambda: order.append("fast"))   # added later, due earlier
+    time.sleep(0.45)
+    s.stop()
+    assert order == ["fast", "slow"], order
+    print("core ok")</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="60">
+        <figcaption>scheduler.py · full reference (triggers, retries, cancel, shutdown) · complete and runnable: <code>python3 scheduler.py</code> (about 0.7 s)</figcaption>
+        <pre><code>"""Task scheduler: delayed and recurring jobs, a min-heap, one dispatcher thread,
+a worker pool, retries with backoff, cancellation and graceful shutdown.
+
+Run:  python3 scheduler.py
+"""
+from __future__ import annotations
+
+import heapq
+import itertools
+import threading
+import time
+from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Callable
+
+
+class JobState(Enum):
+    SCHEDULED = "scheduled"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"    # one-shot finished
+    FAILED = "failed"          # retries used up
+    CANCELLED = "cancelled"
+
+
+# ---------- triggers: when does the job run next? (strategy) ----------
+class Trigger(ABC):
+    @abstractmethod
+    def first(self, now: float) -&gt; float: ...
+
+    @abstractmethod
+    def next_after(self, scheduled: float, finished: float) -&gt; float | None:
+        """None = no more runs."""
+
+
+class Once(Trigger):
+    def __init__(self, delay_s: float) -&gt; None:
+        self.delay = delay_s
+
+    def first(self, now: float) -&gt; float:
+        return now + self.delay
+
+    def next_after(self, scheduled: float, finished: float) -&gt; float | None:
+        return None
+
+
+class FixedRate(Trigger):
+    """Every period, measured from the planned start. Missed slots are skipped,
+    not bunched: after a long pause it runs once, then back on the grid."""
+
+    def __init__(self, period_s: float, initial_delay_s: float = 0.0) -&gt; None:
+        self.period, self.initial = period_s, initial_delay_s
+
+    def first(self, now: float) -&gt; float:
+        return now + self.initial
+
+    def next_after(self, scheduled: float, finished: float) -&gt; float | None:
+        nxt = scheduled + self.period
+        if nxt &lt;= finished:                          # misfire: jump to the next future slot
+            nxt += ((finished - nxt) // self.period + 1) * self.period
+        return nxt
+
+
+class FixedDelay(Trigger):
+    """A gap of `delay` between the end of one run and the start of the next."""
+
+    def __init__(self, delay_s: float, initial_delay_s: float = 0.0) -&gt; None:
+        self.delay, self.initial = delay_s, initial_delay_s
+
+    def first(self, now: float) -&gt; float:
+        return now + self.initial
+
+    def next_after(self, scheduled: float, finished: float) -&gt; float | None:
+        return finished + self.delay
+
+
+@dataclass
+class Job:
+    job_id: int
+    name: str
+    fn: Callable[[], None]
+    trigger: Trigger
+    max_attempts: int = 3
+    backoff_s: float = 0.05
+    state: JobState = JobState.SCHEDULED
+    runs: int = 0
+    attempt: int = 0
+    last_error: str | None = None
+    planned_at: float = 0.0        # the grid slot of this run; retries keep it
+    executing: bool = False        # fn is running on a worker right now
+    done: threading.Event = field(default_factory=threading.Event, repr=False)
+
+
+class Scheduler:
+    def __init__(self, workers: int = 4, clock: Callable[[], float] = time.monotonic) -&gt; None:
+        self._clock = clock
+        self._heap: list[tuple[float, int, Job]] = []   # (run_at, seq, job): seq breaks ties FIFO
+        self._seq = itertools.count()
+        self._ids = itertools.count(1)
+        self._jobs: dict[int, Job] = {}
+        self._cv = threading.Condition()
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="worker")
+        self._running = True
+        self._dispatcher = threading.Thread(target=self._dispatch, name="dispatcher", daemon=True)
+        self._dispatcher.start()
+
+    # ---- public API ----
+    def schedule(self, name: str, fn: Callable[[], None], trigger: Trigger,
+                 max_attempts: int = 3, backoff_s: float = 0.05) -&gt; Job:
+        if max_attempts &lt; 1:
+            raise ValueError("max_attempts must be &gt;= 1")
+        with self._cv:
+            if not self._running:
+                raise RuntimeError("scheduler is shut down")
+            job = Job(next(self._ids), name, fn, trigger, max_attempts, backoff_s)
+            self._jobs[job.job_id] = job
+            self._push(trigger.first(self._clock()), job)
+            return job
+
+    def cancel(self, job_id: int) -&gt; bool:
+        """Lazy cancel: mark it; the dispatcher drops it when it reaches the top."""
+        with self._cv:
+            job = self._jobs.get(job_id)
+            if job is None or job.state in (JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED):
+                return False
+            job.state = JobState.CANCELLED           # a running job finishes, then stops recurring
+            if not job.executing:                    # queued in the pool or the heap: never runs
+                job.done.set()                       # else _run sets done when fn returns
+            self._cv.notify()
+            return True
+
+    def shutdown(self, wait: bool = True) -&gt; None:
+        with self._cv:
+            self._running = False
+            self._cv.notify()
+        self._dispatcher.join()
+        self._pool.shutdown(wait=wait, cancel_futures=not wait)
+        with self._cv:                               # jobs that will never run: release waiters
+            for job in self._jobs.values():
+                if job.state in (JobState.SCHEDULED, JobState.RUNNING) and not job.executing:
+                    job.state = JobState.CANCELLED
+                    job.done.set()
+
+    # ---- internals ----
+    def _push(self, run_at: float, job: Job) -&gt; None:   # caller holds the condition
+        heapq.heappush(self._heap, (run_at, next(self._seq), job))
+        self._cv.notify()                               # the new job may be the earliest
+
+    def _dispatch(self) -&gt; None:
+        with self._cv:
+            while self._running:
+                if not self._heap:
+                    self._cv.wait()
+                    continue
+                run_at, _, job = self._heap[0]
+                delay = run_at - self._clock()
+                if delay &gt; 0:
+                    self._cv.wait(timeout=delay)        # woken early by a new earlier job
+                    continue
+                heapq.heappop(self._heap)
+                if job.state is JobState.CANCELLED:
+                    continue
+                if job.attempt == 0:                    # a retry keeps the original slot
+                    job.planned_at = run_at
+                job.state = JobState.RUNNING
+                self._pool.submit(self._run, job)       # never run user code here
+
+    def _run(self, job: Job) -&gt; None:
+        with self._cv:                                  # it may have been cancelled while queued
+            if job.state is JobState.CANCELLED or not self._running:
+                job.done.set()
+                return
+            job.executing = True
+        try:
+            job.fn()
+            ok, err = True, None
+        except Exception as exc:                        # noqa: BLE001 - one bad job must not kill a worker
+            ok, err = False, repr(exc)
+        finished = self._clock()
+        with self._cv:
+            job.runs += 1
+            job.executing = False
+            if job.state is JobState.CANCELLED or not self._running:
+                job.done.set()                          # done only once fn has really ended
+                return
+            if not ok:
+                job.attempt += 1
+                job.last_error = err
+                if job.attempt &lt; job.max_attempts:      # retry the same run, exponential backoff
+                    job.state = JobState.SCHEDULED
+                    self._push(finished + job.backoff_s * 2 ** (job.attempt - 1), job)
+                    return
+                job.state = JobState.FAILED
+                job.done.set()
+                return
+            job.attempt = 0
+            nxt = job.trigger.next_after(job.planned_at, finished)
+            if nxt is None:
+                job.state = JobState.SUCCEEDED
+                job.done.set()
+            else:
+                job.state = JobState.SCHEDULED
+                self._push(nxt, job)
+
+
+if __name__ == "__main__":
+    sch = Scheduler(workers=4)
+    events: list[str] = []
+    lock = threading.Lock()
+
+    def note(tag: str) -&gt; Callable[[], None]:
+        def run() -&gt; None:
+            with lock:
+                events.append(tag)
+        return run
+
+    t0 = time.monotonic()
+    late = sch.schedule("late", note("late"), Once(0.20))
+    early = sch.schedule("early", note("early"), Once(0.05))      # added second, runs first
+    tick = sch.schedule("tick", note("tick"), FixedRate(0.05))
+    flaky_calls = {"n": 0}
+
+    def flaky() -&gt; None:
+        flaky_calls["n"] += 1
+        if flaky_calls["n"] &lt; 3:
+            raise ConnectionError("downstream 503")
+        note("flaky-ok")()
+    retry = sch.schedule("flaky", flaky, Once(0.0), max_attempts=3, backoff_s=0.02)
+    doomed = sch.schedule("doomed", lambda: 1 / 0, Once(0.0), max_attempts=2, backoff_s=0.01)
+    never = sch.schedule("never", note("never"), Once(5.0))
+
+    assert late.done.wait(2) and early.done.wait(2) and retry.done.wait(2) and doomed.done.wait(2)
+    assert events.index("early") &lt; events.index("late")
+    assert retry.state is JobState.SUCCEEDED and flaky_calls["n"] == 3
+    assert doomed.state is JobState.FAILED and "ZeroDivisionError" in (doomed.last_error or "")
+    assert sch.cancel(never.job_id) and not sch.cancel(never.job_id)
+    time.sleep(0.12)
+    sch.cancel(tick.job_id)
+    ticks = events.count("tick")
+    assert 5 &lt;= ticks &lt;= 9, ticks                                  # about 0.33 s / 0.05 s
+    time.sleep(0.12)
+    assert events.count("tick") == ticks and "never" not in events  # nothing after cancel
+
+    # 4 workers, 40 jobs of 20 ms, all due now: about 40 / 4 x 20 ms = 0.2 s, not 0.8 s.
+    start = time.monotonic()
+    jobs = [sch.schedule(f"j{i}", lambda: time.sleep(0.02), Once(0)) for i in range(40)]
+    assert all(j.done.wait(3) for j in jobs)
+    took = time.monotonic() - start
+    assert took &lt; 0.6, took
+
+    # Cancel a job that is already queued in the pool behind a busy worker: it never runs.
+    one = Scheduler(workers=1)
+    gate = threading.Event()
+    blocker = one.schedule("blocker", gate.wait, Once(0))
+    queued = one.schedule("queued", note("queued-ran"), Once(0))
+    time.sleep(0.05)                                    # both dispatched; worker busy on blocker
+    assert one.cancel(queued.job_id) and queued.done.is_set()
+    gate.set()
+    assert blocker.done.wait(1)
+    time.sleep(0.05)
+    assert "queued-ran" not in events and queued.runs == 0
+    later = one.schedule("later", note("x"), Once(10))
+    one.shutdown(wait=False)
+    assert later.done.wait(1) and later.state is JobState.CANCELLED   # nobody hangs on done
+
+    sch.shutdown()
+    print(f"ticks={ticks} parallel batch {took:.2f}s total {time.monotonic() - t0:.2f}s")
+    print("all checks passed")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-45</span></p>
+      <ul>
+        <li><b>Why say this</b>"Always re-check after a wait" covers spurious wake-ups and an earlier job arriving: one rule, two bugs avoided.</li>
+        <li><b>Seniority signal</b><code>time.monotonic()</code>, not <code>time.time()</code>: a clock change must not fire or freeze every job.</li>
+        <li><b>If short on time</b>Once and FixedDelay only, no retries. Keep the heap, the condition and the pool.</li>
+        <li><b>Common mistake</b>Calling <code>job.fn()</code> inside the dispatcher: one slow job stalls the whole schedule.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. CONCURRENCY ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">Concurrency and the next requirement</h2><span class="phase-time">min 45-52</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul>
+        <li><strong>One condition variable</strong> guards the heap, the job map and every job's state. Its critical sections are heap operations, microseconds long.</li>
+        <li><strong>No lost wake-ups</strong>: <code>_push</code> notifies while holding the lock, and the dispatcher re-checks the top after every wait. The test adds a 10 ms job after a 300 ms one and checks it runs first.</li>
+        <li><strong>User code never runs under the lock</strong>, neither in the dispatcher nor in <code>_run</code>; the worker takes the lock only to record the outcome and reschedule.</li>
+        <li><strong>Pool size bounds concurrency</strong>: 40 jobs of 20 ms on 4 workers take about 0.2 s, not 0.8 s; the demo asserts it. If all workers are busy, due jobs wait in the executor's queue; I'd export <em>start lag</em> (actual start − planned start) as the health metric.</li>
+        <li><strong>Cancel is checked twice</strong>: the dispatcher skips a cancelled job when it pops it, and <code>_run</code> re-checks under the lock before calling <code>fn</code>, because a job can be cancelled while it waits in the pool's queue. <code>done</code> is set only when the run has really ended.</li>
+        <li><strong>Retries keep the grid</strong>: a retry is pushed at <code>finished + backoff</code>, but the job remembers <code>planned_at</code>, so the next fixed-rate slot is still <code>planned_at + period</code>.</li>
+        <li><strong>Shutdown</strong>: set the flag and notify under the lock, join the dispatcher, then <code>pool.shutdown(wait=True)</code>, or <code>cancel_futures=True</code> to drop queued work. Jobs that will now never run are marked CANCELLED and their <code>done</code> is set, so no caller waits forever.</li>
+      </ul>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Next requirement</th><th scope="col">What changes</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">"Cron expressions"</th><td>A <code>CronTrigger</code> whose <code>next_after</code> computes the next matching time, in the job's time zone; nothing else changes.</td></tr>
+            <tr><th scope="row">"Priorities"</th><td>Heap key <code>(run_at, -priority, seq)</code>, or a priority queue in front of the pool.</td></tr>
+            <tr><th scope="row">"Survive restarts"</th><td>A jobs table with an index on <code>next_run_at</code>; the dispatcher reads due rows instead of the heap.</td></tr>
+            <tr><th scope="row">"Run on many machines"</th><td>Workers claim due rows with <code>SELECT … FOR UPDATE SKIP LOCKED</code> and a lease; jobs must be idempotent because a crashed lease is re-run.</td></tr>
+            <tr><th scope="row">"Kill jobs after 30 s"</th><td>Python threads can't be killed: run such jobs in a process pool, or make them check a cancellation token.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 45-52</span></p>
+      <ul>
+        <li><b>Why say this</b>"Distributed" is the most likely follow-up; SKIP LOCKED plus leases plus idempotent jobs is a complete short answer.</li>
+        <li><b>Terms</b><i>SKIP LOCKED</i>: other workers skip rows already locked instead of waiting on them. <i>Lease</i>: a claim with an expiry (say 30 s); if the worker dies, the lease runs out and another worker takes the job.</li>
+        <li><b>Seniority signal</b>Knowing that threads can't be forcibly stopped and saying what you'd do instead.</li>
+        <li><b>Common mistake</b>Forgetting to notify when a job is added, so a 1-second job waits behind a 1-hour one.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 52-57</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Triggers are pure functions, so I test their arithmetic with no threads at all: <strong>fixed rate skips missed slots</strong> (planned 100, finished 135, period 10 gives 140), <strong>fixed delay counts from the end</strong> (145). Then the scheduler: an <strong>earlier job added later</strong> runs first; <strong>retries then FAILED</strong> after exactly 3 calls; a <strong>cancelled job never runs</strong>; <strong>schedule after shutdown</strong> is refused. Timing tests wait on <code>done</code> events with timeouts, never bare sleeps where it can be avoided.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_scheduler.py · <code>python3 -m unittest test_scheduler</code></figcaption>
+        <pre><code>import threading
+import time
+import unittest
+
+from scheduler import FixedDelay, FixedRate, JobState, Once, Scheduler
+
+
+class TriggerTest(unittest.TestCase):
+    def test_fixed_rate_stays_on_grid_and_skips_missed_slots(self) -&gt; None:
+        r = FixedRate(10)
+        self.assertEqual(r.next_after(scheduled=100, finished=103), 110)
+        self.assertEqual(r.next_after(scheduled=100, finished=135), 140)   # 110-130 skipped
+
+    def test_fixed_delay_counts_from_the_end(self) -&gt; None:
+        self.assertEqual(FixedDelay(10).next_after(scheduled=100, finished=135), 145)
+
+
+class SchedulerTest(unittest.TestCase):
+    def setUp(self) -&gt; None:
+        self.s = Scheduler(workers=2)
+
+    def tearDown(self) -&gt; None:
+        self.s.shutdown()
+
+    def test_earlier_job_added_later_wakes_dispatcher(self) -&gt; None:
+        order: list[str] = []
+        a = self.s.schedule("a", lambda: order.append("a"), Once(0.3))
+        b = self.s.schedule("b", lambda: order.append("b"), Once(0.01))
+        self.assertTrue(a.done.wait(2) and b.done.wait(2))
+        self.assertEqual(order, ["b", "a"])
+
+    def test_retries_then_fails(self) -&gt; None:
+        calls: list[int] = []
+
+        def boom() -&gt; None:
+            calls.append(1)
+            raise RuntimeError("x")
+        j = self.s.schedule("boom", boom, Once(0), max_attempts=3, backoff_s=0.001)
+        self.assertTrue(j.done.wait(2))
+        self.assertEqual((j.state, len(calls)), (JobState.FAILED, 3))
+
+    def test_cancelled_job_never_runs(self) -&gt; None:
+        ran = threading.Event()
+        j = self.s.schedule("x", ran.set, Once(0.1))
+        self.assertTrue(self.s.cancel(j.job_id))
+        time.sleep(0.2)
+        self.assertFalse(ran.is_set())
+        self.assertIs(j.state, JobState.CANCELLED)
+
+    def test_retry_keeps_fixed_rate_on_its_grid(self) -&gt; None:
+        calls: list[int] = []
+
+        def fails_once() -&gt; None:
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("blip")
+        j = self.s.schedule("r", fails_once, FixedRate(0.3), backoff_s=0.05)
+        deadline = time.monotonic() + 2
+        while j.runs &lt; 2 and time.monotonic() &lt; deadline:
+            time.sleep(0.005)
+        with self.s._cv:                              # next slot = first slot + period, not + backoff
+            nxt = next(at for at, _, job in self.s._heap if job is j)
+            self.assertAlmostEqual(nxt, j.planned_at + 0.3, places=9)
+
+    def test_schedule_after_shutdown_is_refused(self) -&gt; None:
+        self.s.shutdown()
+        with self.assertRaises(RuntimeError):
+            self.s.schedule("x", lambda: None, Once(0))
+        self.s = Scheduler(workers=1)                 # so tearDown has something to stop
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 52-57</span></p>
+      <ul>
+        <li><b>Why say this</b>Separating pure timing logic from threading makes most tests instant and deterministic.</li>
+        <li><b>Common mistake</b>Asserting exact tick counts; allow a range, as the demo does (5 to 9 ticks in about 0.33 s).</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up</h2><span class="phase-time">min 57-60</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Jobs sit in a min-heap by next run time; one dispatcher sleeps on a condition until the top is due and hands it to a worker pool. Triggers decide the next run: once, fixed rate with skipped misfires, or fixed delay. Failures retry with exponential backoff, cancel is lazy, and shutdown drains cleanly. Next: cron triggers and a database-backed version for many machines.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 57-60</span></p>
+      <ul>
+        <li><b>Why say this</b>Tick F1-F5 and N1-N3.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Fixed rate or fixed delay: when do I use which?</summary><div class="ans"><p>Fixed rate when the job is tied to the clock: a metrics flush every 10 seconds should stay on the 10-second grid. Fixed delay when the job must rest between runs: polling a slow API, where back-to-back calls would pile up. If a fixed-rate run overruns, I skip the missed slots rather than firing several runs at once.</p></div></details>
+    <details><summary>Why not a threading.Timer per job?</summary><div class="ans"><p>Each Timer is a thread with about 8 MB of reserved stack on Linux by default; 10,000 jobs would be 10,000 threads, and cancelling or listing them is awkward. One dispatcher plus a fixed pool keeps thread count at N + 1 whatever the number of jobs.</p></div></details>
+    <details><summary>When does a heap stop being enough?</summary><div class="ans"><p>With millions of timers that are mostly cancelled, such as request timeouts. Then a hierarchical timing wheel gives O(1) add and cancel at the cost of tick resolution; Kafka and Netty use one for exactly that.</p></div></details>
+    <details><summary>How do you make sure a job runs only once across several machines?</summary><div class="ans"><p>You can't fully: a machine can die after doing the work but before recording it. So I make jobs idempotent and claim them with a lease: <code>UPDATE jobs SET owner = me, lease_until = now() + 30 s WHERE id = ? AND (owner IS NULL OR lease_until &lt; now())</code>. That's at-least-once with rare duplicates, which idempotency absorbs.</p></div></details>
+    <details><summary>What about daylight saving time for a "9 AM daily" job?</summary><div class="ans"><p>Store the rule with its time zone, compute each next run in that zone, then convert to an absolute instant. On the spring-forward day 2:30 AM doesn't exist and on the fall-back day 1:30 AM happens twice, so the cron trigger needs a stated policy for both.</p></div></details>
+    <details><summary>What if a job never returns?</summary><div class="ans"><p>It occupies one worker forever. I'd track start time per running job, alert when it exceeds its expected duration, and for jobs that need hard limits, run them in a process pool where the process can be terminated.</p></div></details>
+  </div>
+</section>
+
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"A loop checks every 100 ms for due tasks."</p><p class="yes">"The dispatcher waits on a condition with a timeout equal to the time until the earliest job, and is notified when an earlier one arrives."</p></li>
+    <li><p class="no">"Each task gets its own timer thread."</p><p class="yes">"A min-heap of (run_at, seq, job) and a pool of N workers: N + 1 threads total."</p></li>
+    <li><p class="no">"Recurring tasks run every N seconds."</p><p class="yes">"Fixed rate stays on the grid and skips missed slots; fixed delay waits N after the previous run ends."</p></li>
+    <li><p class="no">"Cancel removes the task from the queue."</p><p class="yes">"Cancel marks it in O(1); the dispatcher drops it when it reaches the top of the heap."</p></li>
+    <li><p class="no">"If a task fails, we retry it."</p><p class="yes">"Up to 3 attempts with exponential backoff, plus jitter in production; then FAILED and the done event fires."</p></li>
+  </ul>
+</section>
+
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Jobs live in a min-heap keyed by next run time, with a sequence number to break ties.</li>
+      <li>One dispatcher thread waits on a condition until the top is due, is woken when an earlier job arrives, and never runs user code.</li>
+      <li>Due jobs go to a fixed pool of worker threads; when a run ends, the trigger decides the next run and the job goes back into the heap.</li>
+      <li>Fixed rate stays on the grid and skips missed slots; fixed delay counts from the end; a job never overlaps itself.</li>
+      <li>Retries use exponential backoff up to 3 attempts, cancel is lazy, shutdown drains; across machines, use leases and idempotent jobs.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="cab-booking-lld.html"><small>← Previous</small><span class="title">Design a cab booking app (LLD)</span></a>
+  <a class="next" href="llm-chat-service.html"><small>Next →</small><span class="title">Design a ChatGPT-style LLM chat service</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: job
+  var job = box({ x: 300, y: 250, w: 270, name: 'Job', fields: ['job_id: int', 'fn: Callable[[], None]', 'trigger: Trigger', 'state: JobState', 'attempt, max_attempts: int', 'backoff_s: float', 'last_error: str | None', 'done: Event'], step: 1 });
+  var js = box({ x: 20, y: 250, w: 220, name: 'JobState', kind: 'enum', fields: ['SCHEDULED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED'], step: 1 });
+  SD.relate(svg, job, js, { kind: 'assoc', from: 'left', ft: (js.cy - job.y) / job.h, to: 'right', step: 1 });
+  // Step 2: triggers
+  var trg = box({ x: 620, y: 250, w: 240, name: 'Trigger', kind: 'interface', methods: ['+first(now) float', '+next_after(scheduled, finished)'], step: 2 });
+  var once = box({ x: 620, y: 388, w: 72, name: 'Once', step: 2 });
+  var rate = box({ x: 702, y: 388, w: 76, name: 'FixedRate', step: 2 });
+  var del = box({ x: 788, y: 388, w: 80, name: 'FixedDelay', step: 2 });
+  SD.relate(svg, job, trg, { kind: 'assoc', from: 'right', ft: (286 - job.y) / job.h, to: 'left', tt: (286 - trg.y) / trg.h, step: 2 });
+  [once, rate, del].forEach(function (b) {
+    SD.relate(svg, b, trg, { kind: 'implement', from: 'top', to: 'bottom', tt: (b.cx - 620) / 240, step: 2 });
+  });
+  // Step 3: scheduler
+  var sch = box({ x: 300, y: 20, w: 270, name: 'Scheduler', focal: true, fields: ['-heap: list[(run_at, seq, Job)]', '-jobs: dict[int, Job]', '-running: bool', '-dispatcher: Thread'], methods: ['+schedule(name, fn, trigger) Job', '+cancel(job_id) bool', '+shutdown(wait)'], step: 3 });
+  SD.relate(svg, sch, job, { kind: 'compose', from: 'bottom', to: 'top', m2: '*', step: 3 });
+  // Step 4: threading primitives
+  var cv = box({ x: 20, y: 20, w: 220, name: 'Condition', stereo: '«threading»', methods: ['+wait(timeout)', '+notify()'], step: 4 });
+  var pool = box({ x: 620, y: 20, w: 240, name: 'ThreadPoolExecutor', stereo: '«concurrent.futures»', methods: ['+submit(fn, *args) Future', '+shutdown(wait, cancel_futures)'], step: 4 });
+  SD.relate(svg, sch, cv, { kind: 'compose', from: 'left', ft: (cv.cy - sch.y) / sch.h, to: 'right', step: 4 });
+  SD.relate(svg, sch, pool, { kind: 'compose', from: 'right', ft: (pool.cy - sch.y) / sch.h, to: 'left', step: 4 });
+})();
+</script>
+</body>
+</html>

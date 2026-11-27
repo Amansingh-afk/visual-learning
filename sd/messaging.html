@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Message queues and streams · System design</title>
+<meta name="description" content="Message queues and streams for system design interviews: Kafka vs RabbitMQ and SQS, delivery semantics, ordering, idempotent consumers, the outbox pattern and dead-letter queues.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Message queues and streams</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · Fundamentals 8 of 10</p>
+  <h1>Message queues and streams</h1>
+  <p class="big-idea">Every broker you can buy delivers <em>at least once</em>. "Exactly once" is something you build at the edges: an outbox on the way in, an idempotent consumer on the way out.</p>
+  <div class="hero-meta"><span>Concept question · ≈ 10 min of talk</span><span>Level: mid to senior</span><span>Uses: <a href="distributed-transactions.html">distributed transactions</a>, <a href="notification.html">notifications</a>, <a href="news-feed.html">news feed</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">When would you use a message queue like RabbitMQ or SQS, and when a log like Kafka? Explain delivery semantics, ordering, and how you make processing idempotent. How do you publish an event reliably when you also write to the database, and what happens to messages that keep failing?</p>
+    <p class="sd-q-meta">Asked standalone and every time a design has a queue box. The dual-write question is where most answers break.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know the queue vs log models (delete on ack vs retained, replayable log) and when each fits?</li>
+      <li>Can you get effectively-once processing from at-least-once delivery, and explain why exactly-once delivery isn't a thing?</li>
+      <li>Do you know the dual-write problem and the outbox pattern, plus DLQs, retries and consumer lag?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar" aria-label="Talk time for this topic, about 10 minutes">
+  <span class="sd-label"><span>Talk time</span><span>≈ 10 min</span></span>
+  <ol>
+    <li style="--m:1.5"><a href="#p-answer"><span class="tb-n">1</span><span class="tb-name">The answer</span><span class="tb-min">1.5</span></a></li>
+    <li style="--m:4.5"><a href="#p-how"><span class="tb-n">2</span><span class="tb-name">How it works</span><span class="tb-min">4.5</span></a></li>
+    <li style="--m:2"><a href="#p-use"><span class="tb-n">3</span><span class="tb-name">In a design</span><span class="tb-min">2</span></a></li>
+    <li style="--m:1"><a href="#p-compare"><span class="tb-n">4</span><span class="tb-name">Compare</span><span class="tb-min">1</span></a></li>
+    <li style="--m:1"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">In code</span><span class="tb-min">1</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. THE ANSWER ===================== -->
+<section class="phase" id="p-answer" aria-labelledby="h-answer">
+  <div class="phase-head"><span class="phase-tag">1 · The answer</span><h2 id="h-answer">The crisp version</h2><span class="phase-time">≈ 1.5 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Both decouple a producer from a consumer, absorb bursts, and let work happen asynchronously. They differ in what happens to a message after it's processed.</p>
+      <ul>
+        <li>A <strong>queue</strong> (RabbitMQ, SQS) hands each message to one of many competing consumers and <strong>deletes it on acknowledgement</strong>. It's built for distributing tasks: per-message acks, redelivery after a visibility timeout, delays, priorities, dead-letter queues. Great for "send this email", "resize this image".</li>
+        <li>A <strong>log</strong> (Kafka, Kinesis, Pulsar) appends messages to <strong>partitions</strong> and keeps them for a retention period, 7 days by default in Kafka. Each consumer group tracks its own offset, so many independent consumers read the same stream, and anyone can <strong>replay</strong> it. Order is guaranteed within a partition. Great for event streams with several consumers, high throughput, and rebuilding state.</li>
+      </ul>
+      <p>On delivery: brokers give <strong>at-most-once</strong> (commit before processing, may lose) or <strong>at-least-once</strong> (process then commit, may duplicate). I use at-least-once and make consumers <strong>idempotent</strong>, which gives <span class="hl">effectively-once processing</span>. And to publish an event that matches a database write, I use the <strong>transactional outbox</strong>: write the event into an outbox table in the same transaction, and relay it to the broker afterwards.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>"Delete on ack vs retained log" is the one distinction that explains every other difference.</li>
+        <li><b>Seniority signal</b>Saying "effectively once" and naming the outbox before being asked about dual writes.</li>
+        <li><b>Common mistake</b>"Kafka gives exactly-once, so we're fine." Its transactions cover Kafka-to-Kafka processing, not your database or an email.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. HOW IT WORKS ===================== -->
+<section class="phase" id="p-how" aria-labelledby="h-how">
+  <div class="phase-head"><span class="phase-tag">2 · How it works</span><h2 id="h-how">From a database write to a processed event, safely</h2><span class="phase-time">≈ 4.5 min</span></div>
+
+  <figure class="sd-fig" data-stepper id="outbox" aria-labelledby="outbox-title">
+    <p class="sd-fig-title" id="outbox-title">Outbox, log, consumer groups and a dead-letter queue</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Messaging pipeline diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 410" role="img" aria-label="Step 1: the order service writes the order row and an outbox row in one local database transaction. Step 2: an outbox relay, by polling or change data capture, reads new outbox rows and publishes them to a Kafka topic partitioned by SKU. Step 3: two consumer groups, inventory and email, each read every message at their own offsets. Step 4: the inventory consumer retries a failing message three times with backoff and then moves it to a dead-letter queue, which alerts and can be redriven.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 52)"><rect width="110" height="52" rx="6"/><text class="sd-t" x="55" y="23">Client</text><text class="sd-ts" x="55" y="40">POST /orders</text></g>
+        <g class="sd-svc" transform="translate(168 52)"><rect width="150" height="52" rx="6"/><text class="sd-t" x="75" y="23">Order service</text><text class="sd-ts" x="75" y="40">stateless</text></g>
+        <g class="sd-zone" transform="translate(360 8)"><rect width="330" height="128" rx="8"/><text x="10" y="18">one local transaction</text></g>
+        <g class="sd-store" transform="translate(380 40)"><path d="M0 10 V64 A70 10 0 0 0 140 64 V10"/><ellipse cx="70" cy="10" rx="70" ry="10"/><text class="sd-t" x="70" y="40">orders</text><text class="sd-ts" x="70" y="56">INSERT the row</text></g>
+        <g class="sd-store focal" transform="translate(536 40)"><path d="M0 10 V64 A70 10 0 0 0 140 64 V10"/><ellipse cx="70" cy="10" rx="70" ry="10"/><text class="sd-t" x="70" y="40">outbox</text><text class="sd-ts" x="70" y="56">INSERT the event</text></g>
+        <path class="sd-arrow" d="M126 78 H168"/>
+        <path class="sd-arrow" d="M318 78 H380"/>
+        <g class="sd-num" transform="translate(344 78)"><circle r="9"/><text>1</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-svc" transform="translate(536 172)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Outbox relay</text><text class="sd-ts" x="70" y="40">poll or Debezium CDC</text></g>
+        <g class="sd-queue" transform="translate(300 268)"><rect width="200" height="52" rx="6"/><line x1="172" y1="10" x2="172" y2="42"/><line x1="182" y1="10" x2="182" y2="42"/><line x1="192" y1="10" x2="192" y2="42"/><text class="sd-t" x="84" y="23">Kafka · orders</text><text class="sd-ts" x="84" y="40">key = sku · RF 3</text></g>
+        <path class="sd-arrow" d="M606 114 V172"/>
+        <text class="sd-elabel start" x="622" y="152">new rows, in order</text>
+        <path class="sd-arrow focal" d="M606 224 V246 H400 V268"/>
+        <text class="sd-elabel mid" x="500" y="240">publish, then mark sent</text>
+        <g class="sd-num" transform="translate(606 148)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(400 254)"><circle r="9"/><text>3</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc" transform="translate(740 172)"><rect width="128" height="52" rx="6"/><text class="sd-t" x="64" y="23">Inventory</text><text class="sd-ts" x="64" y="40">group: inventory</text></g>
+        <g class="sd-svc" transform="translate(740 274)"><rect width="128" height="52" rx="6"/><text class="sd-t" x="64" y="23">Email</text><text class="sd-ts" x="64" y="40">group: email</text></g>
+        <path class="sd-arrow async" d="M500 286 H712 V198 H740"/>
+        <path class="sd-arrow async" d="M500 300 H740"/>
+        <text class="sd-elabel mid" x="620" y="318">each group has its own offset</text>
+        <g class="sd-num" transform="translate(712 242)"><circle r="9"/><text>4</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-queue fail" transform="translate(520 352)"><rect width="180" height="44" rx="6"/><line x1="152" y1="8" x2="152" y2="36"/><line x1="162" y1="8" x2="162" y2="36"/><line x1="172" y1="8" x2="172" y2="36"/><text class="sd-t" x="72" y="20">orders.dlq</text><text class="sd-ts" x="72" y="35">alert · redrive</text></g>
+        <path class="sd-arrow bad" d="M868 198 H876 V374 H700"/>
+        <text class="sd-elabel end" x="868" y="366">after 3 tries with backoff</text>
+        <g class="sd-num" transform="translate(876 300)"><circle r="9"/><text>5</text></g>
+        <g class="sd-note" transform="translate(16 352)"><rect width="470" height="40" rx="3"/><text x="8" y="16">Poison messages leave the partition so the next ones aren't blocked.</text><text x="8" y="32">DLQ depth is an alert; fix the bug, then replay the DLQ.</text></g>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Write the row and the event together"><b>Write the row and the event together.</b> (1) The order and its "OrderPlaced" event go into two tables in one local transaction. Either both commit or neither does.</li>
+      <li data-title="Relay the outbox"><b>Relay the outbox.</b> (2) A relay reads new outbox rows, by polling or by tailing the WAL with Debezium, and (3) publishes them keyed by SKU, then marks them sent. A crash between publish and mark means a duplicate, never a loss.</li>
+      <li data-title="Consumer groups"><b>Consumer groups.</b> (4) Every group gets every message; within a group, each partition goes to one consumer. Consumers dedupe by message ID, so the relay's duplicates are harmless.</li>
+      <li data-title="Retries and the DLQ"><b>Retries and the DLQ.</b> (5) A message that fails 3 times with backoff goes to a dead-letter topic, the offset moves on, and an alert fires.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync</li><li><i class="async"></i>async consume</li><li><i class="focal"></i>the step that makes it reliable</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <h3>The dual-write problem</h3>
+      <p>If the service writes to the database and then publishes to Kafka, a crash or a broker timeout in between leaves them disagreeing: an order with no event, or, if I publish first, an event for an order that rolled back. There is no transaction spanning both. The <strong>outbox</strong> fixes it by making the event part of the database transaction; the relay turns it into a message later, at least once. The cost is a relay to run and a few hundred milliseconds of extra latency on the event.</p>
+      <h3>Delivery semantics, precisely</h3>
+      <ul>
+        <li><strong>At-most-once</strong>: commit the offset, then process. A crash loses the message. Fine for metrics sampling.</li>
+        <li><strong>At-least-once</strong>: process, then commit. A crash after processing redelivers it. This is the default you design for.</li>
+        <li><strong>Effectively-once</strong>: at-least-once plus an idempotent consumer. Three ways to make it idempotent: an <strong>inbox table</strong> with the message ID as the primary key, inserted in the same local transaction as the side effect; a <strong>natural idempotent write</strong> (upsert by order ID, "set status = shipped"); or a <strong>version check</strong> (apply only if the event's version is newer). For external side effects like a payment provider, pass an idempotency key to the provider.</li>
+      </ul>
+      <p>Kafka's own guarantees help on the inside: the <strong>idempotent producer</strong> (on by default since Kafka 3.0) stops duplicates from producer retries, and <strong>transactions</strong> make a consume-transform-produce step within Kafka exactly-once. Neither covers a write to your database or an email.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Draw now</b>Service → DB with two tables in a dashed box, then a relay arrow to the queue. That's the outbox.</li>
+        <li><b>Seniority signal</b>Putting the dedupe insert and the side effect in one transaction. Dedupe outside the transaction still double-applies.</li>
+        <li><b>Common mistake</b>"Publish to Kafka inside the DB transaction." The publish can't roll back.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Ordering</h3>
+      <p>Kafka orders messages <strong>within a partition</strong>, so I choose the key by what must stay ordered: all events for one order or one account share a key. There's no global order across partitions, and I don't want one: a single partition caps throughput at roughly 10 MB/s and one consumer. Three things break ordering anyway: <strong>retries in a separate retry topic</strong> (a failed message is reprocessed after later ones), <strong>parallel processing</strong> inside a consumer, and <strong>repartitioning</strong>, which remaps keys. If strict per-key order matters, I retry in place (blocking that partition) or park the whole key, and keep consumers versioned so an old event can't overwrite a newer state.</p>
+      <h3>Poison messages, retries and lag</h3>
+      <p>A message that always fails blocks its partition forever if I retry in place. So: retry a few times with exponential backoff, then move it to a <strong>dead-letter queue</strong> and continue. In SQS that's built in: after <code>maxReceiveCount</code> receives it moves to the DLQ. In Kafka I publish to retry topics with increasing delay (say 1 s, 1 min, 10 min), then a DLQ topic. The DLQ needs an owner, an alert on depth and a redrive tool. And the one metric I always put on a dashboard is <strong>consumer lag</strong>: how far behind the head each group is, in messages and in seconds.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Ordering and poison messages are the two follow-ups that always come.</li>
+        <li><b>Seniority signal</b>Knowing that retry topics break per-key order, and naming consumer lag as the health metric.</li>
+        <li><b>If short on time</b>"Order per key via the partition key; poison messages go to a DLQ after 3 tries."</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. IN A DESIGN ===================== -->
+<section class="phase" id="p-use" aria-labelledby="h-use">
+  <div class="phase-head"><span class="phase-tag">3 · When I'd use it in a design</span><h2 id="h-use">Which one, and how big</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul>
+        <li><strong>Background jobs</strong> (emails, thumbnails, PDF exports): SQS or RabbitMQ. Per-message acks, a visibility timeout longer than the job (SQS's default is 30 seconds), and a DLQ. Scale workers on queue depth.</li>
+        <li><strong>Domain events with several consumers</strong> (OrderPlaced feeds inventory, email, analytics, search): Kafka. Each team adds a consumer group without touching the producer, and a new service can replay history to build its state.</li>
+        <li><strong>Fan-out to many subscribers</strong> on AWS: SNS topic into one SQS queue per subscriber. Each consumer gets its own queue, retries and DLQ.</li>
+        <li><strong>Request-reply</strong> where the caller is waiting: not a queue. Use a direct call with a timeout; a queue only adds latency and an extra failure point.</li>
+      </ul>
+      <p>Sizing Kafka: if we produce 50,000 events a second at 1 KB, that's 50 MB/s. At roughly 10 MB/s per partition (a safe planning number; it depends on hardware and message size) that's 5 partitions for throughput, but I'd take <strong>24</strong>, so I can run up to 24 consumers in a group and absorb growth; partitions are hard to add later without reshuffling keys. Replication factor 3 with <code>min.insync.replicas=2</code> and <code>acks=all</code>, so an acknowledged message survives losing a broker. Retention 7 days: 50 MB/s × 604,800 s ≈ 30 TB, times 3 replicas ≈ 91 TB of disk, or tiered storage to object storage.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Picking per use case, with a sizing line, shows you've run both kinds in production.</li>
+        <li><b>Seniority signal</b><code>acks=all</code> plus <code>min.insync.replicas=2</code>, and partitions chosen for consumer parallelism, not just throughput.</li>
+        <li><b>Common mistake</b>One partition "to keep order". It caps the whole topic at one consumer.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. COMPARE ===================== -->
+<section class="phase" id="p-compare" aria-labelledby="h-compare">
+  <div class="phase-head"><span class="phase-tag">4 · Compare</span><h2 id="h-compare">Side by side</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Brokers. Choose by consumption model first, then operations.</caption>
+      <thead><tr><th scope="col">&nbsp;</th><th scope="col">Kafka</th><th scope="col">RabbitMQ</th><th scope="col">SQS</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Model</th><td>Partitioned, retained log</td><td>Queues with exchanges for routing</td><td>Managed queue</td></tr>
+        <tr><th scope="row">After processing</th><td>Kept until retention (default 7 days)</td><td>Deleted on ack</td><td>Deleted on delete call</td></tr>
+        <tr><th scope="row">Many consumers of one stream</th><td><span class="mark good">Consumer groups</span>, replay</td><td>One queue per consumer via fanout exchange</td><td>SNS → one queue each</td></tr>
+        <tr><th scope="row">Ordering</th><td>Per partition</td><td>Per queue, single consumer</td><td>FIFO queues, per message group</td></tr>
+        <tr><th scope="row">Throughput</th><td><span class="mark good">Very high</span>: hundreds of MB/s per broker</td><td>Tens of thousands msg/s per queue</td><td>Standard: effectively unlimited; FIFO: limited per group</td></tr>
+        <tr><th scope="row">Per-message features</th><td><span class="mark meh">Few</span>: offsets, not acks</td><td><span class="mark good">Acks, priorities, TTL, routing</span></td><td><span class="mark good">Visibility timeout, delay, DLQ</span></td></tr>
+        <tr><th scope="row">Operations</th><td>Run a cluster, or managed (MSK, Confluent)</td><td>Run a cluster; quorum queues for durability</td><td><span class="mark good">None</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Delivery semantics. The accent row is what to design for.</caption>
+      <thead><tr><th scope="col">Semantics</th><th scope="col">How</th><th scope="col">On consumer crash</th><th scope="col">Use for</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">At-most-once</th><td>Commit offset, then process</td><td><span class="mark bad">Message lost</span></td><td>Sampling, best-effort metrics</td></tr>
+        <tr><th scope="row">At-least-once</th><td>Process, then commit</td><td><span class="mark meh">Redelivered</span></td><td>Default delivery</td></tr>
+        <tr class="pick"><th scope="row">Effectively-once</th><td>At-least-once + idempotent consumer (inbox table, upsert, version)</td><td><span class="mark good">Redelivered, applied once</span></td><td>Anything with side effects</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="beat">
+    <div class="say">
+      <p>I pick by consumption model first: one consumer per task means a queue; many consumers or replay means a log. Then I design for at-least-once either way.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Draw the outbox and the inbox table as the two edges that turn at-least-once into effectively-once.</li>
+        <li><b>Seniority signal</b>Saying "effectively once" instead of "exactly once", and where the guarantee actually comes from.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. IN CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · In code</span><h2 id="h-code">Outbox, at-least-once log, idempotent consumer, DLQ</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The whole pipeline in one file, with the failures forced: the relay crashes after publishing (so a duplicate is published), the consumer crashes before committing (so a message is redelivered), and one message is poison. Inventory is still reserved exactly once per order, in order per SKU, and the poison message ends in the DLQ.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>outbox.py · runnable: <code>python3 outbox.py</code></figcaption>
+        <pre><code>"""Transactional outbox -&gt; at-least-once log -&gt; idempotent consumer with retries and a DLQ.
+Everything is in-process (sqlite3 + lists) so the failure cases can be forced and checked."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+import zlib
+from dataclasses import dataclass, field
+
+
+# ------------------------------------------------------------------ the log (Kafka stand-in)
+@dataclass(frozen=True)
+class Message:
+    id: str            # producer-assigned id: the consumer's dedupe key
+    key: str           # partition key: per-key order is guaranteed
+    payload: dict
+
+
+@dataclass
+class Log:
+    partitions: int = 4
+    data: dict[str, list[list[Message]]] = field(default_factory=dict)
+    offsets: dict[tuple[str, str, int], int] = field(default_factory=dict)   # (group, topic, partition)
+
+    def publish(self, topic: str, msg: Message) -&gt; None:
+        parts = self.data.setdefault(topic, [[] for _ in range(self.partitions)])
+        parts[zlib.crc32(msg.key.encode()) % self.partitions].append(msg)
+
+    def poll(self, group: str, topic: str, p: int) -&gt; tuple[int, Message] | None:
+        off = self.offsets.get((group, topic, p), 0)
+        part = self.data.get(topic, [[] for _ in range(self.partitions)])[p]
+        return (off, part[off]) if off &lt; len(part) else None
+
+    def commit(self, group: str, topic: str, p: int, offset: int) -&gt; None:
+        self.offsets[(group, topic, p)] = offset + 1
+
+
+# ------------------------------------------------------------------ producer side: outbox
+class OrderService:
+    def __init__(self) -&gt; None:
+        self.db = sqlite3.connect(":memory:", isolation_level=None)
+        self.db.executescript("""
+            CREATE TABLE orders (id TEXT PRIMARY KEY, sku TEXT, qty INTEGER);
+            CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, msg_id TEXT, topic TEXT,
+                                 key TEXT, payload TEXT, published INTEGER DEFAULT 0);
+        """)
+
+    def place_order(self, sku: str, qty: int) -&gt; str:
+        order_id = str(uuid.uuid4())
+        self.db.execute("BEGIN")
+        self.db.execute("INSERT INTO orders VALUES (?, ?, ?)", (order_id, sku, qty))
+        self.db.execute("INSERT INTO outbox (msg_id, topic, key, payload) VALUES (?, 'orders', ?, ?)",
+                        (str(uuid.uuid4()), sku, json.dumps({"order_id": order_id, "sku": sku, "qty": qty})))
+        self.db.execute("COMMIT")          # the row and the event commit together, or neither does
+        return order_id
+
+
+class OutboxRelay:
+    """Polls the outbox in order and publishes. (CDC such as Debezium can replace the polling.)"""
+
+    def __init__(self, svc: OrderService, log: Log) -&gt; None:
+        self.svc, self.log = svc, log
+
+    def run_once(self, crash_after_publish: bool = False) -&gt; int:
+        rows = self.svc.db.execute(
+            "SELECT seq, msg_id, topic, key, payload FROM outbox WHERE published = 0 ORDER BY seq").fetchall()
+        for seq, msg_id, topic, key, payload in rows:
+            self.log.publish(topic, Message(msg_id, key, json.loads(payload)))
+            if crash_after_publish:
+                return 0                   # published but not marked: it WILL be published again
+            self.svc.db.execute("UPDATE outbox SET published = 1 WHERE seq = ?", (seq,))
+        return len(rows)
+
+
+# ------------------------------------------------------------------ consumer side: inbox + DLQ
+class PoisonMessage(Exception):
+    pass
+
+
+class InventoryConsumer:
+    MAX_ATTEMPTS = 3
+
+    def __init__(self, log: Log, group: str = "inventory") -&gt; None:
+        self.log, self.group = log, group
+        self.db = sqlite3.connect(":memory:", isolation_level=None)
+        self.db.executescript("""
+            CREATE TABLE processed (msg_id TEXT PRIMARY KEY);           -- the inbox / dedupe table
+            CREATE TABLE reserved (sku TEXT PRIMARY KEY, qty INTEGER NOT NULL);
+        """)
+        self.attempts: dict[str, int] = {}
+        self.seen_order: list[str] = []
+
+    def handle(self, msg: Message) -&gt; None:
+        if msg.payload["qty"] &lt;= 0:
+            raise PoisonMessage(f"bad qty in {msg.id}")
+        self.db.execute("BEGIN")
+        try:
+            self.db.execute("INSERT INTO processed VALUES (?)", (msg.id,))   # duplicate -&gt; IntegrityError
+        except sqlite3.IntegrityError:
+            self.db.execute("ROLLBACK")
+            return                                                            # already applied: skip
+        self.db.execute("INSERT INTO reserved VALUES (?, ?) ON CONFLICT(sku) DO UPDATE SET qty = qty + ?",
+                        (msg.payload["sku"], msg.payload["qty"], msg.payload["qty"]))
+        self.db.execute("COMMIT")          # side effect and dedupe record in ONE local transaction
+        self.seen_order.append(msg.payload["order_id"])
+
+    def drain(self, crash_before_commit_once: bool = False) -&gt; None:
+        for p in range(self.log.partitions):
+            while (got := self.log.poll(self.group, "orders", p)) is not None:
+                offset, msg = got
+                try:
+                    self.handle(msg)
+                except PoisonMessage:
+                    self.attempts[msg.id] = self.attempts.get(msg.id, 0) + 1
+                    if self.attempts[msg.id] &lt; self.MAX_ATTEMPTS:
+                        continue                         # retry (real systems back off: 1 s, 10 s, 1 min)
+                    self.log.publish("orders.dlq", msg)  # park it; alert; fix; redrive later
+                    self.log.commit(self.group, "orders", p, offset)
+                    continue
+                if crash_before_commit_once:
+                    crash_before_commit_once = False
+                    continue                             # processed, offset NOT committed: redelivered
+                self.log.commit(self.group, "orders", p, offset)
+
+    def reserved(self, sku: str) -&gt; int:
+        row = self.db.execute("SELECT qty FROM reserved WHERE sku = ?", (sku,)).fetchone()
+        return row[0] if row else 0
+
+
+if __name__ == "__main__":
+    log = Log()
+    svc = OrderService()
+    relay = OutboxRelay(svc, log)
+    consumer = InventoryConsumer(log)
+
+    first = svc.place_order("sku-1", 2)
+    relay.run_once(crash_after_publish=True)      # relay dies after publishing, before marking
+    relay.run_once()                              # restarts: publishes the same message again
+    second = svc.place_order("sku-1", 3)
+    relay.run_once()
+    svc.place_order("sku-2", 0)                   # a poison message
+    relay.run_once()
+
+    consumer.drain(crash_before_commit_once=True)  # consumer also crashes once before committing
+    consumer.drain()
+
+    total_delivered = sum(len(p) for p in log.data["orders"])
+    print("messages in the log:", total_delivered, "| reserved sku-1:", consumer.reserved("sku-1"))
+    assert total_delivered == 4                   # 3 orders + 1 duplicate from the relay crash
+    assert consumer.reserved("sku-1") == 5        # 2 + 3, each applied exactly once
+    assert consumer.seen_order == [first, second] # same key -&gt; same partition -&gt; in order
+    dlq = [m for part in log.data["orders.dlq"] for m in part]
+    assert len(dlq) == 1 and dlq[0].payload["sku"] == "sku-2"
+    print("effectively-once with an outbox, an inbox table and a DLQ: ok")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>The two forced crashes are the two places duplicates come from. Naming both is the point.</li>
+        <li><b>Also mention</b>Keep the inbox table small, but tie its retention to the longest possible replay, not to Kafka's 7-day default: an offset reset, a replay from a compacted or tiered topic, or a backfill can redeliver much older IDs. If replays can go back further than the inbox keeps, also version-check the write (apply only if newer).</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Consumers can't keep up. What do you do?</summary><div class="ans"><p>First look at consumer lag and where time goes. If processing is the bottleneck, add consumers up to the partition count, batch database writes, and process independent keys in parallel inside a consumer while keeping per-key order. If we're already at one consumer per partition, add partitions, accepting that keys remap. Meanwhile the log absorbs the backlog for its retention period, which is exactly why it's there.</p></div></details>
+    <details><summary>What happens during a consumer group rebalance?</summary><div class="ans"><p>When a consumer joins or leaves, partitions are reassigned. With the old eager protocol everyone pauses; with cooperative incremental rebalancing only the moved partitions pause. A partition that moves may have been processed but not committed, so the new owner redelivers a few messages: another reason consumers must be idempotent. Static group membership avoids rebalances on quick restarts.</p></div></details>
+    <details><summary>How do you handle a message larger than a few MB?</summary><div class="ans"><p>Don't put it in the broker. Store the payload in object storage and send a small message with a pointer and a checksum: the claim-check pattern. Brokers are tuned for small messages; Kafka's default maximum is about 1 MB.</p></div></details>
+    <details><summary>Polling the outbox or CDC?</summary><div class="ans"><p>Polling every 100-500 ms is simple and works on any database, but adds load and latency. CDC with Debezium tails the WAL or binlog, so it's lower latency and no polling load, but it's another system to run. I start with polling at modest volume and move to CDC when the outbox sees thousands of rows a second.</p></div></details>
+    <details><summary>How do you change an event's schema without breaking consumers?</summary><div class="ans"><p>Use a schema registry with Avro or Protobuf and enforce backward compatibility: only add optional fields with defaults, never rename or retype. Breaking changes get a new topic or a new event version, and the producer writes both until consumers migrate.</p></div></details>
+    <details><summary>Is a queue a good place to keep state, like an event store?</summary><div class="ans"><p>Kafka can be the source of truth with compacted topics, which keep the latest value per key forever. That works for event sourcing and for rebuilding caches. But it's not a database: no queries by anything but key and offset, so I'd still project the events into a queryable store.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We'll use Kafka for exactly-once delivery."</p><p class="yes">"Delivery is at-least-once; the consumer inserts the message ID and applies the change in one transaction, so it's effectively once."</p></li>
+    <li><p class="no">"Save the order, then publish OrderPlaced."</p><p class="yes">"The order and an outbox row commit together; a relay publishes the outbox, so an event exists if and only if the order does."</p></li>
+    <li><p class="no">"Put it on a queue so it's reliable."</p><p class="yes">"SQS with a 5-minute visibility timeout, 3 receives, then a DLQ with an alert on depth."</p></li>
+    <li><p class="no">"Kafka keeps messages in order."</p><p class="yes">"Order holds per partition, so I key by order ID; retry topics would break that, so these retries happen in place."</p></li>
+    <li><p class="no">"One partition so ordering is simple."</p><p class="yes">"24 partitions keyed by account: per-account order, and up to 24 consumers in parallel."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Queues like SQS and RabbitMQ delete on ack and suit tasks; logs like Kafka retain partitioned streams for many consumer groups and replay.</li>
+      <li>Delivery is at-least-once; idempotent consumers with an inbox table in the same transaction make processing effectively once.</li>
+      <li>The outbox writes the event in the same database transaction as the data, and a relay or CDC publishes it.</li>
+      <li>Order is per partition, so the key is the entity that must stay ordered; one partition does roughly 10 MB/s and one consumer.</li>
+      <li>Poison messages go to a DLQ after a few backed-off retries, and consumer lag is the health metric.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="cap-consistency.html"><small>← Previous</small><span class="title">CAP, PACELC and consistency</span></a>
+  <a class="next" href="distributed-transactions.html"><small>Next →</small><span class="title">Distributed transactions</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

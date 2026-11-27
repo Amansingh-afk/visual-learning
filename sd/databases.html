@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Databases: SQL vs NoSQL · System design</title>
+<meta name="description" content="SQL vs NoSQL, B-tree vs LSM-tree indexes, ACID and isolation levels, and how to pick a database, answered as you would say it in a system design interview.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Databases: SQL vs NoSQL</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · Fundamentals 4 of 10</p>
+  <h1>Databases: SQL vs NoSQL, indexes, ACID and isolation</h1>
+  <p class="big-idea">Pick a database from <em>the access pattern and the correctness rule</em>, not from a label: what you query by, how much you write, and which anomaly would cost real money.</p>
+  <div class="hero-meta"><span>Concept question · ≈ 10 min of talk</span><span>Level: mid to senior</span><span>Uses: <a href="replication.html">replication</a>, <a href="sharding.html">sharding</a>, <a href="ticket-booking.html">ticket booking</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">How do you choose between SQL and NoSQL? Explain how an index works, B-tree versus LSM-tree, what ACID really guarantees, and the isolation levels. Which anomalies have you actually seen?</p>
+    <p class="sd-q-meta">Often asked at the data-model step of an HLD round, then pushed into isolation levels when the design involves money, seats or inventory.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you choose from access patterns, scale and consistency needs, and can you defend Postgres as a default?</li>
+      <li>Do you understand storage engines well enough to predict read, write and space costs?</li>
+      <li>Can you name a concrete anomaly (lost update, write skew) and the exact fix at the isolation level you're running?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar" aria-label="Talk time for this topic, about 10 minutes">
+  <span class="sd-label"><span>Talk time</span><span>≈ 10 min</span></span>
+  <ol>
+    <li style="--m:1.5"><a href="#p-answer"><span class="tb-n">1</span><span class="tb-name">The answer</span><span class="tb-min">1.5</span></a></li>
+    <li style="--m:4.5"><a href="#p-how"><span class="tb-n">2</span><span class="tb-name">How it works</span><span class="tb-min">4.5</span></a></li>
+    <li style="--m:2"><a href="#p-use"><span class="tb-n">3</span><span class="tb-name">In a design</span><span class="tb-min">2</span></a></li>
+    <li style="--m:1"><a href="#p-compare"><span class="tb-n">4</span><span class="tb-name">Compare</span><span class="tb-min">1</span></a></li>
+    <li style="--m:1"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">In code</span><span class="tb-min">1</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. THE ANSWER ===================== -->
+<section class="phase" id="p-answer" aria-labelledby="h-answer">
+  <div class="phase-head"><span class="phase-tag">1 · The answer</span><h2 id="h-answer">The crisp version</h2><span class="phase-time">≈ 1.5 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I start from three questions: <strong>what do I query by</strong>, <strong>how much do I write</strong>, and <strong>what must never go wrong</strong>.</p>
+      <p>A <strong>relational database</strong> like Postgres or MySQL is my default. It gives transactions, constraints, joins and ad-hoc queries, and one well-tuned primary with replicas handles thousands of writes a second and terabytes of data. I move to a <strong>NoSQL</strong> store when the access pattern is simple and known (get by key, or a range within a partition) and the scale is beyond one primary: DynamoDB or Cassandra for huge key-value or wide-column workloads, MongoDB when the data is a document read as one unit, Redis for in-memory structures, Elasticsearch for text search. And if I need SQL semantics <em>and</em> horizontal scale, there's distributed SQL: Spanner, CockroachDB, YugabyteDB.</p>
+      <p><strong>Indexes</strong>: a <strong>B-tree</strong> updates pages in place and is read-optimised; an <strong>LSM-tree</strong> appends to memory and sorted files and is write-optimised. <strong>ACID</strong> is atomicity, consistency, isolation, durability, and the one with knobs is isolation: most databases default to read committed or snapshot isolation, <span class="hl">which still allow lost updates and write skew unless I design for them</span>.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>"Postgres by default, NoSQL for a reason" is the mature answer; interviewers distrust "NoSQL because it scales".</li>
+        <li><b>Seniority signal</b>Knowing default isolation levels are weaker than serializable, and what that allows.</li>
+        <li><b>Common mistake</b>"SQL doesn't scale." Sharded MySQL runs some of the largest services in the world.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. HOW IT WORKS ===================== -->
+<section class="phase" id="p-how" aria-labelledby="h-how">
+  <div class="phase-head"><span class="phase-tag">2 · How it works</span><h2 id="h-how">Storage engines, then ACID and isolation</h2><span class="phase-time">≈ 4.5 min</span></div>
+
+  <figure class="sd-fig" data-stepper id="engines" aria-labelledby="engines-title">
+    <p class="sd-fig-title" id="engines-title">B+tree lookup versus an LSM-tree's write and read paths</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Storage engine diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 330" role="img" aria-label="Step 1: a B+tree with a root, three internal nodes and six linked leaf pages; a lookup follows one path from the root to a leaf. Step 2: an LSM-tree write appends to a write-ahead log, inserts into an in-memory sorted memtable, flushes full memtables to level 0 sorted files, and compaction merges them into larger levels L1 and L2. Step 3: an LSM read checks the memtable, then each level from newest to oldest, using a Bloom filter per file to skip files that cannot contain the key.">
+      <g data-only="1">
+        <g class="sd-svc focal" transform="translate(380 30)"><rect width="120" height="40" rx="6"/><text class="sd-t" x="60" y="18">Root page</text><text class="sd-ts" x="60" y="32">cached in RAM</text></g>
+        <g class="sd-svc" transform="translate(140 110)"><rect width="120" height="40" rx="6"/><text class="sd-t" x="60" y="18">Internal</text><text class="sd-ts" x="60" y="32">keys &lt; 300</text></g>
+        <g class="sd-svc focal" transform="translate(380 110)"><rect width="120" height="40" rx="6"/><text class="sd-t" x="60" y="18">Internal</text><text class="sd-ts" x="60" y="32">300 to 699</text></g>
+        <g class="sd-svc" transform="translate(620 110)"><rect width="120" height="40" rx="6"/><text class="sd-t" x="60" y="18">Internal</text><text class="sd-ts" x="60" y="32">keys ≥ 700</text></g>
+        <path class="sd-arrow" d="M440 70 V90 H200 V110"/>
+        <path class="sd-arrow focal" d="M440 70 V110"/>
+        <path class="sd-arrow" d="M440 70 V90 H680 V110"/>
+        <g class="sd-svc" transform="translate(40 200)"><rect width="100" height="40" rx="6"/><text class="sd-t" x="50" y="18">Leaf</text><text class="sd-ts" x="50" y="32">rows 0-149</text></g>
+        <g class="sd-svc" transform="translate(180 200)"><rect width="100" height="40" rx="6"/><text class="sd-t" x="50" y="18">Leaf</text><text class="sd-ts" x="50" y="32">150-299</text></g>
+        <g class="sd-svc" transform="translate(320 200)"><rect width="100" height="40" rx="6"/><text class="sd-t" x="50" y="18">Leaf</text><text class="sd-ts" x="50" y="32">300-499</text></g>
+        <g class="sd-svc focal" transform="translate(460 200)"><rect width="100" height="40" rx="6"/><text class="sd-t" x="50" y="18">Leaf</text><text class="sd-ts" x="50" y="32">500-699</text></g>
+        <g class="sd-svc" transform="translate(600 200)"><rect width="100" height="40" rx="6"/><text class="sd-t" x="50" y="18">Leaf</text><text class="sd-ts" x="50" y="32">700-849</text></g>
+        <g class="sd-svc" transform="translate(740 200)"><rect width="100" height="40" rx="6"/><text class="sd-t" x="50" y="18">Leaf</text><text class="sd-ts" x="50" y="32">850-999</text></g>
+        <path class="sd-arrow" d="M200 150 V175 H90 V200"/>
+        <path class="sd-arrow" d="M200 150 V175 H230 V200"/>
+        <path class="sd-arrow" d="M440 150 V175 H370 V200"/>
+        <path class="sd-arrow focal" d="M440 150 V175 H510 V200"/>
+        <path class="sd-arrow" d="M680 150 V175 H650 V200"/>
+        <path class="sd-arrow" d="M680 150 V175 H790 V200"/>
+        <path class="sd-arrow muted" d="M140 220 H180"/><path class="sd-arrow muted" d="M280 220 H320"/><path class="sd-arrow muted" d="M420 220 H460"/><path class="sd-arrow muted" d="M560 220 H600"/><path class="sd-arrow muted" d="M700 220 H740"/>
+        <text class="sd-ann" x="40" y="280">get(612): root → internal → leaf. 8-16 KB pages, fanout ≈ 500, so 4 levels hold 62 billion rows.</text>
+        <text class="sd-ann" x="40" y="302">Leaves are linked, so a range scan walks sideways. Writes change pages in place, protected by a WAL.</text>
+      </g>
+      <g data-only="2,3">
+        <g class="sd-client" transform="translate(16 76)"><rect width="110" height="44" rx="6"/><text class="sd-t" x="55" y="20">put(k, v)</text><text class="sd-ts" x="55" y="35">write</text></g>
+        <g class="sd-queue" transform="translate(180 16)"><rect width="150" height="44" rx="6"/><line x1="122" y1="8" x2="122" y2="36"/><line x1="132" y1="8" x2="132" y2="36"/><line x1="142" y1="8" x2="142" y2="36"/><text class="sd-t" x="60" y="20">WAL</text><text class="sd-ts" x="60" y="35">append · fsync</text></g>
+        <g class="sd-cache" transform="translate(180 100)"><rect width="150" height="44" rx="6"/><text class="sd-t" x="75" y="20">Memtable</text><text class="sd-ts" x="75" y="35">sorted · RAM · 64 MB</text></g>
+        <path class="sd-arrow" d="M126 90 H152 V38 H180"/>
+        <path class="sd-arrow focal" d="M126 106 H152 V122 H180"/>
+        <g class="sd-num" transform="translate(152 60)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(166 122)"><circle r="9"/><text>2</text></g>
+        <g class="sd-svc" transform="translate(420 76)"><rect width="60" height="32" rx="4"/><text class="sd-ts" x="30" y="20">L0 SST</text></g>
+        <g class="sd-svc" transform="translate(490 76)"><rect width="60" height="32" rx="4"/><text class="sd-ts" x="30" y="20">L0 SST</text></g>
+        <g class="sd-svc" transform="translate(560 76)"><rect width="60" height="32" rx="4"/><text class="sd-ts" x="30" y="20">L0 SST</text></g>
+        <g class="sd-svc" transform="translate(420 152)"><rect width="220" height="32" rx="4"/><text class="sd-ts" x="110" y="20">L1 · ≈ 10 × L0 · no overlaps</text></g>
+        <g class="sd-svc" transform="translate(420 228)"><rect width="440" height="32" rx="4"/><text class="sd-ts" x="220" y="20">L2 · ≈ 10 × L1 · most of the data</text></g>
+        <path class="sd-arrow" d="M330 112 H360 V56 H450 V76"/>
+        <text class="sd-elabel start" x="372" y="50">flush when full</text>
+        <g class="sd-num" transform="translate(360 84)"><circle r="9"/><text>3</text></g>
+        <path class="sd-arrow async" d="M520 108 V152"/>
+        <path class="sd-arrow async" d="M560 184 V228"/>
+        <text class="sd-elabel start" x="528" y="134">compaction: merge sort</text>
+        <g class="sd-num" transform="translate(668 130)"><circle r="9"/><text>4</text></g>
+      </g>
+      <g data-only="3">
+        <g class="sd-client" transform="translate(16 236)"><rect width="110" height="44" rx="6"/><text class="sd-t" x="55" y="20">get(k)</text><text class="sd-ts" x="55" y="35">read</text></g>
+        <path class="sd-arrow focal" d="M126 250 H255 V144"/>
+        <text class="sd-elabel start" x="140" y="242">1 memtable</text>
+        <path class="sd-arrow focal" d="M126 266 H400 V92 H420"/>
+        <path class="sd-arrow" d="M400 168 H420"/>
+        <path class="sd-arrow" d="M400 244 H420"/>
+        <text class="sd-elabel start" x="140" y="284">2 then L0, L1, L2: newest wins</text>
+        <g class="sd-note" transform="translate(16 296)"><rect width="440" height="22" rx="3"/><text x="8" y="15">Bloom filter per SST (10 bits/key ≈ 1% false positives) skips files without k</text></g>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="B+tree lookup"><b>B+tree.</b> Fixed-size pages (8 KB in Postgres, 16 KB in InnoDB). With a fanout of about 500, a lookup in a billion rows touches 4 pages, and the top 2-3 levels sit in RAM, so it's 1-2 disk reads.</li>
+      <li data-title="LSM write path"><b>LSM write.</b> (1) Append to the write-ahead log, (2) insert into the sorted memtable, acknowledge. (3) A full memtable is flushed as an immutable sorted file (SSTable). (4) Background compaction merges files into larger levels, about 10 × per level.</li>
+      <li data-title="LSM read path"><b>LSM read.</b> Check the memtable, then each level from newest to oldest, using a Bloom filter per file to skip files that can't hold the key. A point read may still touch several files: that's read amplification.</li>
+    </ol>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <h3>B-tree or LSM, in one sentence each</h3>
+      <p>A <strong>B-tree</strong> (Postgres, MySQL InnoDB, SQL Server) gives predictable reads and good range scans, but every random write dirties a whole page, and writes become random I/O. An <strong>LSM-tree</strong> (RocksDB, Cassandra, ScyllaDB, HBase, and the storage under CockroachDB and TiDB) turns writes into sequential appends, so it absorbs high write rates and compresses well, but pays in <strong>read amplification</strong> (several files per read), <strong>write amplification</strong> from compaction (often 10-30 × with leveled compaction), and background CPU and I/O that can cause latency spikes.</p>
+      <p>Compaction style is the LSM's main knob: <strong>leveled</strong> for read-heavy and space-efficient, <strong>size-tiered</strong> for write-heavy at the cost of up to about 2 × temporary space.</p>
+      <p>An index of either kind costs every write. A composite index must match the query: for <code>WHERE user_id = ? ORDER BY created_at DESC</code> the index is <code>(user_id, created_at)</code>, equality columns first, then the sort or range column. A <strong>covering index</strong> includes every selected column so the table isn't touched at all.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Draw now</b>A three-level tree on the left, "memtable → L0 → L1 → L2" on the right. Thirty seconds of drawing.</li>
+        <li><b>Seniority signal</b>Read, write and space amplification as the three costs; leveled vs size-tiered compaction.</li>
+        <li><b>Common mistake</b>"LSM is faster." It's faster for writes; point reads and tail latency can be worse.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>ACID, precisely</h3>
+      <ul>
+        <li><strong>Atomicity</strong>: all of a transaction's writes happen or none do, via the write-ahead log and undo. It's about aborts, not concurrency.</li>
+        <li><strong>Consistency</strong>: the application's invariants hold. The database helps with constraints (foreign keys, unique, <code>CHECK</code>), but mostly it's on us.</li>
+        <li><strong>Isolation</strong>: concurrent transactions don't see each other's partial work. How much is the isolation level.</li>
+        <li><strong>Durability</strong>: once committed, it survives a crash: fsync of the WAL, and in practice a synchronous replica too.</li>
+      </ul>
+      <h3>Isolation levels and the anomalies they allow</h3>
+      <p><strong>Read committed</strong> (the default in Postgres, Oracle and SQL Server) stops dirty reads, but two reads in one transaction can see different values. <strong>Repeatable read</strong> (MySQL InnoDB's default) and <strong>snapshot isolation</strong> (Postgres's repeatable read) give each transaction a consistent snapshot via MVCC. <strong>Serializable</strong> makes the result equal to some serial order: Postgres does it with SSI, which aborts dangerous transactions, and CockroachDB runs serializable by default.</p>
+      <p>The two anomalies I've seen in production:</p>
+      <ul>
+        <li><strong>Lost update</strong>: two requests read stock = 1, both sell, both write 0. Two tickets for one seat. Fixes: an atomic conditional update (<code>UPDATE … SET stock = stock - 1 WHERE id = ? AND stock &gt; 0</code>, check rows affected), <code>SELECT … FOR UPDATE</code>, or an optimistic version column. Postgres repeatable read detects it and aborts one; MySQL repeatable read does not.</li>
+        <li><strong>Write skew</strong>: two transactions each check a condition over <em>several</em> rows, then write different rows. Two doctors both see "two on call" and both go off; two bookings both see the room free and both insert. Snapshot isolation allows it. Fixes: <code>SERIALIZABLE</code> with retries, lock the rows you read with <code>FOR UPDATE</code>, or turn the rule into a constraint, such as a unique key on <code>(room, slot)</code> or a Postgres exclusion constraint on time ranges.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Isolation is where design questions about money and seats are won or lost.</li>
+        <li><b>Seniority signal</b>Knowing that the defaults differ by engine and that write skew survives snapshot isolation.</li>
+        <li><b>Common mistake</b>Saying "use a transaction" as the fix for a race. A transaction at read committed does not stop a lost update.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. IN A DESIGN ===================== -->
+<section class="phase" id="p-use" aria-labelledby="h-use">
+  <div class="phase-head"><span class="phase-tag">3 · When I'd use it in a design</span><h2 id="h-use">How I choose, out loud</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>At the data-model step I list the access patterns, then match:</p>
+      <ul>
+        <li><strong>Orders, payments, bookings, users</strong>: relational. I need transactions and uniqueness. Postgres with a primary, a synchronous standby and async read replicas. Shard by tenant or user only when writes outgrow one primary, roughly 5,000-10,000 writes a second for simple rows.</li>
+        <li><strong>Huge key-value or time-ordered data</strong> (URL mappings, messages, events, sensor data): DynamoDB or Cassandra, with a partition key that spreads load and a sort key for the range I read, such as <code>(chat_id, message_ts)</code>.</li>
+        <li><strong>A document read and written as one unit</strong> (a product catalogue entry with variable attributes): a document store, or simply a Postgres <code>JSONB</code> column with a GIN index.</li>
+        <li><strong>Text search, facets, geo</strong>: Elasticsearch or OpenSearch as a secondary index, fed from the main store through CDC, never as the source of truth.</li>
+        <li><strong>Global strong consistency</strong> (a cross-region ledger): Spanner or CockroachDB, accepting a cross-region round trip, tens of milliseconds, on every commit.</li>
+      </ul>
+      <p>Many real systems use two or three: Postgres for the core, Redis in front, a search index and a warehouse fed by CDC. That's polyglot persistence, and each extra store costs a sync pipeline to run.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Choosing per data set, with the access pattern written next to it, is exactly what the data-model phase is graded on.</li>
+        <li><b>Draw now</b>Two columns: "data → store", each line with its key: <code>urls: key</code>, <code>messages: (chat_id, ts)</code>.</li>
+        <li><b>Seniority signal</b>Naming the partition key and sort key, and the cost of each extra store.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. COMPARE ===================== -->
+<section class="phase" id="p-compare" aria-labelledby="h-compare">
+  <div class="phase-head"><span class="phase-tag">4 · Compare</span><h2 id="h-compare">Side by side</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Database families. The accent row is the default until a requirement rules it out.</caption>
+      <thead><tr><th scope="col">Family</th><th scope="col">Examples</th><th scope="col">Query model</th><th scope="col">Scale-out</th><th scope="col">Transactions</th><th scope="col">Pick when</th></tr></thead>
+      <tbody>
+        <tr class="pick"><th scope="row">Relational</th><td>Postgres, MySQL</td><td>SQL, joins, ad hoc</td><td><span class="mark meh">Replicas; manual sharding</span></td><td><span class="mark good">Full ACID</span></td><td>Core business data, invariants</td></tr>
+        <tr><th scope="row">Key-value / wide-column</th><td>DynamoDB, Cassandra, ScyllaDB</td><td>By partition key, range by sort key</td><td><span class="mark good">Built in</span></td><td><span class="mark meh">Per item / limited</span></td><td>Huge, simple, known access</td></tr>
+        <tr><th scope="row">Document</th><td>MongoDB, Couchbase</td><td>By document, secondary indexes</td><td><span class="mark good">Built in</span></td><td><span class="mark meh">Multi-doc, slower</span></td><td>Self-contained, variable-shape records</td></tr>
+        <tr><th scope="row">Distributed SQL</th><td>Spanner, CockroachDB, YugabyteDB</td><td>SQL</td><td><span class="mark good">Built in</span></td><td><span class="mark good">Serializable</span>, higher latency</td><td>SQL + scale + multi-region</td></tr>
+        <tr><th scope="row">In-memory</th><td>Redis</td><td>Data structures</td><td><span class="mark meh">Cluster slots</span></td><td><span class="mark meh">Scripts, MULTI</span></td><td>Cache, counters, leaderboards, locks</td></tr>
+        <tr><th scope="row">Search</th><td>Elasticsearch, OpenSearch</td><td>Full text, facets</td><td><span class="mark good">Shards</span></td><td><span class="mark bad">No</span></td><td>Secondary index for search</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Isolation levels. "Possible" means the level allows the anomaly.</caption>
+      <thead><tr><th scope="col">Level</th><th scope="col">Dirty read</th><th scope="col">Non-repeatable read</th><th scope="col">Lost update</th><th scope="col">Write skew</th><th scope="col">Default in / notes</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Read committed</th><td><span class="mark good">No</span></td><td><span class="mark bad">Possible</span></td><td><span class="mark bad">Possible</span></td><td><span class="mark bad">Possible</span></td><td>Postgres, Oracle, SQL Server</td></tr>
+        <tr><th scope="row">Repeatable read (MySQL)</th><td><span class="mark good">No</span></td><td><span class="mark good">No</span></td><td><span class="mark bad">Possible</span></td><td><span class="mark bad">Possible</span></td><td>MySQL InnoDB</td></tr>
+        <tr><th scope="row">Snapshot (Postgres RR)</th><td><span class="mark good">No</span></td><td><span class="mark good">No</span></td><td><span class="mark good">Aborts one</span></td><td><span class="mark bad">Possible</span></td><td>No one's default. Postgres REPEATABLE READ is SI; Oracle's SERIALIZABLE is really SI too</td></tr>
+        <tr class="pick"><th scope="row">Serializable</th><td><span class="mark good">No</span></td><td><span class="mark good">No</span></td><td><span class="mark good">No</span></td><td><span class="mark good">No</span></td><td>CockroachDB, Spanner</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>B-tree vs LSM-tree.</caption>
+      <thead><tr><th scope="col">&nbsp;</th><th scope="col">B+tree</th><th scope="col">LSM-tree</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Writes</th><td>In place, random I/O</td><td><span class="mark good">Sequential appends</span></td></tr>
+        <tr><th scope="row">Point reads</th><td><span class="mark good">1 path, predictable</span></td><td>Several files; Bloom filters help</td></tr>
+        <tr><th scope="row">Range scans</th><td><span class="mark good">Linked leaves</span></td><td>Merge across levels</td></tr>
+        <tr><th scope="row">Amplification</th><td>Page-sized writes for small changes</td><td>Compaction write amp, often 10-30 ×</td></tr>
+        <tr><th scope="row">Used by</th><td>Postgres, InnoDB, SQL Server</td><td>RocksDB, Cassandra, ScyllaDB, HBase</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="beat">
+    <div class="say">
+      <p>Reading the tables together: relational with the right isolation fixes for the core, a partitioned store where access is simple and huge, and serializable only where an invariant spans rows.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Use the isolation table to answer "is a transaction enough?": at read committed, usually not.</li>
+        <li><b>Seniority signal</b>Knowing the default level of the database you name, and what it still allows.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. IN CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · In code</span><h2 id="h-code">A lost update, three fixes, and an index</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Here's the oversell in miniature with Python's built-in SQLite: two connections, one seat. The naive read-modify-write sells two tickets; the conditional update, the version check and the <code>CHECK</code> constraint each sell one. Then <code>EXPLAIN QUERY PLAN</code> shows the composite index turning a full scan plus sort into an index search.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>lost_update.py · runnable: <code>python3 lost_update.py</code></figcaption>
+        <pre><code>"""Lost update and three fixes, plus what an index changes, using only sqlite3.
+Two connections play two app servers selling the last ticket."""
+from __future__ import annotations
+
+import os
+import sqlite3
+import tempfile
+
+
+def connect(path: str) -&gt; sqlite3.Connection:
+    con = sqlite3.connect(path, isolation_level=None, timeout=1)   # we issue BEGIN/COMMIT ourselves
+    con.execute("PRAGMA journal_mode=WAL")
+    return con
+
+
+def setup(path: str) -&gt; None:
+    con = connect(path)
+    con.executescript("""
+        DROP TABLE IF EXISTS events;
+        CREATE TABLE events (id INTEGER PRIMARY KEY, seats_left INTEGER NOT NULL,
+                             version INTEGER NOT NULL DEFAULT 0,
+                             CHECK (seats_left &gt;= 0));
+        INSERT INTO events (id, seats_left) VALUES (1, 1);
+        DROP TABLE IF EXISTS sales;
+        CREATE TABLE sales (id INTEGER PRIMARY KEY, event_id INTEGER, buyer TEXT);
+    """)
+    con.close()
+
+
+def read_modify_write(a: sqlite3.Connection, b: sqlite3.Connection) -&gt; int:
+    """BROKEN: both read 1 seat, both decide to sell, both write seats_left = 0."""
+    seen_a = a.execute("SELECT seats_left FROM events WHERE id = 1").fetchone()[0]
+    seen_b = b.execute("SELECT seats_left FROM events WHERE id = 1").fetchone()[0]
+    for con, seen, who in ((a, seen_a, "alice"), (b, seen_b, "bob")):
+        if seen &gt; 0:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("UPDATE events SET seats_left = ? WHERE id = 1", (seen - 1,))
+            con.execute("INSERT INTO sales (event_id, buyer) VALUES (1, ?)", (who,))
+            con.execute("COMMIT")
+    return a.execute("SELECT COUNT(*) FROM sales").fetchone()[0]
+
+
+def atomic_conditional(a: sqlite3.Connection, b: sqlite3.Connection) -&gt; int:
+    """FIX 1: let the database do the check and the write in one statement."""
+    for con, who in ((a, "alice"), (b, "bob")):
+        con.execute("BEGIN IMMEDIATE")
+        cur = con.execute("UPDATE events SET seats_left = seats_left - 1 WHERE id = 1 AND seats_left &gt; 0")
+        if cur.rowcount == 1:                         # 0 rows = sold out, nothing changed
+            con.execute("INSERT INTO sales (event_id, buyer) VALUES (1, ?)", (who,))
+        con.execute("COMMIT")
+    return a.execute("SELECT COUNT(*) FROM sales").fetchone()[0]
+
+
+def optimistic_version(a: sqlite3.Connection, b: sqlite3.Connection) -&gt; int:
+    """FIX 2: read the version, write only if it is unchanged (compare-and-set); retry or fail."""
+    rows = {}
+    for con in (a, b):
+        rows[id(con)] = con.execute("SELECT seats_left, version FROM events WHERE id = 1").fetchone()
+    for con, who in ((a, "alice"), (b, "bob")):
+        seats, version = rows[id(con)]
+        if seats == 0:
+            continue
+        con.execute("BEGIN IMMEDIATE")
+        cur = con.execute("UPDATE events SET seats_left = ?, version = version + 1 WHERE id = 1 AND version = ?",
+                          (seats - 1, version))
+        if cur.rowcount == 1:
+            con.execute("INSERT INTO sales (event_id, buyer) VALUES (1, ?)", (who,))
+        con.execute("COMMIT")                         # bob's CAS matched 0 rows: he re-reads, sees 0, stops
+    return a.execute("SELECT COUNT(*) FROM sales").fetchone()[0]
+
+
+def constraint_only(a: sqlite3.Connection, b: sqlite3.Connection) -&gt; int:
+    """FIX 3 (safety net): CHECK (seats_left &gt;= 0) makes the second decrement fail."""
+    sold = 0
+    for con, who in ((a, "alice"), (b, "bob")):
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("UPDATE events SET seats_left = seats_left - 1 WHERE id = 1")
+            con.execute("INSERT INTO sales (event_id, buyer) VALUES (1, ?)", (who,))
+            con.execute("COMMIT")
+            sold += 1
+        except sqlite3.IntegrityError:
+            con.execute("ROLLBACK")
+    return sold
+
+
+def plan(con: sqlite3.Connection, sql: str) -&gt; str:
+    return " | ".join(row[-1] for row in con.execute("EXPLAIN QUERY PLAN " + sql))
+
+
+if __name__ == "__main__":
+    path = os.path.join(tempfile.mkdtemp(), "shop.db")
+    results = {}
+    for fn in (read_modify_write, atomic_conditional, optimistic_version, constraint_only):
+        setup(path)
+        a, b = connect(path), connect(path)
+        results[fn.__name__] = fn(a, b)
+        a.close()
+        b.close()
+    print("tickets sold for 1 seat:", results)
+    assert results == {"read_modify_write": 2, "atomic_conditional": 1,
+                       "optimistic_version": 1, "constraint_only": 1}
+
+    con = connect(path)
+    con.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER, created_at INTEGER, total INTEGER)")
+    con.executemany("INSERT INTO orders (user_id, created_at, total) VALUES (?, ?, ?)",
+                    ((i % 1000, i, i % 97) for i in range(20_000)))
+    q = "SELECT * FROM orders WHERE user_id = 42 ORDER BY created_at DESC LIMIT 20"
+    before = plan(con, q)
+    con.execute("CREATE INDEX idx_orders_user_time ON orders (user_id, created_at)")
+    after = plan(con, q)
+    print("without index:", before)
+    print("with index:   ", after)
+    assert before.startswith("SCAN") and "TEMP B-TREE" in before          # full scan + sort
+    assert "USING INDEX idx_orders_user_time" in after and "TEMP B-TREE" not in after
+    print("ok")</code></pre>
+      </figure>
+      <p>The same fixes in Postgres, for the whiteboard:</p>
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>Postgres: three ways to stop the oversell, and a constraint against write skew</figcaption>
+        <pre><code>-- 1. Atomic conditional update: check rows affected (0 = sold out)
+UPDATE events SET seats_left = seats_left - 1
+ WHERE id = $1 AND seats_left &gt; 0;
+
+-- 2. Pessimistic: lock the row for the rest of the transaction
+BEGIN;
+SELECT seats_left FROM events WHERE id = $1 FOR UPDATE;
+UPDATE events SET seats_left = seats_left - 1 WHERE id = $1;
+COMMIT;
+
+-- 3. Optimistic: compare-and-set on a version column, retry on 0 rows
+UPDATE events SET seats_left = $2, version = version + 1
+ WHERE id = $1 AND version = $3;
+
+-- Write skew (double booking a room): make the rule a constraint
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+ALTER TABLE bookings ADD CONSTRAINT no_overlap
+  EXCLUDE USING gist (room_id WITH =, during WITH &amp;&amp;);</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Writing the conditional UPDATE from memory is the single most useful database line in HLD rounds.</li>
+        <li><b>Also mention</b>Pessimistic locks suit high contention (a hot seat); optimistic versions suit low contention, since retries are rare.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why not just use SERIALIZABLE everywhere?</summary><div class="ans"><p>Correctness would be easier, but under contention it aborts more transactions, and every caller must retry on serialization failures. I use it for the few transactions with multi-row invariants, such as transfers or bookings, and keep read committed plus targeted locks or constraints elsewhere.</p></div></details>
+    <details><summary>What is MVCC?</summary><div class="ans"><p>Multi-version concurrency control: a write creates a new row version instead of overwriting, and each transaction reads the versions visible at its snapshot. Readers never block writers. The cost is garbage: Postgres needs VACUUM to remove dead versions, and a long-running transaction can hold that up and bloat tables.</p></div></details>
+    <details><summary>When does an index hurt?</summary><div class="ans"><p>Every index is extra work on every insert and update, and extra space. A table with 10 indexes may write 11 pages per insert. Low-selectivity indexes, like on a boolean, are rarely used by the planner. I index for the queries I have, check them with EXPLAIN, and drop unused ones.</p></div></details>
+    <details><summary>How would you store a social graph?</summary><div class="ans"><p>For "who do I follow" and "who follows me", two adjacency tables partitioned by user, <code>(follower, followee)</code> and the reverse, in MySQL or a wide-column store. That serves one-hop queries at any scale. A graph database like Neo4j only pays off for multi-hop traversals, such as friends of friends, at modest size.</p></div></details>
+    <details><summary>DynamoDB: what are the traps?</summary><div class="ans"><p>You design the table for the queries up front; a new access pattern needs a new global secondary index, which is updated asynchronously. One partition handles about 1,000 write units and 3,000 read units a second, so a hot partition key throttles even when the table has capacity. Transactions exist but cost twice the capacity and are limited to 100 items.</p></div></details>
+    <details><summary>How do you change the schema of a 2 TB table without downtime?</summary><div class="ans"><p>Expand and contract. Add the new column as nullable, deploy code that writes both, backfill in small batches, switch reads, then drop the old column. For MySQL, online schema change tools like gh-ost copy to a shadow table and swap. Never a long-locking <code>ALTER</code> on a hot table.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"NoSQL because it scales better."</p><p class="yes">"The only query is get-by-key at 300k reads a second and 500 TB, so a hash-partitioned store fits; orders stay in Postgres for transactions."</p></li>
+    <li><p class="no">"We'll wrap it in a transaction so there's no race."</p><p class="yes">"At read committed a transaction doesn't stop a lost update, so I'll use a conditional UPDATE and check the rows affected."</p></li>
+    <li><p class="no">"LSM trees are faster."</p><p class="yes">"LSM gives sequential writes at the cost of read and compaction amplification; for this write-heavy event log that's the right trade."</p></li>
+    <li><p class="no">"Add an index on created_at."</p><p class="yes">"A composite index on (user_id, created_at): equality column first, then the sort column, so the query reads 20 entries and no sort."</p></li>
+    <li><p class="no">"ACID means it's consistent."</p><p class="yes">"ACID's C is our invariants; the database enforces them only through constraints, and isolation decides which races remain."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Choose from access pattern, write volume and the invariant that must hold; Postgres is the default until one of them rules it out.</li>
+      <li>NoSQL fits huge, simple, known access by partition key; distributed SQL fits when I need SQL, scale and multi-region together.</li>
+      <li>A B-tree updates 8-16 KB pages in place and reads predictably; an LSM-tree appends and compacts, trading read and write amplification for write throughput.</li>
+      <li>Default isolation is read committed or snapshot, which still allow lost updates and write skew.</li>
+      <li>Fix them with conditional updates, FOR UPDATE, version columns, constraints, or SERIALIZABLE with retries for the few critical transactions.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="caching.html"><small>← Previous</small><span class="title">Caching</span></a>
+  <a class="next" href="replication.html"><small>Next →</small><span class="title">Replication</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

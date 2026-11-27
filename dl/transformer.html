@@ -1,0 +1,916 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Transformer · Visual DL notes</title>
+<meta name="description" content="The Transformer explained with a clickable architecture diagram, a positional-encoding heat-map and the causal mask: multi-head attention, add and norm, feed-forward layers, encoders and decoders.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+.part { cursor: pointer; }
+.part:focus { outline: none; }
+.part:focus-visible rect { stroke: var(--accent); stroke-width: 2.5; }
+.part.off { opacity: 0.28; }
+.info { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--paper); min-height: 6em; }
+.info h4 { margin: 0 0 4px; font-family: var(--serif); font-size: 1.05rem; }
+.info p { margin: 0 0 6px; font-size: 0.95rem; color: var(--ink-2); }
+.info .shape { font-family: var(--mono); font-size: 0.85rem; color: var(--ink); }
+#v2-cv { cursor: crosshair; }
+.cell { cursor: pointer; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="index.html" aria-current="page">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Deep learning &amp; generative AI</a></li>
+    <li aria-current="page">The Transformer</li>
+  </ol>
+</nav>
+
+<main id="main">
+<header class="hero">
+  <p class="kicker">Deep learning · Topic 12 of 17 · Language &amp; Transformers</p>
+  <h1>The Transformer</h1>
+  <p class="big-idea">Throw away the step-by-step reading of RNNs. Let <em>every word look at every other word at once</em>, then think about what it heard. Stack that many times.</p>
+  <div class="hero-meta"><span>About 30 minutes</span><span>Needs: attention with queries, keys and values</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Think of a meeting. First everyone talks: each person listens to everyone else and takes notes on what matters to them. Then everyone goes quiet and thinks alone about their notes. Then the next meeting round begins, with everyone a little better informed. A Transformer is a stack of these "talk, then think" rounds.</p>
+  </div>
+  <p>Every modern large language model is a Transformer. It is built only from attention and small per-word networks, with no recurrence. Because every word can look at every other word at once, it trains in parallel and handles long-range links well.</p>
+  <ul>
+    <li>The <strong>talking</strong> is <span class="t">multi-head self-attention</span>: several attention patterns run side by side.</li>
+    <li>The <strong>thinking alone</strong> is the <span class="t">feed-forward network</span> (FFN): the same small network applied to each word separately.</li>
+    <li>Keeping your <strong>old notes</strong> while adding new ones is the <span class="t">residual connection</span>: output = input + change.</li>
+    <li>Tidying each person's notes to a standard scale is <span class="t">layer normalization</span>.</li>
+    <li>A <strong>name tag with a seat number</strong> is the <span class="t">positional encoding</span>: without it, attention cannot tell word order.</li>
+  </ul>
+</section>
+
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Click any part of the Transformer</h3>
+    <p>The original design has an encoder (left) and a decoder (right). Choose a family to see which parts it keeps, and set the sizes to see shapes and parameter counts.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="Transformer architecture. Encoder: embedding, positional encoding, self-attention, add and norm, feed-forward, add and norm, repeated N times. Decoder: embedding, positional encoding, masked self-attention, add and norm, cross-attention, add and norm, feed-forward, add and norm, then linear and softmax."></svg>
+  </div>
+  <div class="info" id="v1-info" aria-live="polite"></div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v1-fam-label">Family</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-fam-label">
+        <input type="radio" name="v1-fam" id="v1-fam-ed" value="ed" checked><label for="v1-fam-ed">Encoder–decoder</label>
+        <input type="radio" name="v1-fam" id="v1-fam-e" value="e"><label for="v1-fam-e">Encoder-only</label>
+        <input type="radio" name="v1-fam" id="v1-fam-d" value="d"><label for="v1-fam-d">Decoder-only</label>
+      </div>
+    </div>
+    <div class="control">
+      <span class="label" id="v1-d-label">Width d<sub>model</sub></span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-d-label">
+        <input type="radio" name="v1-d" id="v1-d4" value="4"><label for="v1-d4">4</label>
+        <input type="radio" name="v1-d" id="v1-d512" value="512" checked><label for="v1-d512">512</label>
+        <input type="radio" name="v1-d" id="v1-d768" value="768"><label for="v1-d768">768</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v1-h">Heads <span class="m"><i>h</i></span></label>
+      <input type="range" id="v1-h" min="0" max="3" step="1" value="2">
+      <output id="v1-h-out" for="v1-h"></output>
+    </div>
+    <div class="control grow">
+      <label for="v1-n">Tokens <span class="m"><i>n</i></span></label>
+      <input type="range" id="v1-n" min="3" max="1024" step="1" value="10">
+      <output id="v1-n-out" for="v1-n"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Per-head size d<sub>k</sub> = d/h</span><span class="v" id="v1-dk">—</span></div>
+    <div class="readout"><span class="k">FFN inner size d<sub>ff</sub> = 4d</span><span class="v" id="v1-dff">—</span></div>
+    <div class="readout"><span class="k">Attention params 4(d² + d)</span><span class="v" id="v1-pa">—</span></div>
+    <div class="readout"><span class="k">FFN params</span><span class="v" id="v1-pf">—</span></div>
+    <div class="readout accent"><span class="k">One encoder layer</span><span class="v" id="v1-pl">—</span></div>
+    <div class="readout"><span class="k">Scores per head n × n</span><span class="v" id="v1-nn">—</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>GPT keeps only the right side.</strong> Decoder-only: no encoder, so no cross-attention. Only masked self-attention and FFNs.</span><button class="btn small" type="button" data-try="gpt">Set it up</button></li>
+    <li><span><strong>The quadratic cost.</strong> Double the tokens from 512 to 1024: the score table per head goes from 262,144 to 1,048,576 entries, 4× more.</span><button class="btn small" type="button" data-try="quad">Set it up</button></li>
+    <li><span><strong>BERT-base layer.</strong> d = 768, 12 heads: one layer has 7,087,872 parameters, and d<sub>k</sub> = 64.</span><button class="btn small" type="button" data-try="bert">Set it up</button></li>
+    <li><span><strong>Heads are free.</strong> Predict first: do more heads mean more parameters? Change the number of heads. Attention parameters stay at 4(d² + d): more heads just means smaller heads.</span><button class="btn small" type="button" data-try="heads">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> parameter counts include biases. Feed-forward inner size is fixed at d<sub>ff</sub> = 4 × d<sub>model</sub>. "One encoder layer" = attention + FFN + two LayerNorms (2d each). A decoder layer adds a second attention block and a third LayerNorm. Dashed arrows are the residual connections (drawn on the encoder only, to keep the picture calm).</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening, block by block</h2>
+  <ol class="steps">
+    <li><strong>Embed and add positions.</strong> Each token ID picks its embedding row (size <i>d</i><sub>model</sub>). A positional-encoding vector of the same size is <em>added</em> (not glued on). Now each vector knows what the word is and where it sits.</li>
+    <li><strong>Talk: multi-head self-attention.</strong> Each token makes a query, key and value, and takes a weighted average of everyone's values. With <i>h</i> heads this happens <i>h</i> times in parallel with smaller vectors (<i>d</i><sub>k</sub> = <i>d</i><sub>model</sub>/<i>h</i>). One head may link "it" to "the animal", another a verb to its subject, another nearby words. The heads are joined and mixed by <i>W</i><sub>O</sub>.</li>
+    <li><strong>Add &amp; Norm.</strong> Add the input back (residual), then LayerNorm. The residual gives gradients a direct path through many layers and keeps the original token information.</li>
+    <li><strong>Think: the feed-forward network.</strong> A 2-layer network, <i>d</i><sub>model</sub> → <i>d</i><sub>ff</sub> → <i>d</i><sub>model</sub> (about 4× wider inside), applied to each token on its own with the same weights. Tokens only exchange information in attention, never here.</li>
+    <li><strong>Add &amp; Norm again, then stack.</strong> Input and output shapes match (<i>n</i> × <i>d</i>), so blocks can be stacked as deep as you like. The original used 6 encoder and 6 decoder layers.</li>
+    <li><strong>The decoder adds two things.</strong> Its self-attention is <span class="t">masked</span> so a position cannot see later positions. Then <span class="t">cross-attention</span>: queries from the decoder, keys and values from the encoder's final output. A final linear layer and softmax give next-word probabilities.</li>
+  </ol>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Family</th><th>Attention</th><th>Examples</th><th>Good for</th></tr></thead>
+      <tbody>
+        <tr><td>Encoder-only</td><td>two-way (sees left and right)</td><td>BERT</td><td>understanding: classification, named entities, extractive QA, embeddings</td></tr>
+        <tr><td>Decoder-only</td><td>causal (left to right)</td><td>GPT-2/3, Llama, Qwen, Gemma</td><td>text generation, in-context learning</td></tr>
+        <tr><td>Encoder–decoder</td><td>two-way encoder; causal decoder + cross-attention</td><td>original Transformer, T5, BART</td><td>input → output: translation, summarisation</td></tr>
+      </tbody>
+      <caption>The original model: 6 + 6 layers, d<sub>model</sub> = 512, 8 heads, d<sub>k</sub> = 64, d<sub>ff</sub> = 2048, about 65M parameters, trained from scratch for translation (not pretrained).</caption>
+    </table>
+  </div>
+</section>
+
+<figure class="fig" aria-labelledby="mh-cap">
+  <svg viewBox="0 0 600 220" role="img" aria-label="Multi-head attention: the input X goes into h heads, each with its own small query, key and value projections; the head outputs are concatenated and multiplied by W O to give an output the same shape as X.">
+    <rect class="node" x="8" y="88" width="64" height="44" rx="6"/><text class="lbl" x="40" y="108" text-anchor="middle">X</text><text class="lbl-mono" x="40" y="124" text-anchor="middle">n × d</text>
+    <g>
+      <rect class="node focal" x="148" y="16" width="120" height="44" rx="6"/><text class="lbl-sm" x="208" y="36" text-anchor="middle">head 1</text><text class="lbl-mono" x="208" y="52" text-anchor="middle">n × d/h</text>
+      <rect class="node" x="148" y="88" width="120" height="44" rx="6"/><text class="lbl-sm" x="208" y="108" text-anchor="middle">head 2</text><text class="lbl-mono" x="208" y="124" text-anchor="middle">n × d/h</text>
+      <text class="lbl" x="208" y="164" text-anchor="middle">⋮</text>
+      <rect class="node" x="148" y="168" width="120" height="44" rx="6"/><text class="lbl-sm" x="208" y="188" text-anchor="middle">head h</text><text class="lbl-mono" x="208" y="204" text-anchor="middle">n × d/h</text>
+    </g>
+    <path class="edge" d="M72 110 L146 38 M72 110 H146 M72 110 L146 190"/>
+    <rect class="node" x="330" y="88" width="96" height="44" rx="6"/><text class="lbl-sm" x="378" y="108" text-anchor="middle">concat</text><text class="lbl-mono" x="378" y="124" text-anchor="middle">n × d</text>
+    <path class="edge" d="M268 38 L328 104 M268 110 H328 M268 190 L328 118"/>
+    <rect class="node" x="470" y="88" width="120" height="44" rx="6"/><text class="lbl-sm" x="530" y="108" text-anchor="middle">× W<tspan baseline-shift="sub" font-size="9">O</tspan></text><text class="lbl-mono" x="530" y="124" text-anchor="middle">n × d</text>
+    <path class="edge" d="M426 110 H468"/>
+  </svg>
+  <figcaption id="mh-cap">Multi-head attention. Each head has its own <i>W</i><sub>Q</sub>, <i>W</i><sub>K</sub>, <i>W</i><sub>V</sub> of size <i>d</i> × <i>d</i>/<i>h</i>. Joining <i>h</i> outputs of width <i>d</i>/<i>h</i> gives width <i>d</i> again, so the result can be added back to <i>X</i>. Because each head is smaller, the total cost is about the same as one full-width head.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-pos">
+  <h2 id="s-pos"><span class="num">03</span>Why positions must be added</h2>
+  <p>Attention treats its input as a bag of words. Shuffle the words and attention just shuffles its answers the same way; it has no idea of order (the technical name is <span class="t">permutation-equivariant</span>). So "dog bites man" and "man bites dog" would look the same. The fix is to add a position vector to each token vector. The original design uses waves: each pair of dimensions gets a sine and a cosine at its own speed. Low dimensions wiggle fast as the position grows; high dimensions wiggle slowly. Together they give every position a unique fingerprint, like the hands of a clock.</p>
+  <ul>
+    <li><span class="t">Learned position embeddings</span> are the main alternative: a trainable table with one row per position, for example 512 × 768 in BERT. GPT does the same. The catch: it has no row for positions longer than the table.</li>
+    <li><span class="t">RoPE</span> (rotary position embedding) rotates each query and key by an angle that grows with its position, so the score between two words depends on how far apart they are. Most modern LLMs use it.</li>
+  </ul>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Explore the sine-wave position codes</h3>
+    <p>Each row is one position (0 at the top), each column one dimension. Red is +1, blue is −1. Click a row, or use the slider, to pick a position. The chart next to it (below on a phone) shows how similar that position's code is to every other position's.</p>
+  </div>
+  <div class="viz-grid">
+    <div class="viz-stage"><canvas id="v2-cv" role="img" aria-label="Heat-map of positional encodings: rows are positions, columns are dimensions. Left columns change quickly from row to row, right columns slowly."></canvas></div>
+    <div class="viz-stage"><svg id="v2-sim" role="img" aria-label="Line chart of the dot product between the chosen position's code and every other position's code. It peaks at the chosen position and falls off with distance."></svg></div>
+  </div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-d-label">d<sub>model</sub></span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-d-label">
+        <input type="radio" name="v2-d" id="v2-d4" value="4"><label for="v2-d4">4</label>
+        <input type="radio" name="v2-d" id="v2-d16" value="16"><label for="v2-d16">16</label>
+        <input type="radio" name="v2-d" id="v2-d64" value="64" checked><label for="v2-d64">64</label>
+        <input type="radio" name="v2-d" id="v2-d128" value="128"><label for="v2-d128">128</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v2-p">Position <span class="m">pos</span></label>
+      <input type="range" id="v2-p" min="0" max="49" step="1" value="10">
+      <output id="v2-p-out" for="v2-p"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout accent"><span class="k">First 4 values of PE(pos)</span><span class="v" id="v2-r1">—</span></div>
+    <div class="readout"><span class="k">Last 2 values</span><span class="v" id="v2-r2">—</span></div>
+    <div class="readout"><span class="k">Most similar other position</span><span class="v" id="v2-r3">—</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>The worked example.</strong> d<sub>model</sub> = 4, position 1: PE = [0.841, 0.540, 0.010, 1.000]. Now read "most similar other position": 20, not 2. With so few dimensions the code repeats.</span><button class="btn small" type="button" data-try2="ex">Set it up</button></li>
+    <li><span><strong>Fast and slow waves.</strong> d<sub>model</sub> = 64. The left columns flip colour every few rows; the right columns barely change over 50 positions.</span><button class="btn small" type="button" data-try2="waves">Set it up</button></li>
+    <li><span><strong>Neighbours look alike.</strong> Pick position 25 with d<sub>model</sub> = 128. The similarity chart peaks at 25 and falls off smoothly on both sides.</span><button class="btn small" type="button" data-try2="near">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> PE(pos, 2<i>i</i>) = sin(pos / 10000<sup>2<i>i</i>/<i>d</i></sup>), PE(pos, 2<i>i</i>+1) = cos(pos / 10000<sup>2<i>i</i>/<i>d</i></sup>), positions 0 to 49. Similarity is the dot product PE(pos) · PE(q) divided by <i>d</i>/2, so a position compared with itself scores exactly 1.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-mask">
+  <h2 id="s-mask"><span class="num">04</span>The mask: no peeking at the answer</h2>
+  <p>A decoder writes text left to right. During training it sees the whole target sentence at once, so position <i>t</i> could copy the next word straight from the input. The <span class="t">causal mask</span> stops this: every "future" score (column <i>j</i> &gt; row <i>i</i>) is set to −∞ before softmax. Since e<sup>−∞</sup> = 0, those weights become 0 and each row still sums to 1. Training stays parallel (all positions in one pass, called <span class="t">teacher forcing</span>), while generating is one token at a time. Encoders like BERT use no causal mask, only a <span class="t">padding mask</span> so that filler [PAD] tokens get zero attention.</p>
+</section>
+
+<figure class="viz" id="viz3" aria-labelledby="viz3-title">
+  <div class="viz-head">
+    <h3 id="viz3-title">See which words each word may look at</h3>
+    <p>Rows are the word doing the looking (query). Columns are the words it may look at (keys). Click a row.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v3-svg" role="img" aria-label="Square grid of allowed and blocked attention entries for a short sentence."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-green"><span class="swatch dot"></span><span class="c-muted">allowed (score kept)</span></li>
+    <li class="c-muted"><span class="swatch dot"></span><span class="c-muted">blocked (score set to −∞, weight 0)</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v3-m-label">Mask</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v3-m-label">
+        <input type="radio" name="v3-m" id="v3-m-none" value="none"><label for="v3-m-none">None (encoder)</label>
+        <input type="radio" name="v3-m" id="v3-m-causal" value="causal" checked><label for="v3-m-causal">Causal (decoder)</label>
+      </div>
+    </div>
+    <label class="switch"><input type="checkbox" id="v3-pad"> Add 2 [PAD] tokens</label>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Grid size</span><span class="v" id="v3-r1">—</span></div>
+    <div class="readout accent"><span class="k">Allowed entries</span><span class="v" id="v3-r2">—</span></div>
+    <div class="readout"><span class="k">This row may see</span><span class="v" id="v3-r3">—</span></div>
+  </div>
+  <p class="verdict" id="v3-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Producing "to".</strong> Causal mask, row "to": it may look at {we, went, to} but not {the, market}.</span><button class="btn small" type="button" data-try3="to">Set it up</button></li>
+    <li><span><strong>BERT-style.</strong> No causal mask with 2 [PAD] tokens: every real word sees every real word, and nobody looks at [PAD].</span><button class="btn small" type="button" data-try3="bert">Set it up</button></li>
+    <li><span><strong>Count the triangle.</strong> Causal mask on 5 words: 5 × 6 / 2 = 15 of the 25 entries are allowed.</span><button class="btn small" type="button" data-try3="tri">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> the sentence "we went to the market". The pattern of allowed entries in the causal mask is lower-triangular. The padding mask blocks only the [PAD] <em>columns</em> (keys); the [PAD] rows are computed and then ignored, shown dashed as "ign.".</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">05</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Transformer</dt><dd>A network built only from attention and per-token feed-forward layers, with no recurrence.</dd></div>
+    <div><dt>Self-attention</dt><dd>Every token takes a weighted average of all tokens' values, with weights from query–key matches.</dd></div>
+    <div><dt>Q, K, V</dt><dd>Three learned projections of the same token vectors: Q = XW<sub>Q</sub>, K = XW<sub>K</sub>, V = XW<sub>V</sub>.</dd></div>
+    <div><dt>Score matrix</dt><dd>QKᵀ, size n × n: how much each token matches each other token.</dd></div>
+    <div><dt>Multi-head attention</dt><dd>h smaller attentions run in parallel, joined and mixed by W<sub>O</sub>.</dd></div>
+    <div><dt>Head</dt><dd>One of the parallel attentions, with its own W<sub>Q</sub>, W<sub>K</sub>, W<sub>V</sub> of width d<sub>k</sub> = d<sub>model</sub>/h.</dd></div>
+    <div><dt>W<sub>O</sub></dt><dd>The output matrix that maps the joined heads back to width d<sub>model</sub>.</dd></div>
+    <div><dt>d<sub>model</sub></dt><dd>The width of every token vector between blocks (512 originally, 768 in BERT-base).</dd></div>
+    <div><dt>Positional encoding</dt><dd>A vector added to each token embedding so the model knows word order.</dd></div>
+    <div><dt>Permutation-equivariant</dt><dd>Shuffle the input and the output shuffles the same way: attention alone ignores order.</dd></div>
+    <div><dt>Learned position embeddings</dt><dd>A trainable max_length × d table, for example 512 × 768 (BERT, GPT).</dd></div>
+    <div><dt>RoPE</dt><dd>Rotary position embedding: rotate q and k by an angle set by position (modern LLMs).</dd></div>
+    <div><dt>Residual connection</dt><dd>Output = x + sublayer(x). Gives gradients a direct path and keeps the original information.</dd></div>
+    <div><dt>Layer normalization</dt><dd>For each token, rescale its features to mean 0 and variance 1, then apply a learned scale γ and shift β.</dd></div>
+    <div><dt>Post-LN vs Pre-LN</dt><dd>Normalize after adding (original) or before each sub-layer (GPT-2 and most modern LLMs; more stable when deep).</dd></div>
+    <div><dt>Feed-forward network (FFN)</dt><dd>A 2-layer network applied to every token separately with shared weights; d → 4d → d.</dd></div>
+    <div><dt>GELU</dt><dd>A smooth ReLU-like activation used in the FFN of BERT and GPT.</dd></div>
+    <div><dt>Transformer block / layer</dt><dd>Attention + FFN, each with residual and LayerNorm. Stacked many times.</dd></div>
+    <div><dt>Encoder</dt><dd>A stack of blocks with two-way attention.</dd></div>
+    <div><dt>Decoder</dt><dd>A stack of blocks with masked self-attention (and cross-attention if there is an encoder).</dd></div>
+    <div><dt>Cross-attention</dt><dd>Queries from the decoder, keys and values from the encoder's final output.</dd></div>
+    <div><dt>Causal mask</dt><dd>Sets future scores to −∞ before softmax so a token cannot see later tokens.</dd></div>
+    <div><dt>Padding mask</dt><dd>Gives [PAD] filler tokens zero attention.</dd></div>
+    <div><dt>Teacher forcing</dt><dd>In training, feed the true previous tokens and predict all positions in one parallel pass.</dd></div>
+    <div><dt>Encoder-only / decoder-only / encoder–decoder</dt><dd>The three families: BERT; GPT, Llama; original Transformer, T5, BART.</dd></div>
+    <div><dt>O(n²·d)</dt><dd>Self-attention's cost grows with the square of the sequence length n.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">06</span>The maths, gently</h2>
+
+  <h3>Multi-head attention</h3>
+  <div class="math left">head<sub><i>i</i></sub> = Attention(<i>X</i><i>W</i><sub>Q</sub><sup>(<i>i</i>)</sup>, <i>X</i><i>W</i><sub>K</sub><sup>(<i>i</i>)</sup>, <i>X</i><i>W</i><sub>V</sub><sup>(<i>i</i>)</sup>),&nbsp; <i>i</i> = 1 … <i>h</i><br>MultiHead(<i>X</i>) = Concat(head<sub>1</sub>, …, head<sub><i>h</i></sub>) · <i>W</i><sub>O</sub></div>
+  <dl class="where">
+    <div><dt>Attention</dt><dd>softmax(<i>Q</i><i>K</i><sup>T</sup>/√<i>d</i><sub>k</sub>) <i>V</i>, from the previous topic</dd></div>
+    <div><dt><i>W</i><sub>Q</sub><sup>(<i>i</i>)</sup></dt><dd>head <i>i</i>'s own query matrix, <i>d</i><sub>model</sub> × <i>d</i><sub>k</sub> (same for K and V)</dd></div>
+    <div><dt>Concat</dt><dd>place the <i>h</i> outputs (each <i>n</i> × <i>d</i><sub>v</sub>) side by side: <i>n</i> × <i>h</i><i>d</i><sub>v</sub></dd></div>
+    <div><dt><i>W</i><sub>O</sub></dt><dd>(<i>h</i><i>d</i><sub>v</sub>) × <i>d</i><sub>model</sub>, mapping back to the model width</dd></div>
+  </dl>
+  <p>Parameters: <i>W</i><sub>Q</sub>, <i>W</i><sub>K</sub>, <i>W</i><sub>V</sub>, <i>W</i><sub>O</sub> are each <i>d</i> × <i>d</i> overall, plus biases: <strong>4(<i>d</i><sup>2</sup> + <i>d</i>)</strong>, whatever <i>h</i> is. Small example: <i>n</i> = 3, <i>d</i> = 4, <i>h</i> = 2 gives <i>d</i><sub>k</sub> = 2, each head outputs 3 × 2, concat gives 3 × 4, and the layer has 4(16 + 4) = 80 parameters. For <i>d</i> = 768: 4 × (768<sup>2</sup> + 768) = 2,362,368.</p>
+
+  <h3>Positional encoding</h3>
+  <div class="math left">PE(pos, 2<i>i</i>) = sin(pos / 10000<sup>2<i>i</i>/<i>d</i></sup>)<br>PE(pos, 2<i>i</i>+1) = cos(pos / 10000<sup>2<i>i</i>/<i>d</i></sup>)</div>
+  <dl class="where">
+    <div><dt>pos</dt><dd>the position in the sentence: 0, 1, 2, …</dd></div>
+    <div><dt><i>i</i></dt><dd>which pair of dimensions: 0 … <i>d</i>/2 − 1. Even dimensions get sine, odd get cosine.</dd></div>
+    <div><dt><i>d</i></dt><dd><i>d</i><sub>model</sub>, the vector width</dd></div>
+  </dl>
+  <p><i>d</i> = 4, pos = 1. For <i>i</i> = 0 the divisor is 1: sin 1 = 0.841, cos 1 = 0.540. For <i>i</i> = 1 the divisor is 10000<sup>(2·1/4)</sup> = 10000<sup>0.5</sup> = 100: sin 0.01 = 0.010, cos 0.01 = 1.000. So PE(1) = [0.841, 0.540, 0.010, 1.000], and PE(0) = [0, 1, 0, 1]. Sine waves need no parameters, stay between −1 and 1, make "shift by <i>k</i>" a simple rotation (so relative positions are easy to learn), and extend to longer sentences than seen in training.</p>
+
+  <h3>The block</h3>
+  <div class="math left">Post-LN (original): <i>x</i> = LN(<i>x</i> + MHA(<i>x</i>)); &nbsp;<i>x</i> = LN(<i>x</i> + FFN(<i>x</i>))<br>Pre-LN (modern): <i>x</i> = <i>x</i> + MHA(LN(<i>x</i>)); &nbsp;<i>x</i> = <i>x</i> + FFN(LN(<i>x</i>))</div>
+  <dl class="where">
+    <div><dt>MHA</dt><dd>multi-head attention</dd></div>
+    <div><dt>LN</dt><dd>layer normalization</dd></div>
+    <div><dt><i>x</i> + …</dt><dd>the residual connection: keep the input, add the change</dd></div>
+  </dl>
+  <p>Why the order matters: modern models normalise <em>before</em> each block, because very deep stacks train more stably that way.</p>
+
+  <h3>Layer normalization</h3>
+  <div class="math">LN(<i>x</i>) = <i>γ</i> ⊙ (<i>x</i> − <i>μ</i>) / √(<i>σ</i><sup>2</sup> + <i>ε</i>) + <i>β</i></div>
+  <dl class="where">
+    <div><dt><i>μ</i>, <i>σ</i><sup>2</sup></dt><dd>the mean and variance of this one token's features</dd></div>
+    <div><dt><i>ε</i></dt><dd>a tiny constant so we never divide by zero</dd></div>
+    <div><dt><i>γ</i>, <i>β</i></dt><dd>learned scale and shift (2<i>d</i> parameters)</dd></div>
+    <div><dt>⊙</dt><dd>multiply entry by entry</dd></div>
+  </dl>
+  <p><i>x</i> = [1, 2, 3, 6]: <i>μ</i> = 3, <i>σ</i><sup>2</sup> = (4 + 1 + 0 + 9)/4 = 3.5, <i>σ</i> = 1.871, so LN(<i>x</i>) = [−1.069, −0.535, 0, 1.604] with <i>γ</i> = 1, <i>β</i> = 0. Unlike BatchNorm, it does not depend on the batch size or sequence length.</p>
+
+  <h3>Feed-forward network</h3>
+  <div class="math">FFN(<i>x</i>) = <i>W</i><sub>2</sub> · ReLU(<i>W</i><sub>1</sub><i>x</i> + <i>b</i><sub>1</sub>) + <i>b</i><sub>2</sub></div>
+  <dl class="where">
+    <div><dt><i>W</i><sub>1</sub>, <i>b</i><sub>1</sub></dt><dd>widen from <i>d</i> to <i>d</i><sub>ff</sub> ≈ 4<i>d</i> (512 → 2048)</dd></div>
+    <div><dt>ReLU</dt><dd>max(0, ·); BERT and GPT use GELU instead</dd></div>
+    <div><dt><i>W</i><sub>2</sub>, <i>b</i><sub>2</sub></dt><dd>narrow back to <i>d</i></dd></div>
+  </dl>
+  <p>Parameters: 2·<i>d</i>·<i>d</i><sub>ff</sub> + <i>d</i><sub>ff</sub> + <i>d</i>. An encoder layer is about 4<i>d</i><sup>2</sup> + 2<i>d</i><i>d</i><sub>ff</sub> ≈ 12<i>d</i><sup>2</sup>. BERT-base (<i>d</i> = 768, <i>d</i><sub>ff</sub> = 3072, 12 layers, 30,522 tokens): 12 layers × 7,087,872 = 85,054,464. Total = 23,837,184 (embeddings) + 85,054,464 (layers) + 590,592 (pooler) = <strong>109,482,240 ≈ 110M</strong>.</p>
+
+  <h3>Cost compared with RNNs</h3>
+  <p>Attention compares every word with every word. So doubling the text length makes that step 4 times bigger. An RNN only gets 2 times slower, but it must read word by word and cannot run in parallel. In attention, every word is one step away from every other word.</p>
+  <details class="more">
+  <summary>Extra: the same comparison in Big-O notation</summary>
+  <p>Big-O notation, such as O(<i>n</i><sup>2</sup>), says how the cost grows as <i>n</i> grows, ignoring constant factors.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Layer</th><th>Work per layer</th><th>Sequential steps</th><th>Longest path between two words</th></tr></thead>
+      <tbody>
+        <tr><td>Self-attention</td><td>O(<i>n</i><sup>2</sup>·<i>d</i>)</td><td>O(1)</td><td>O(1)</td></tr>
+        <tr><td>Recurrent</td><td>O(<i>n</i>·<i>d</i><sup>2</sup>)</td><td>O(<i>n</i>)</td><td>O(<i>n</i>)</td></tr>
+        <tr><td>Convolution (kernel <i>k</i>)</td><td>O(<i>k</i>·<i>n</i>·<i>d</i><sup>2</sup>)</td><td>O(1)</td><td>O(log<sub><i>k</i></sub> <i>n</i>) dilated</td></tr>
+      </tbody>
+      <caption>n = sequence length, d = width. Attention is cheaper than an RNN when n &lt; d, and every word is one step from every other. Its weakness: doubling n costs 4× in the attention table.</caption>
+    </table>
+  </div>
+  </details>
+  <p>Shapes in a batch: IDs (<i>B</i>, <i>n</i>) → embeddings (<i>B</i>, <i>n</i>, <i>d</i>) → per-head Q, K, V (<i>B</i>, <i>h</i>, <i>n</i>, <i>d</i><sub>k</sub>) → scores (<i>B</i>, <i>h</i>, <i>n</i>, <i>n</i>) → output (<i>B</i>, <i>n</i>, <i>d</i>) → word scores (<i>B</i>, <i>n</i>, <i>V</i>), where <i>B</i> is the batch size and <i>V</i> the vocabulary size.</p>
+  <div class="callout warn"><span class="callout-label">Watch out</span><p>Positional encodings are <strong>added</strong>, not concatenated. The FFN never mixes tokens. The number of attention parameters does not depend on the number of heads. The mask goes on <strong>before</strong> softmax.</p></div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">07</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>Attention(Q, K, V) = softmax(QKᵀ/√d<sub>k</sub>) V; Q, K, V are three projections of the same X.</li>
+      <li>Multi-head = h smaller attentions in parallel, concatenated, times W<sub>O</sub>; 4(d² + d) parameters whatever h is.</li>
+      <li>Block = attention + FFN, each wrapped with a residual and LayerNorm. Shapes in = shapes out, so blocks stack.</li>
+      <li>Positional encodings are added because attention ignores order.</li>
+      <li>The causal mask sets future scores to −∞ before softmax; encoders only use a padding mask.</li>
+      <li>Encoder-only (BERT), decoder-only (GPT), encoder–decoder (T5). Attention costs O(n²d).</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">08</span>Go deeper</h2>
+  <p>A full masked self-attention worked by hand, the famous 110M parameter count rebuilt line by line, every formula in one place, and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" id="ws1" role="group" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: causal (masked) self-attention on "cats chase mice"</h4>
+      <p>Same tiny model as the attention topic: <span class="m"><i>Q</i> = [[2, 1], [1, 0], [1, 1]]</span>, <span class="m"><i>K</i> = [[1, 0], [1, 1], [0, 1]]</span>, <span class="m"><i>V</i> = [[2, 1], [1, 2], [1, 1]]</span>, <span class="m"><i>d</i><sub>k</sub> = 2</span>. Now each word may only look at itself and earlier words.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="A 3 by 3 grid: rows are the word looking (cats, chase, mice), columns the word looked at. Cells above the diagonal are blocked by the mask. The numbers change as the steps go from scores to weights."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work"><i>Q</i><i>K</i><sup>T</sup> = [[2, 3, 1], [1, 1, 0], [1, 2, 1]].</div>
+          <p class="step-why">Every query is dotted with every key. Row = the word looking, column = the word looked at.</p></li>
+        <li><div class="step-work">Divide by √2 ≈ 1.414: <i>S</i> = [[1.414, 2.121, 0.707], [0.707, 0.707, 0], [0.707, 1.414, 0.707]].</div>
+          <p class="step-why">The usual scaling, so softmax does not saturate.</p></li>
+        <li><div class="step-work">Mask: set every entry with column &gt; row to −∞. Row cats keeps 1 score, chase 2, mice 3.</div>
+          <p class="step-why">A word being generated must not see words that come after it. Blocking happens on the scores, before softmax.</p></li>
+        <li><div class="step-work">Row cats: softmax(1.414, −∞, −∞) = [1, 0, 0]. Output = <i>v</i><sub>cats</sub> = [2, 1].</div>
+          <p class="step-why">e<sup>−∞</sup> = 0, so the only visible word, itself, gets all the weight.</p></li>
+        <li><div class="step-work">Row chase: e<sup>0.707</sup> = 2.028 twice, so [0.5, 0.5, 0]. Output = 0.5·[2, 1] + 0.5·[1, 2] = [1.5, 1.5].</div>
+          <p class="step-why">Two equal scores share the weight equally. The row still adds up to 1.</p></li>
+        <li><div class="step-work">Row mice: nothing is in its future, so all three scores stay. e<sup>0.707</sup> = 2.028, e<sup>1.414</sup> = 4.113, e<sup>0.707</sup> = 2.028; sum 8.169. softmax(0.707, 1.414, 0.707) = [0.248, 0.503, 0.248]. Output = 0.248·[2, 1] + 0.503·[1, 2] + 0.248·[1, 1] = [1.248, 1.503].</div>
+          <p class="step-why">The last word sees the whole sentence, so the mask changes nothing for it.</p></li>
+        <li><div class="step-work">Masked output <i>Z</i> = [[2, 1], [1.5, 1.5], [1.248, 1.503]]. Without the mask it was [[1.284, 1.576], [1.401, 1.401], [1.248, 1.503]].</div>
+          <p class="step-why">Only the rows that had a future changed. The allowed cells form a lower triangle.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: where BERT-base's 110 million parameters live</h4>
+      <p><i>d</i> = 768, <i>d</i><sub>ff</sub> = 3072, 12 layers, vocabulary <i>V</i> = 30,522, up to 512 positions.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">Embeddings: words 30,522 × 768 + positions 512 × 768 + segments 2 × 768 + LayerNorm 2 × 768 = 23,440,896 + 393,216 + 1,536 + 1,536 = 23,837,184.</div>
+          <p class="step-why">Word table, learned position table, a 2-row segment table (sentence A or B), and one LayerNorm (2 × 768).</p></li>
+        <li><div class="step-work">Attention per layer: 4 × (768<sup>2</sup> + 768) = 4 × 590,592 = 2,362,368.</div>
+          <p class="step-why"><i>W</i><sub>Q</sub>, <i>W</i><sub>K</sub>, <i>W</i><sub>V</sub>, <i>W</i><sub>O</sub>, each 768 × 768 plus a bias. The 12 heads do not change this.</p></li>
+        <li><div class="step-work">FFN per layer: 768 × 3072 + 3072 + 3072 × 768 + 768 = 4,722,432.</div>
+          <p class="step-why">Widen to 3072, then narrow back to 768, each with a bias. The FFN is two thirds of a layer.</p></li>
+        <li><div class="step-work">One layer: 2,362,368 + 1,536 + 4,722,432 + 1,536 = 7,087,872.</div>
+          <p class="step-why">Add the two LayerNorms (2 × 768 each) that wrap the two sub-layers.</p></li>
+        <li><div class="step-work">12 layers: 12 × 7,087,872 = 85,054,464.</div>
+          <p class="step-why">Every block has the same shape, so multiply.</p></li>
+        <li><div class="step-work">Pooler: 768 × 768 + 768 = 590,592.</div>
+          <p class="step-why">A final linear layer BERT uses on the [CLS] token for sentence-level tasks.</p></li>
+        <li><div class="step-work">Total = 23,837,184 + 85,054,464 + 590,592 = 109,482,240 ≈ 110M.</div>
+          <p class="step-why">Quick check: 12 × 12 × 768<sup>2</sup> ≈ 85M for the layers, plus about 24M of embeddings.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws3-title">
+    <div class="stepper-head">
+      <h4 id="ws3-title">Example 3: a position vector and a LayerNorm</h4>
+      <p><i>d</i> = 4. Positional encoding at pos = 1, then LayerNorm of <i>x</i> = [1, 2, 3, 6] with <i>γ</i> = 1, <i>β</i> = 0.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">Pair <i>i</i> = 0: divisor 10000<sup>0</sup> = 1. sin(1) = 0.841, cos(1) = 0.540.</div>
+          <p class="step-why">The first pair of dimensions uses the fastest wave.</p></li>
+        <li><div class="step-work">Pair <i>i</i> = 1: divisor 10000<sup>(2·1/4)</sup> = 10000<sup>0.5</sup> = √10000 = 100. sin(0.01) = 0.010, cos(0.01) = 1.000.</div>
+          <p class="step-why">The second pair uses a wave 100 times slower, so it barely moves between positions 0 and 1.</p></li>
+        <li><div class="step-work">PE(1) = [0.841, 0.540, 0.010, 1.000]; PE(0) = [0, 1, 0, 1].</div>
+          <p class="step-why">This vector is <strong>added</strong> to the token's embedding, so the width stays <i>d</i>.</p></li>
+        <li><div class="step-work">LayerNorm: <i>μ</i> = (1 + 2 + 3 + 6)/4 = 3; <i>σ</i><sup>2</sup> = (4 + 1 + 0 + 9)/4 = 3.5; <i>σ</i> = 1.871.</div>
+          <p class="step-why">Mean and spread of this one token's four features. No other token or batch is involved.</p></li>
+        <li><div class="step-work">(<i>x</i> − 3)/1.871 = [−1.069, −0.535, 0, 1.604].</div>
+          <p class="step-why">Now the features have mean 0 and variance 1. <i>γ</i> and <i>β</i> would then rescale and shift them.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Scaled dot-product attention</h4>
+      <div class="math">Attention(<i>Q</i>, <i>K</i>, <i>V</i>) = softmax(<i>Q</i><i>K</i><sup>T</sup> / √<i>d</i><sub>k</sub> + <i>M</i>) <i>V</i></div>
+      <dl class="where">
+        <div><dt><i>Q</i>, <i>K</i>, <i>V</i></dt><dd><i>X</i><i>W</i><sub>Q</sub>, <i>X</i><i>W</i><sub>K</sub>, <i>X</i><i>W</i><sub>V</sub></dd></div>
+        <div><dt><i>M</i></dt><dd>mask: 0 where allowed, −∞ where blocked (all 0 in an encoder)</dd></div>
+        <div><dt><i>d</i><sub>k</sub></dt><dd>per-head query and key length</dd></div>
+      </dl>
+      <p class="use-when">you compute one attention head, with or without a causal mask (Example 1).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Multi-head attention</h4>
+      <div class="math left">head<sub><i>i</i></sub> = Attention(<i>X</i><i>W</i><sub>Q</sub><sup>(<i>i</i>)</sup>, <i>X</i><i>W</i><sub>K</sub><sup>(<i>i</i>)</sup>, <i>X</i><i>W</i><sub>V</sub><sup>(<i>i</i>)</sup>)<br>MultiHead(<i>X</i>) = Concat(head<sub>1</sub>, …, head<sub><i>h</i></sub>) <i>W</i><sub>O</sub></div>
+      <dl class="where">
+        <div><dt><i>h</i></dt><dd>number of heads; <i>d</i><sub>k</sub> = <i>d</i><sub>model</sub> / <i>h</i></dd></div>
+        <div><dt><i>W</i><sub>O</sub></dt><dd>(<i>h</i><i>d</i><sub>v</sub>) × <i>d</i><sub>model</sub>, mixes the joined heads</dd></div>
+      </dl>
+      <p class="use-when">you need several kinds of relation at once (pronoun → noun, verb → subject, neighbours).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Attention parameter count</h4>
+      <div class="math">4(<i>d</i><sup>2</sup> + <i>d</i>)</div>
+      <dl class="where">
+        <div><dt><i>d</i></dt><dd><i>d</i><sub>model</sub>; the 4 is for <i>W</i><sub>Q</sub>, <i>W</i><sub>K</sub>, <i>W</i><sub>V</sub>, <i>W</i><sub>O</sub></dd></div>
+      </dl>
+      <p class="use-when">you size an attention layer: 80 for <i>d</i> = 4, 2,362,368 for <i>d</i> = 768, whatever <i>h</i> is.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Sinusoidal positional encoding</h4>
+      <div class="math left">PE(pos, 2<i>i</i>) = sin(pos / 10000<sup>2<i>i</i>/<i>d</i></sup>)<br>PE(pos, 2<i>i</i>+1) = cos(pos / 10000<sup>2<i>i</i>/<i>d</i></sup>)</div>
+      <dl class="where">
+        <div><dt>pos</dt><dd>position 0, 1, 2, …</dd></div>
+        <div><dt><i>i</i></dt><dd>dimension pair, 0 … <i>d</i>/2 − 1</dd></div>
+      </dl>
+      <p class="use-when">you need word order without learned parameters (Example 3).</p>
+    </li>
+    <li class="formula-card">
+      <h4>The block (two orders)</h4>
+      <div class="math left">Post-LN: <i>x</i> = LN(<i>x</i> + MHA(<i>x</i>)); <i>x</i> = LN(<i>x</i> + FFN(<i>x</i>))<br>Pre-LN: <i>x</i> = <i>x</i> + MHA(LN(<i>x</i>)); <i>x</i> = <i>x</i> + FFN(LN(<i>x</i>))</div>
+      <dl class="where">
+        <div><dt>MHA</dt><dd>multi-head attention</dd></div>
+        <div><dt>LN</dt><dd>layer normalization</dd></div>
+        <div><dt><i>x</i> + …</dt><dd>residual: keep the input, add the change</dd></div>
+      </dl>
+      <p class="use-when">you draw one layer; modern deep models use Pre-LN because it trains more stably.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Layer normalization</h4>
+      <div class="math">LN(<i>x</i>) = <i>γ</i> ⊙ (<i>x</i> − <i>μ</i>) / √(<i>σ</i><sup>2</sup> + <i>ε</i>) + <i>β</i></div>
+      <dl class="where">
+        <div><dt><i>μ</i>, <i>σ</i><sup>2</sup></dt><dd>mean and variance of one token's features</dd></div>
+        <div><dt><i>γ</i>, <i>β</i></dt><dd>learned scale and shift (2<i>d</i> parameters)</dd></div>
+        <div><dt><i>ε</i></dt><dd>tiny constant</dd></div>
+      </dl>
+      <p class="use-when">you keep each token's features on a standard scale, independent of batch size.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Feed-forward network</h4>
+      <div class="math">FFN(<i>x</i>) = <i>W</i><sub>2</sub> ReLU(<i>W</i><sub>1</sub><i>x</i> + <i>b</i><sub>1</sub>) + <i>b</i><sub>2</sub><span class="eq-note">parameters 2<i>d</i><i>d</i><sub>ff</sub> + <i>d</i><sub>ff</sub> + <i>d</i></span></div>
+      <dl class="where">
+        <div><dt><i>W</i><sub>1</sub></dt><dd>widens <i>d</i> → <i>d</i><sub>ff</sub> ≈ 4<i>d</i></dd></div>
+        <div><dt><i>W</i><sub>2</sub></dt><dd>narrows back to <i>d</i></dd></div>
+      </dl>
+      <p class="use-when">each token "thinks alone" after attention; it never mixes tokens.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Encoder layer size</h4>
+      <div class="math">≈ 4<i>d</i><sup>2</sup> + 2<i>d</i><i>d</i><sub>ff</sub> ≈ 12<i>d</i><sup>2</sup></div>
+      <dl class="where">
+        <div><dt><i>d</i><sub>ff</sub> = 4<i>d</i></dt><dd>the usual choice, which turns 2<i>d</i><i>d</i><sub>ff</sub> into 8<i>d</i><sup>2</sup></dd></div>
+      </dl>
+      <p class="use-when">you estimate a model's size in your head (Example 2).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Cost of attention</h4>
+      <div class="math">work per layer ∝ <i>n</i><sup>2</sup><i>d</i></div>
+      <dl class="where">
+        <div><dt><i>n</i></dt><dd>number of tokens</dd></div>
+        <div><dt><i>d</i></dt><dd>model width</dd></div>
+      </dl>
+      <p class="use-when">you ask what longer inputs cost: double <i>n</i>, four times the attention work.</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Twice the text, twice the cost"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Attention cost grows in step with the length of the input.</p></div>
+        <div class="mistake-right"><p>Every token is compared with every token, so the score table has <i>n</i><sup>2</sup> cells. 4 tokens: 16 cells. 8 tokens: 64 cells, four times as many.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="A 4 by 4 grid of 16 cells next to an 8 by 8 grid of 64 cells."></svg>
+        <figcaption>Doubling <i>n</i> from 4 to 8 makes the attention table four times bigger.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"Position vectors are glued on the end"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Concatenate the position vector to the embedding, making it longer.</p></div>
+        <div class="mistake-right"><p>It is <strong>added</strong>, entry by entry. Both are <i>d</i><sub>model</sub> long and the sum is still <i>d</i><sub>model</sub> long.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"More heads, more parameters"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Going from 8 heads to 16 doubles the attention weights.</p></div>
+        <div class="mistake-right"><p>Each head shrinks to <i>d</i>/<i>h</i>. The total stays 4(<i>d</i><sup>2</sup> + <i>d</i>): 2,362,368 for <i>d</i> = 768 with 1, 12 or 16 heads.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"The feed-forward layer mixes words"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>The FFN combines information from neighbouring tokens.</p></div>
+        <div class="mistake-right"><p>The FFN runs on each token separately with the same weights. Tokens only exchange information in attention.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"BERT needs a causal mask too"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Every Transformer hides the future.</p></div>
+        <div class="mistake-right"><p>Only decoders that generate left to right (GPT) use the causal mask. Encoders such as BERT see both sides and only mask [PAD] tokens.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="tokenization-decoding.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Tokenization &amp; decoding</span><span class="lead-why">What goes in (tokens) and how the final softmax turns into text, one token at a time.</span></a></li>
+    <li><a class="lead-card" href="pretraining-finetuning.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Pretraining (BERT/GPT/T5), finetuning &amp; LoRA</span><span class="lead-why">How encoder-only, decoder-only and encoder–decoder Transformers are trained on huge text.</span></a></li>
+    <li><a class="lead-card" href="regularization-normalization.html"><span class="lead-kicker">Look back</span><span class="lead-title">Regularization, dropout &amp; normalization</span><span class="lead-why">LayerNorm compared with BatchNorm, and why residual paths help deep networks train.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="attention.html"><small>← Previous</small><span class="title">Attention: queries, keys, values</span></a>
+  <a class="next" href="tokenization-decoding.html"><small>Next →</small><span class="title">Tokenization &amp; decoding</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  function fmtInt(n) { return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+
+  /* ================= VIZ 1: architecture ================= */
+  var svg1 = V.$('#v1-svg');
+  V.attr(svg1, { viewBox: '0 0 640 600' });
+  var s1 = { fam: 'ed', d: 512, h: 8, n: 10, sel: 'mha' };
+  var HEADS = [1, 2, 8, 12];
+  // parts: id, side, label, y (top), kind
+  var BW = 220, EX = 40, DX = 380, BH = 34;
+  var PARTS = [
+    { id: 'emb', side: 'e', y: 510, label: 'Input embedding' },
+    { id: 'pe', side: 'e', y: 462, label: '+ Positional encoding', round: true },
+    { id: 'mha', side: 'e', y: 380, label: 'Self-attention' },
+    { id: 'an', side: 'e', y: 336, label: 'Add & Norm' },
+    { id: 'ffn', side: 'e', y: 266, label: 'Feed-forward' },
+    { id: 'an2', side: 'e', y: 222, label: 'Add & Norm', info: 'an' },
+    { id: 'demb', side: 'd', y: 510, label: 'Output embedding', info: 'emb' },
+    { id: 'dpe', side: 'd', y: 462, label: '+ Positional encoding', round: true, info: 'pe' },
+    { id: 'mmha', side: 'd', y: 400, label: 'Masked self-attention' },
+    { id: 'dan1', side: 'd', y: 358, label: 'Add & Norm', info: 'an' },
+    { id: 'xatt', side: 'd', y: 300, label: 'Cross-attention' },
+    { id: 'dan2', side: 'd', y: 258, label: 'Add & Norm', info: 'an' },
+    { id: 'dffn', side: 'd', y: 200, label: 'Feed-forward', info: 'ffn' },
+    { id: 'dan3', side: 'd', y: 158, label: 'Add & Norm', info: 'an' },
+    { id: 'lin', side: 'd', y: 70, label: 'Linear + softmax' }
+  ];
+  var INFO = {
+    emb: ['Embedding', 'Each token ID picks its row of the embedding table. Encoder and decoder each have one (they can be shared).', function (d, h, n) { return 'IDs (n) → vectors n × d = ' + n + ' × ' + d; }],
+    pe: ['Positional encoding (added)', 'A vector the same size as the embedding is added to each token so the model knows word order. Original: sine waves, no parameters. BERT and GPT learn a table instead; modern LLMs use RoPE.', function (d, h, n) { return n + ' × ' + d + '  +  ' + n + ' × ' + d + '  =  ' + n + ' × ' + d; }],
+    mha: ['Multi-head self-attention', 'Every token looks at every token. h heads run side by side, each with queries, keys and values of size d/h, then they are concatenated and multiplied by W_O. "Talk to the other tokens."', function (d, h, n) { return 'in ' + n + ' × ' + d + ' → ' + h + ' heads of ' + n + ' × ' + (d / h) + ' → concat ' + n + ' × ' + d + ' → out ' + n + ' × ' + d; }],
+    an: ['Add & Norm', 'Add the sub-layer\'s input back to its output (residual connection), then LayerNorm each token\'s features to mean 0, variance 1, with learned γ and β. Gives gradients a short path through deep stacks.', function (d, h, n) { return 'LN(x + sublayer(x)): ' + n + ' × ' + d + ', 2d = ' + fmtInt(2 * d) + ' parameters'; }],
+    ffn: ['Position-wise feed-forward', 'The same 2-layer network applied to each token on its own: widen to d_ff = 4d, ReLU (GELU in BERT/GPT), narrow back to d. Tokens do not exchange information here. "Think about what you heard."', function (d, h, n) { return n + ' × ' + d + ' → ' + n + ' × ' + (4 * d) + ' → ' + n + ' × ' + d; }],
+    mmha: ['Masked self-attention', 'Like self-attention, but scores for later positions are set to −∞ before softmax, so a token can only look at itself and earlier tokens. This lets training predict every position at once without cheating.', function (d, h, n) { return 'score table ' + n + ' × ' + n + ' per head, upper triangle blocked'; }],
+    xatt: ['Cross-attention', 'Queries come from the decoder; keys and values come from the encoder\'s final output (fed to every decoder layer). This is how the output looks at the input, as in seq2seq attention.', function (d, h, n) { return 'Q from decoder (m × ' + d + '), K, V from encoder (' + n + ' × ' + d + ') → scores m × ' + n; }],
+    lin: ['Linear + softmax', 'A final linear layer turns each position\'s vector into one score per vocabulary word; softmax turns the scores into next-word probabilities.', function (d, h, n) { return n + ' × ' + d + ' → ' + n + ' × V (vocabulary size)'; }]
+  };
+  var partEls = {};
+  function used(p) {
+    if (s1.fam === 'ed') return true;
+    if (s1.fam === 'e') return p.side === 'e';
+    return p.side === 'd' && p.id !== 'xatt' && p.id !== 'dan2';
+  }
+  function build1() {
+    V.clear(svg1);
+    var g = V.svg('g', {}, svg1);
+    var arr = V.arrowMarker(svg1, 'ink2', 6);
+    // stack frames
+    V.svg('rect', { x: EX - 14, y: 206, width: BW + 48, height: 214, rx: 8, 'class': 'f-none s-line', 'stroke-dasharray': '4 4' }, g);
+    V.svg('text', { x: EX + BW + 34, y: 198, 'class': 'lbl-muted', 'text-anchor': 'end', text: 'N×' }, g);
+    V.svg('rect', { x: DX - 14, y: 142, width: BW + 28, height: 298, rx: 8, 'class': 'f-none s-line', 'stroke-dasharray': '4 4' }, g);
+    V.svg('text', { x: DX + BW + 14, y: 134, 'class': 'lbl-muted', 'text-anchor': 'end', text: 'N×' }, g);
+    V.svg('text', { x: EX - 12, y: 198, 'class': 'lbl', 'font-weight': 600, text: 'Encoder' }, g);
+    V.svg('text', { x: DX - 12, y: 134, 'class': 'lbl', 'font-weight': 600, text: 'Decoder' }, g);
+    V.svg('text', { x: EX + BW / 2, y: 588, 'class': 'lbl-muted', 'text-anchor': 'middle', text: 'inputs' }, g);
+    V.svg('text', { x: DX + BW / 2, y: 588, 'class': 'lbl-muted', 'text-anchor': 'middle', text: 'outputs so far (shifted right)' }, g);
+    V.svg('text', { x: DX + BW / 2, y: 24, 'class': 'lbl-muted', 'text-anchor': 'middle', text: 'next-word probabilities' }, g);
+    // flow arrows
+    function vline(x, y1, y2) { V.svg('line', { x1: x, x2: x, y1: y1, y2: y2, 'class': 'edge', 'marker-end': arr }, g); }
+    var ec = EX + BW / 2, dc = DX + BW / 2;
+    vline(ec, 570, 546); vline(ec, 510, 498); vline(ec, 462, 416); vline(ec, 380, 372); vline(ec, 336, 302); vline(ec, 266, 258);
+    vline(dc, 570, 546); vline(dc, 510, 498); vline(dc, 462, 436); vline(dc, 400, 394); vline(dc, 358, 336); vline(dc, 300, 294); vline(dc, 258, 236); vline(dc, 200, 194); vline(dc, 158, 106); vline(dc, 70, 36);
+    // residual skips (encoder)
+    V.svg('path', { d: 'M' + (EX + BW / 2) + ',440 H' + (EX + BW + 20) + ' V353 H' + (EX + BW + 2), 'class': 'edge', 'stroke-dasharray': '3 3', 'marker-end': arr }, g);
+    V.svg('path', { d: 'M' + (EX + BW / 2) + ',318 H' + (EX + BW + 20) + ' V239 H' + (EX + BW + 2), 'class': 'edge', 'stroke-dasharray': '3 3', 'marker-end': arr }, g);
+    // encoder output to cross attention
+    if (s1.fam === 'ed') V.svg('path', { d: 'M' + ec + ',222 V170 H' + (DX - 30) + ' V317 H' + (DX - 2), 'class': 'curve thin s-violet', 'marker-end': V.arrowMarker(svg1, 'violet', 6) }, g);
+    if (s1.fam === 'ed') V.svg('text', { x: (ec + DX) / 2 + 10, y: 164, 'class': 'ann', 'text-anchor': 'middle', text: 'K, V from encoder' }, g);
+    PARTS.forEach(function (p) {
+      var x = p.side === 'e' ? EX : DX, on = used(p);
+      var pg = V.svg('g', { 'class': 'part' + (on ? '' : ' off'), tabindex: on ? 0 : -1, role: 'button', 'aria-label': p.label + (on ? '' : ' (not used in this family)') }, g);
+      var key = p.info || p.id, focal = key === s1.sel;
+      var kind = key === 'mha' || key === 'mmha' || key === 'xatt' ? 'fs-blue s-blue' : key === 'ffn' ? 'fs-violet s-violet' : key === 'an' ? 'fs-green s-green' : 'node';
+      V.svg('rect', { x: x, y: p.y, width: BW, height: BH, rx: p.round ? 17 : 6, 'class': focal ? 'node focal' : kind, 'stroke-width': focal ? 2 : 1 }, pg);
+      V.svg('text', { x: x + BW / 2, y: p.y + 22, 'text-anchor': 'middle', 'class': 'lbl', text: p.label }, pg);
+      if (on) {
+        pg.addEventListener('click', function () { s1.sel = key; build1(); info1(); });
+        pg.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); s1.sel = key; build1(); info1(); var el = V.$('[aria-label="' + p.label + '"]', svg1); if (el) el.focus(); } });
+      }
+      partEls[p.id] = pg;
+    });
+  }
+  function info1() {
+    var I = INFO[s1.sel], d = s1.d, h = s1.h, n = s1.n;
+    var el = V.$('#v1-info');
+    V.clear(el);
+    V.el('h4', { text: I[0] }, el);
+    V.el('p', { text: I[1] }, el);
+    V.el('p', { 'class': 'shape', text: 'Shapes: ' + I[2](d, h, n) }, el);
+  }
+  function calc1() {
+    var d = s1.d, h = s1.h, n = s1.n, dff = 4 * d;
+    var pa = 4 * (d * d + d), pf = 2 * d * dff + dff + d, pl = pa + pf + 4 * d;
+    V.text('#v1-dk', d % h === 0 ? String(d / h) : V.fmt(d / h, 2) + ' (not whole!)');
+    V.text('#v1-dff', fmtInt(dff));
+    V.text('#v1-pa', fmtInt(pa));
+    V.text('#v1-pf', fmtInt(pf));
+    V.text('#v1-pl', fmtInt(pl));
+    V.text('#v1-nn', fmtInt(n * n));
+    var el = V.$('#v1-verdict');
+    var fam = { ed: 'Encoder–decoder (original Transformer, T5, BART): both stacks, joined by cross-attention.', e: 'Encoder-only (BERT): two-way attention, no decoder, so no text generation.', d: 'Decoder-only (GPT, Llama): masked self-attention only. No encoder, so no cross-attention.' }[s1.fam];
+    el.className = 'verdict' + (d % h ? ' bad' : '');
+    V.text(el, d % h ? 'd = ' + d + ' does not split evenly into ' + h + ' heads. Real models choose h so that d/h is a whole number.' : fam);
+    info1();
+  }
+  var fam1 = V.bindRadios('v1-fam', function (v) { s1.fam = v; if (v === 'e' && ['mmha', 'xatt', 'lin'].indexOf(s1.sel) >= 0) s1.sel = 'mha'; if (v === 'd' && s1.sel === 'xatt') s1.sel = 'mmha'; build1(); calc1(); });
+  var d1 = V.bindRadios('v1-d', function (v) { s1.d = +v; calc1(); });
+  var h1 = V.bindSlider('#v1-h', { out: '#v1-h-out', fmt: function (v) { return String(HEADS[v]); }, onInput: function (v) { s1.h = HEADS[v]; calc1(); } });
+  var n1 = V.bindSlider('#v1-n', { out: '#v1-n-out', fmt: function (v) { return String(v); }, onInput: function (v) { s1.n = v; calc1(); } });
+  var TRY1 = {
+    heads: { fam: 'ed', d: 512, h: 0, n: 10, sel: 'mha' },
+    bert: { fam: 'e', d: 768, h: 3, n: 128, sel: 'mha' },
+    gpt: { fam: 'd', d: 768, h: 3, n: 10, sel: 'mmha' },
+    quad: { fam: 'd', d: 768, h: 3, n: 1024, sel: 'mmha' }
+  };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY1[b.getAttribute('data-try')];
+      fam1.set(p.fam, true); s1.fam = p.fam;
+      d1.set(String(p.d), true); s1.d = p.d;
+      h1.set(p.h, true); s1.h = HEADS[p.h];
+      n1.set(p.n, true); s1.n = p.n;
+      s1.sel = p.sel;
+      build1(); calc1();
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  build1(); calc1();
+
+  /* ================= VIZ 2: positional encoding ================= */
+  var NP = 50;
+  var cv = V.$('#v2-cv'), CW = 360, CH = 400;
+  var s2 = { d: 64, p: 10 };
+  function PE(pos, d) {
+    var out = [];
+    for (var j = 0; j < d; j++) { var i = Math.floor(j / 2), a = pos / Math.pow(10000, 2 * i / d); out.push(j % 2 ? Math.cos(a) : Math.sin(a)); }
+    return out;
+  }
+  var simSvg = V.$('#v2-sim');
+  var PS = V.plot(simSvg, { w: 360, h: 400, m: { t: 24, r: 12, b: 40, l: 40 }, x: [0, NP - 1], y: [-0.4, 1] });
+  V.axes(PS.layer('axes', true), PS.xs, PS.ys, { xTicks: 5, yTicks: 5, xLabel: 'other position', yLabel: 'similarity' });
+  var simPath = V.svg('path', { 'class': 'curve s-blue' }, PS.layer('c'));
+  var simMark = V.svg('line', { 'class': 'leader' }, PS.layer('m'));
+  var simDot = V.svg('circle', { r: 6, 'class': 'f-accent' }, PS.layer('d'));
+  function draw2() {
+    var d = s2.d, C = V.colors();
+    var ctx = V.canvas(cv, CW, CH);
+    var x0 = 34, y0 = 20, w = CW - x0 - 6, h = CH - y0 - 24;
+    ctx.fillStyle = C.surface; ctx.fillRect(0, 0, CW, CH);
+    var cw = w / d, ch = h / NP;
+    for (var p = 0; p < NP; p++) {
+      var row = PE(p, d);
+      for (var j = 0; j < d; j++) {
+        var v = row[j];
+        ctx.fillStyle = v >= 0 ? V.mix(C.surface, C.red, v) : V.mix(C.surface, C.blue, -v);
+        ctx.fillRect(x0 + j * cw, y0 + p * ch, Math.ceil(cw), Math.ceil(ch));
+      }
+    }
+    ctx.strokeStyle = C.accent; ctx.lineWidth = 2;
+    ctx.strokeRect(x0 - 1, y0 + s2.p * ch - 1, w + 2, ch + 2);
+    ctx.fillStyle = C.muted; ctx.font = '11px ' + getComputedStyle(document.body).fontFamily;
+    ctx.textAlign = 'right';
+    [0, 10, 20, 30, 40, 49].forEach(function (p) { ctx.fillText(String(p), x0 - 4, y0 + p * ch + ch / 2 + 4); });
+    ctx.textAlign = 'left'; ctx.fillText('dim 0', x0, y0 - 6);
+    ctx.textAlign = 'right'; ctx.fillText('dim ' + (d - 1), x0 + w, y0 - 6);
+    ctx.textAlign = 'center'; ctx.fillText('dimension →', x0 + w / 2, CH - 6);
+    // similarity
+    var me = PE(s2.p, d), sims = [];
+    for (var q = 0; q < NP; q++) sims.push(V.vec.dot(me, PE(q, d)) / (d / 2));
+    simPath.setAttribute('d', V.path(sims.map(function (v, q) { return [PS.xs(q), PS.ys(v)]; })));
+    V.attr(simMark, { x1: PS.xs(s2.p), x2: PS.xs(s2.p), y1: PS.y0, y2: PS.y1 });
+    V.attr(simDot, { cx: PS.xs(s2.p), cy: PS.ys(sims[s2.p]) });
+    var best = -1, bv = -Infinity;
+    sims.forEach(function (v, q) { if (q !== s2.p && v > bv) { bv = v; best = q; } });
+    V.text('#v2-r1', '[' + me.slice(0, 4).map(function (v) { return V.fmt(v, 3); }).join(', ') + ']');
+    V.text('#v2-r2', '[' + me.slice(-2).map(function (v) { return V.fmt(v, 3); }).join(', ') + ']');
+    V.text('#v2-r3', best + ' (' + V.fmt(bv, 3) + ')');
+    if (Math.abs(best - s2.p) > 1) V.text('#v2-verdict', 'With only ' + d + ' dimensions the code repeats: position ' + best + ' looks almost like position ' + s2.p + ' (similarity ' + V.fmt(bv, 3) + '). More dimensions (try 128) fix this, because the slow waves tell far-apart positions apart.');
+    else V.text('#v2-verdict', 'Dimension 0 repeats every 2π ≈ 6.3 positions. The last pair of dimensions changes so slowly that over 50 positions it barely moves. Every position gets a unique mix, and close positions get similar codes.');
+  }
+  var d2 = V.bindRadios('v2-d', function (v) { s2.d = +v; draw2(); });
+  var p2 = V.bindSlider('#v2-p', { out: '#v2-p-out', fmt: function (v) { return String(v); }, onInput: function (v) { s2.p = v; draw2(); } });
+  cv.addEventListener('pointerdown', function (e) {
+    var pt = V.canvasPoint(cv, e, CW, CH);
+    var p = Math.floor((pt.y - 20) / ((CH - 44) / NP));
+    if (p >= 0 && p < NP) p2.set(p);
+  });
+  V.onTheme(draw2);
+  var TRY2 = { ex: [4, 1], waves: [64, 10], near: [128, 25] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () { var t = TRY2[b.getAttribute('data-try2')]; d2.set(String(t[0]), true); s2.d = t[0]; p2.set(t[1]); });
+  });
+  draw2();
+
+  /* ================= VIZ 3: masks ================= */
+  var svg3 = V.$('#v3-svg');
+  var s3 = { mode: 'causal', pad: false, row: 2 };
+  function draw3() {
+    var toks = ['we', 'went', 'to', 'the', 'market'].concat(s3.pad ? ['[PAD]', '[PAD]'] : []);
+    var n = toks.length, real = 5, cell = 52, x0 = 110, y0 = 64;
+    if (s3.row >= n) s3.row = 0;
+    V.attr(svg3, { viewBox: '0 0 ' + (x0 + n * cell + 12) + ' ' + (y0 + n * cell + 12) });
+    V.clear(svg3);
+    var g = V.svg('g', {}, svg3);
+    function allowed(i, j) { if (j >= real) return false; if (i >= real) return false; return s3.mode === 'none' ? true : j <= i; }
+    V.svg('text', { x: x0 + n * cell / 2, y: 18, 'text-anchor': 'middle', 'class': 'lbl-muted', text: 'keys (looked at) →' }, g);
+    toks.forEach(function (t, j) { V.svg('text', { x: x0 + j * cell + cell / 2, y: y0 - 10, 'text-anchor': 'middle', 'class': 'lbl-sm', text: t }, g); });
+    var cnt = 0;
+    for (var i = 0; i < n; i++) {
+      var rg = V.svg('g', { 'class': 'cell', tabindex: 0, role: 'button', 'aria-label': 'Row ' + toks[i] }, g);
+      V.svg('text', { x: x0 - 10, y: y0 + i * cell + cell / 2 + 5, 'text-anchor': 'end', 'class': 'lbl', 'font-weight': i === s3.row ? 700 : null, text: toks[i] }, rg);
+      for (var j = 0; j < n; j++) {
+        var ok = allowed(i, j); if (ok) cnt++;
+        var ign = i >= real && j < real;
+        V.svg('rect', { x: x0 + j * cell + 2, y: y0 + i * cell + 2, width: cell - 4, height: cell - 4, rx: 4, 'class': ok ? 'fs-green s-green' : 'node soft', 'stroke-dasharray': ign ? '3 3' : null }, rg);
+        V.svg('text', { x: x0 + j * cell + cell / 2, y: y0 + i * cell + cell / 2 + 5, 'text-anchor': 'middle', 'class': ok ? 'lbl-sm' : (ign ? 'lbl-muted' : 'lbl-mono'), text: ok ? '✓' : (ign ? 'ign.' : '−∞') }, rg);
+      }
+      (function (ii) {
+        rg.addEventListener('click', function () { s3.row = ii; draw3(); });
+        rg.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); s3.row = ii; draw3(); var el = V.$$('.cell', svg3)[ii]; if (el) el.focus(); } });
+      })(i);
+    }
+    V.svg('rect', { x: x0, y: y0 + s3.row * cell, width: n * cell, height: cell, rx: 4, 'class': 'f-none s-accent', 'stroke-width': 2.5 }, g);
+    V.svg('text', { x: 8, y: 18, 'class': 'lbl-muted', text: '↓ queries' }, g);
+    var sees = toks.filter(function (_, j) { return allowed(s3.row, j); });
+    V.text('#v3-r1', n + ' × ' + n + ' = ' + n * n);
+    V.text('#v3-r2', String(cnt));
+    V.text('#v3-r3', s3.row >= real ? 'computed, then ignored' : (sees.length ? '{' + sees.join(', ') + '}' : 'nothing'));
+    var t = toks[s3.row], el = V.$('#v3-verdict');
+    if (s3.row >= real) V.text(el, '[PAD] is filler to make sentences the same length. The padding mask blocks the [PAD] columns, so no real word looks at it. The [PAD] row itself is still computed, but its output is thrown away (marked "ign.").');
+    else if (s3.mode === 'causal') V.text(el, 'When working on "' + t + '", the decoder may use only words up to and including itself. Future words would give away the answer.');
+    else V.text(el, '"' + t + '" sees the whole sentence, left and right. This two-way view is why BERT is good at understanding but cannot easily generate.');
+  }
+  var m3 = V.bindRadios('v3-m', function (v) { s3.mode = v; draw3(); });
+  var pd3 = V.bindCheck('#v3-pad', function (b) { s3.pad = b; draw3(); });
+  var TRY3 = { to: ['causal', false, 2], bert: ['none', true, 1], tri: ['causal', false, 4] };
+  V.$$('[data-try3]').forEach(function (b) {
+    b.addEventListener('click', function () { var p = TRY3[b.getAttribute('data-try3')]; m3.set(p[0], true); s3.mode = p[0]; pd3.set(p[1], true); s3.pad = p[1]; s3.row = p[2]; draw3(); });
+  });
+  draw3();
+})();
+/* ================= GO DEEPER: worked-example stepper and mistake picture ================= */
+(function () {
+  'use strict';
+  function softmax(z) {
+    var m = -Infinity; z.forEach(function (x) { if (x > m) m = x; });
+    var e = z.map(function (x) { return x === -Infinity ? 0 : Math.exp(x - m); }), s = V.sum(e);
+    return e.map(function (x) { return x / s; });
+  }
+  var TOK = ['cats', 'chase', 'mice'];
+  var Q = [[2, 1], [1, 0], [1, 1]], K = [[1, 0], [1, 1], [0, 1]], VV = [[2, 1], [1, 2], [1, 1]];
+  var RAW = Q.map(function (q) { return K.map(function (k) { return V.vec.dot(q, k); }); });
+  var S = RAW.map(function (r) { return r.map(function (x) { return x / Math.SQRT2; }); });
+  var SM = S.map(function (r, i) { return r.map(function (x, j) { return j > i ? -Infinity : x; }); });
+  var A = SM.map(softmax);
+  var Z = A.map(function (a) { return [0, 1].map(function (c) { return a.reduce(function (s, w, j) { return s + w * VV[j][c]; }, 0); }); });
+
+  var svg = V.$('#ws1-svg');
+  V.attr(svg, { viewBox: '0 0 320 230' });
+  var g = V.svg('g', {}, svg);
+  var cw = 48, ch = 44, x0 = 48, y0 = 40;
+  function fmt(x) { return x === -Infinity ? '−∞' : String(+x.toFixed(3)); }
+  function draw(i) {
+    V.clear(g);
+    TOK.forEach(function (t, j) {
+      V.svg('text', { x: x0 + j * cw + cw / 2, y: y0 - 10, 'text-anchor': 'middle', 'class': 'lbl-sm', text: t }, g);
+      V.svg('text', { x: x0 - 8, y: y0 + j * ch + ch / 2 + 4, 'text-anchor': 'end', 'class': 'lbl-sm', text: t }, g);
+    });
+    var M = i === 0 ? RAW : i === 1 ? S : i === 2 ? SM : null;
+    for (var r = 0; r < 3; r++) for (var c = 0; c < 3; c++) {
+      var blocked = i >= 2 && c > r;
+      var val;
+      if (M) val = M[r][c];
+      else val = (r <= i - 3 || i >= 6) ? A[r][c] : SM[r][c];
+      var isW = !M && (r <= i - 3 || i >= 6);
+      var cls = blocked ? 'f-red' : isW ? 'f-accent' : 'f-blue';
+      var op = blocked ? 0.12 : isW ? 0.15 + 0.7 * val : 0.12;
+      V.svg('rect', { x: x0 + c * cw + 1, y: y0 + r * ch + 1, width: cw - 2, height: ch - 2, rx: 3, 'class': cls, 'fill-opacity': op }, g);
+      V.svg('text', { x: x0 + c * cw + cw / 2, y: y0 + r * ch + ch / 2 + 4, 'text-anchor': 'middle', 'class': 'lbl-sm', text: blocked && isW ? '0' : fmt(val) }, g);
+    }
+    if (i >= 3) {
+      V.svg('text', { x: x0 + 3 * cw + 8, y: y0 - 10, 'class': 'lbl-sm', text: 'output' }, g);
+      for (var k = 0; k < 3; k++) if (k <= i - 3 || i >= 6) {
+        V.svg('text', { x: x0 + 3 * cw + 8, y: y0 + k * ch + ch / 2 + 4, 'class': 'lbl-mono', text: '[' + fmt(Z[k][0]) + ', ' + fmt(Z[k][1]) + ']' }, g);
+      }
+    }
+    V.svg('text', { x: x0, y: y0 + 3 * ch + 22, 'class': 'lbl-muted', text: ['raw scores QKᵀ', 'scaled by √2', 'future cells set to −∞', 'row cats: softmax', 'row chase: softmax', 'row mice: softmax', 'weights and outputs'][i] }, g);
+    var cap = i < 3 ? ['QKᵀ: 3 × 3 scores', 'S = QKᵀ / √2', 'mask: 3 cells blocked'][i] : i < 6 ? 'new ' + TOK[i - 3] + ' = [' + fmt(Z[i - 3][0]) + ', ' + fmt(Z[i - 3][1]) + ']' : 'allowed cells: lower triangle';
+    V.text('#ws1-cap', cap);
+  }
+  V.stepper('#ws1', { onStep: draw });
+
+  /* ---- Mistake picture: n x n grows fast ---- */
+  var m = V.$('#mk1-svg');
+  V.attr(m, { viewBox: '0 0 420 160' });
+  [{ n: 4, ox: 40 }, { n: 8, ox: 240 }].forEach(function (c) {
+    var size = 120 / 8;
+    for (var r = 0; r < c.n; r++) for (var q = 0; q < c.n; q++) {
+      V.svg('rect', { x: c.ox + q * size, y: 10 + r * size, width: size - 2, height: size - 2, 'class': 'f-blue', 'fill-opacity': 0.55 }, m);
+    }
+    V.svg('text', { x: c.ox + c.n * size / 2, y: 150, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'n = ' + c.n + ': ' + (c.n * c.n) + ' cells' }, m);
+  });
+})();
+</script>
+</body>
+</html>

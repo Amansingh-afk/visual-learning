@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat app · System design</title>
+<meta name="description" content="Design a chat and messaging app with 1:1 and group chats and online presence, answered as you would say it in a 45-minute system design interview: WebSockets, ordering, delivery guarantees, group fan-out, presence and trade-offs.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Chat app</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · HLD question 7 of 16</p>
+  <h1>Design a chat / messaging app</h1>
+  <p class="big-idea">Two hundred million open connections, and every message must arrive once, in order, even if the phone was offline: the design rests on <em>stateful WebSocket gateways, a per-conversation sequence number, and sync by "give me everything after seq n"</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: senior</span><span>Uses: <a href="messaging.html">message queues</a>, <a href="sharding.html">sharding</a>, <a href="replication.html">replication</a>, <a href="unique-id.html">unique IDs</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a messaging app like the ones on every phone: one-to-one chats, group chats, delivery and read receipts, and showing whether a contact is online.</p>
+    <p class="sd-q-meta">Popular because it mixes long-lived connections, ordering, offline delivery and fan-out in one product.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know how to hold and route to hundreds of millions of persistent connections (WebSockets, a session registry, stateful gateways)?</li>
+      <li>Can you guarantee ordering and no loss or duplicates across retries, reconnects and multiple devices?</li>
+      <li>Do you keep group fan-out and presence affordable instead of broadcasting everything to everyone?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before I draw anything, let me pin the features and the guarantees, because "chat" can mean many things.</p>
+      <ul class="req">
+        <li><b>F1</b> One-to-one messages, text first; images and video as attachments.</li>
+        <li><b>F2</b> Group chats up to <strong>500 members</strong>.</li>
+        <li><b>F3</b> Message states: sent (server has it), delivered (on the recipient's device), read.</li>
+        <li><b>F4</b> Presence: online now, or "last seen at"; typing indicators.</li>
+        <li><b>F5</b> Offline delivery and multiple devices per user: the history syncs to a new phone or a laptop.</li>
+        <li class="out"><b>—</b> Out of scope: voice and video calls, and the details of end-to-end encryption, though I'll say where it fits.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> <strong>500 million daily users</strong>, about 40 messages each per day.</li>
+        <li><b>N2</b> Delivery latency <strong>under 500 ms p99</strong> when both people are online.</li>
+        <li><b>N3</b> <span class="hl">Once the server says "sent", the message is never lost, never duplicated, and appears in the same order for everyone in the chat.</span></li>
+        <li><b>N4</b> Presence can be approximate: a few seconds late is fine.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>N3 is the correctness core. Stating it as one sentence gives you something to prove later.</li>
+        <li><b>Draw now</b>F1-F5 and N1-N4; draw a tick, two ticks and blue ticks next to F3.</li>
+        <li><b>Seniority signal</b>Making presence explicitly weaker than messages: different consistency for different data.</li>
+        <li><b>Common mistake</b>Forgetting multi-device; it changes the sync design completely.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>For chat, the scary number is concurrent connections, not storage. Let me do both.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Peak = 3 × average. 40% of daily users connected at peak. A message ≈ 200 B with metadata (text ≈ 100 B). On average each message is delivered to 2 devices. ≈ 10 KB of memory per idle WebSocket with tuned buffers.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Messages per day</td><td>500 M × 40</td><td>20 billion</td></tr>
+            <tr><td>Messages, peak</td><td>20 B ÷ 86,400 × 3</td><td>≈ 694,000 /s</td></tr>
+            <tr><td>Deliveries, peak</td><td>694,444 × 2</td><td>≈ 1.4 M /s</td></tr>
+            <tr><td>Concurrent connections</td><td>500 M × 40%</td><td>200 M</td></tr>
+            <tr class="total"><td>Gateway nodes</td><td>200 M ÷ 200,000 per node</td><td>1,000</td></tr>
+            <tr><td>Memory per gateway</td><td>200,000 × 10 KB</td><td>≈ 2 GB</td></tr>
+            <tr><td>Session refreshes</td><td>200 M ÷ 60 s</td><td>≈ 3.3 M /s</td></tr>
+            <tr><td>Storage per day</td><td>20 B × 200 B</td><td>4 TB</td></tr>
+            <tr><td>Hot history, 30 days × 3 replicas</td><td>4 TB × 30 × 3</td><td>360 TB</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Three conclusions. <strong>One</strong>: 1,000 gateway machines just to hold sockets, so gateways must be thin and do nothing but move bytes. <strong>Two</strong>: 694,000 writes a second of small, append-only rows read back by conversation is a textbook wide-column workload: Cassandra or ScyllaDB. <strong>Three</strong>: refreshing "who is connected where" is 3.3 million operations a second, so the session registry needs batching and its own Redis cluster of about 35 nodes.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>Connections per node and memory per connection are the numbers that size a real chat fleet.</li>
+        <li><b>Draw now</b>The table; circle 200 M connections and 1,000 gateways.</li>
+        <li><b>Seniority signal</b>Counting deliveries separately from messages, and the session-registry write rate.</li>
+        <li><b>Common mistake</b>Only computing storage. It's the least interesting number here.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The protocol</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Clients keep one <strong>WebSocket</strong> open while the app is in the foreground: HTTP polling would cost a request per user every few seconds, and the server must push. Frames are small JSON, or protobuf in production. Every client message carries a <code>client_msg_id</code> so retries are safe.</p>
+      <figure class="sd-code" data-lang="json">
+        <figcaption>WebSocket frames (client → server and server → client)</figcaption>
+        <pre><code>// client -&gt; server: send
+{ "type": "send", "conv_id": "g_19", "client_msg_id": "c-7f3a", "body": "lunch?" }
+
+// server -&gt; sender: ack = "sent" (one tick). seq is the order everyone will see.
+{ "type": "ack", "conv_id": "g_19", "client_msg_id": "c-7f3a", "seq": 1042, "ts": 1795771013380 }
+
+// server -&gt; recipients: new message
+{ "type": "msg", "conv_id": "g_19", "seq": 1042, "from": "u_ana", "body": "lunch?" }
+
+// recipient -&gt; server: delivered / read watermarks (two ticks / blue ticks)
+{ "type": "receipt", "conv_id": "g_19", "delivered_upto": 1042, "read_upto": 1040 }
+
+// on reconnect: what did I miss?
+{ "type": "sync", "cursors": { "g_19": 1037, "d_ana_ben": 88 } }</code></pre>
+      </figure>
+      <p>Plain HTTPS endpoints cover the rest: create a group, upload media (to a presigned URL), fetch older history page by page.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>The five frame types are the whole protocol; each maps to a requirement.</li>
+        <li><b>Seniority signal</b>Receipts as watermarks ("up to seq n"), not one receipt per message.</li>
+        <li><b>Common mistake</b>Long polling at this scale, or no client-side id, which makes retries create duplicates.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Schema and the choice of store</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Messages are written once, read by conversation in order, and never updated except for deletes. So: Cassandra or ScyllaDB, <strong>partitioned by conversation, clustered by sequence</strong>.</p>
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>Messages, membership and per-user state (CQL-style)</figcaption>
+        <pre><code>CREATE TABLE messages (
+  conv_id        TEXT,
+  bucket         INT,                 -- seq / 10000: keeps partitions under ~100 MB
+  seq            BIGINT,              -- per-conversation, gap-free, assigned by the server
+  sender_id      BIGINT,
+  client_msg_id  TEXT,                -- for idempotent retries
+  body           BLOB,                -- ciphertext if end-to-end encrypted
+  created_at     TIMESTAMP,
+  PRIMARY KEY ((conv_id, bucket), seq)
+) WITH CLUSTERING ORDER BY (seq DESC);
+
+CREATE TABLE members (                -- who is in a conversation
+  conv_id TEXT, user_id BIGINT, role TEXT, joined_seq BIGINT,
+  PRIMARY KEY (conv_id, user_id)
+);
+
+CREATE TABLE conversations (          -- one row per chat, written once per message
+  conv_id TEXT PRIMARY KEY, kind TEXT, last_seq BIGINT, last_activity TIMESTAMP
+);
+
+CREATE TABLE user_convs (             -- one user's chat list: written on join, read, mute
+  user_id BIGINT, conv_id TEXT, read_upto BIGINT, muted BOOLEAN,
+  PRIMARY KEY (user_id, conv_id)
+);
+-- Chat list = user_convs (a few hundred rows) + one multi-get of conversations, sorted by
+-- last_activity; unread = conversations.last_seq - read_upto, computed at read time.
+-- So a message to a 500-member group writes 1 conversations row, not 500 member rows.
+
+CREATE TABLE msg_ids (                -- durable dedupe: survives an owner failover
+  conv_id TEXT, sender_id BIGINT, client_msg_id TEXT, seq BIGINT,
+  PRIMARY KEY ((conv_id), sender_id, client_msg_id)
+) WITH default_time_to_live = 604800; -- 7 days, longer than any client retries</code></pre>
+      </figure>
+      <p>The <code>bucket</code> matters: a busy group sending messages for years would otherwise make one partition grow without limit. <code>joined_seq</code> means a new member sees history only from when they joined.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>Partition key + clustering key is the whole read pattern: "latest 50 messages of this chat" is one sequential read.</li>
+        <li><b>Draw now</b>The messages table with <code>(conv_id, bucket)</code> and <code>seq</code> underlined.</li>
+        <li><b>Seniority signal</b>Bucketing to bound partition size.</li>
+        <li><b>Common mistake</b>Partitioning by user: a group message would then be written 500 times.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>The key split is <strong>stateful gateways</strong> that only hold sockets, and <strong>stateless services</strong> that hold the logic. Let me send one message from Ana to Ben.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Chat: sending one message from Ana to Ben</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 450" role="img" aria-label="Ana's app holds a WebSocket to gateway A. Gateway A forwards the message to the chat service, which assigns a sequence number, stores it in Cassandra, acknowledges to Ana and publishes an event to Kafka. A delivery router looks up Ben's gateway in the session registry and pushes the message through gateway B to Ben's app. If Ben is offline, it sends a mobile push instead. A presence service tracks heartbeats, and media goes to object storage and a CDN.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 120)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Ana's app</text><text class="sd-ts" x="52" y="40">WebSocket</text></g>
+        <g class="sd-lb" transform="translate(160 120)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">WS gateway A</text><text class="sd-ts" x="70" y="40">200k sockets · L4 LB</text></g>
+        <g class="sd-svc focal" transform="translate(360 120)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Chat service</text><text class="sd-ts" x="70" y="40">owns conv · seq</text></g>
+        <g class="sd-store" transform="translate(560 104)"><path d="M0 10 V66 A75 10 0 0 0 150 66 V10"/><ellipse cx="75" cy="10" rx="75" ry="10"/><text class="sd-t" x="75" y="44">Messages</text><text class="sd-ts" x="75" y="60">Cassandra · by conv</text></g>
+        <path class="sd-arrow focal both" d="M120 140 H160"/>
+        <path class="sd-arrow focal" d="M300 140 H360"/>
+        <path class="sd-arrow focal" d="M500 140 H560"/>
+        <text class="sd-elabel mid" x="530" y="132">seq 1042</text>
+        <path class="sd-arrow reply" d="M360 160 H300"/>
+        <text class="sd-elabel mid" x="330" y="186">ack</text>
+        <g class="sd-num" transform="translate(140 140)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(330 140)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(530 150)"><circle r="9"/><text>3</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-queue" transform="translate(360 240)"><rect width="140" height="44" rx="6"/><line x1="112" y1="8" x2="112" y2="36"/><line x1="122" y1="8" x2="122" y2="36"/><line x1="132" y1="8" x2="132" y2="36"/><text class="sd-t" x="56" y="20">Kafka</text><text class="sd-ts" x="56" y="35">by conv_id</text></g>
+        <g class="sd-svc" transform="translate(560 236)"><rect width="150" height="52" rx="6"/><text class="sd-t" x="75" y="23">Delivery router</text><text class="sd-ts" x="75" y="40">members → gateways</text></g>
+        <g class="sd-cache" transform="translate(740 236)"><rect width="124" height="52" rx="6"/><text class="sd-t" x="62" y="23">Sessions</text><text class="sd-ts" x="62" y="40">user → gateway</text></g>
+        <g class="sd-lb" transform="translate(160 340)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">WS gateway B</text><text class="sd-ts" x="70" y="40">holds Ben's socket</text></g>
+        <g class="sd-client" transform="translate(16 340)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Ben's app</text><text class="sd-ts" x="52" y="40">online</text></g>
+        <path class="sd-arrow async" d="M430 172 V240"/>
+        <path class="sd-arrow async" d="M500 262 H560"/>
+        <path class="sd-arrow" d="M710 262 H740"/>
+        <path class="sd-arrow focal" d="M635 288 V366 H300"/>
+        <text class="sd-elabel mid" x="470" y="358">push msg to gateway B</text>
+        <path class="sd-arrow focal" d="M160 366 H120"/>
+        <g class="sd-num" transform="translate(430 206)"><circle r="9"/><text>4</text></g>
+        <g class="sd-num" transform="translate(635 320)"><circle r="9"/><text>5</text></g>
+        <g class="sd-num" transform="translate(140 366)"><circle r="9"/><text>6</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-ext" transform="translate(740 380)"><rect width="124" height="52" rx="6"/><text class="sd-t" x="62" y="23">Mobile push</text><text class="sd-ts" x="62" y="40">APNs · FCM</text></g>
+        <path class="sd-arrow async" d="M700 288 V406 H740"/>
+        <text class="sd-elabel end" x="692" y="420">offline: wake app</text>
+      </g>
+      <g data-step="4">
+        <g class="sd-cache" transform="translate(740 104)"><rect width="124" height="52" rx="6"/><text class="sd-t" x="62" y="23">Presence</text><text class="sd-ts" x="62" y="40">Redis · TTL 90 s</text></g>
+        <path class="sd-arrow async" d="M230 120 V60 H802 V104"/>
+        <text class="sd-elabel mid" x="516" y="52">connect · disconnect · heartbeat batches</text>
+      </g>
+      <g data-step="5">
+        <g class="sd-ext" transform="translate(16 236)"><rect width="124" height="48" rx="6"/><text class="sd-t" x="62" y="21">Media</text><text class="sd-ts" x="62" y="37">object store + CDN</text></g>
+        <path class="sd-arrow" d="M52 172 V236"/>
+        <path class="sd-arrow" d="M84 284 V340"/>
+        <text class="sd-elabel start" x="60" y="208">upload</text>
+        <text class="sd-elabel start" x="92" y="316">fetch</text>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Send and acknowledge"><b>Send and acknowledge.</b> (1) Ana's app sends the frame over its WebSocket. (2) Gateway A forwards it to the chat service node that owns this conversation. (3) That node assigns the next sequence number, writes the message to Cassandra at QUORUM, and acks Ana: one tick.</li>
+      <li data-title="Deliver to online members"><b>Deliver.</b> (4) The chat service publishes the message to Kafka, partitioned by conversation id. (5) A delivery router reads it, gets the members, looks up which gateway holds each member's sockets, and pushes it to those gateways. (6) Gateway B writes it to Ben's socket; Ben's app sends a delivered receipt: two ticks.</li>
+      <li data-title="Offline members"><b>Offline members.</b> If the session registry has no live socket for Ben, the router sends a mobile push through APNs or FCM. When Ben opens the app, it reconnects and syncs everything after its last sequence number.</li>
+      <li data-title="Presence"><b>Presence.</b> Gateways report connects, disconnects and batched heartbeats to a presence service backed by Redis with a 90-second TTL. Presence is pushed only to users who are looking at that contact.</li>
+      <li data-title="Media"><b>Media.</b> Photos and videos are uploaded straight to object storage, ideally encrypted on the device; the message carries only the URL and key. Recipients download through the CDN.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / reply</li><li><i class="focal"></i>message path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Why put the message in the store <em>before</em> the ack? Because "sent" must mean durable (N3). Why Kafka after? So delivery, push and search indexing are decoupled from the sender's latency. The sender's path is one network hop to the chat service and one quorum write, about 10-20 ms; the recipient gets it in about 100 ms when online.</p>
+      <p>Gateways are stateful, so they need care. Clients connect through an L4 load balancer to any gateway; on deploys we drain gateways slowly, telling clients to reconnect with jitter so 200,000 sockets don't reconnect in the same second.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>"Durable before ack, async after ack" is the sentence that proves N3.</li>
+        <li><b>Draw now</b>Ana on the left top, Ben on the left bottom, the loop through the services on the right. Number 1 to 6.</li>
+        <li><b>Seniority signal</b>Graceful gateway drains with jittered reconnects.</li>
+        <li><b>Common mistake</b>Gateways talking to each other directly in a mesh; route through the registry instead.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The hard parts are <strong>ordering and exactly-once display</strong>, <strong>group fan-out</strong>, and <strong>presence at scale</strong>. Ordering first, since it's the correctness core.</p>
+      <h3>Deep dive A: ordering, no loss, no duplicates</h3>
+      <p>Clocks can't order messages: Ana's and Ben's phones disagree, and two server nodes disagree. So each conversation gets a <strong>gap-free sequence number from a single owner</strong>. Conversations are assigned to chat-service nodes by consistent hashing on the conversation id, with a lease so only one node owns a conversation at a time. The owner keeps the last seq in memory, and on takeover it reads the highest seq from the store first. Two owners at once is prevented twice: the owner fences itself before its lease runs out, and the message insert is conditional (<code>IF NOT EXISTS</code> on the seq row, a Cassandra lightweight transaction), so a stale owner that reuses a seq fails instead of overwriting. That costs about 4 round trips, a few milliseconds per send, which a chat message can afford.</p>
+      <p>Then three rules give "once, in order":</p>
+      <ol>
+        <li><strong>Idempotent send.</strong> The client retries until it gets an ack. The owner writes a durable dedupe row <code>(conv_id, sender, client_msg_id) → seq</code> (7-day TTL) before the message, and returns the existing seq for a duplicate. Because the row is in the store, not only in memory, a retry that reaches a new owner after a failover still gets the same seq.</li>
+        <li><strong>A failed write keeps its seq.</strong> If the quorum write of seq N times out, the owner retries N; it never skips to N+1, or the "gap-free" sequence would get a hole that clients keep re-syncing for.</li>
+        <li><strong>At-least-once delivery, dedupe on the device.</strong> Gateways and routers may deliver twice; the app ignores a seq it already has.</li>
+        <li><strong>Gaps trigger a sync.</strong> If the app has seq 1040 and receives 1042, it asks for "everything after 1040". On reconnect it sends its cursor for each conversation. Because seq is gap-free, the device always knows if it's missing something.</li>
+      </ol>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>chat_core.py · runnable: <code>python3 chat_core.py</code></figcaption>
+        <pre><code>"""Chat core: per-conversation sequence numbers, idempotent sends,
+fan-out to online sessions, offline push, sync by cursor, read watermarks."""
+from __future__ import annotations
+
+import threading
+import time
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class Message:
+    conv_id: str
+    seq: int                      # assigned by the server, gap-free per conversation
+    sender: str
+    client_msg_id: str            # generated on the device; makes retries safe
+    body: str
+    server_ts: float
+
+
+@dataclass
+class Conversation:
+    conv_id: str
+    members: set[str]
+    log: list[Message] = field(default_factory=list)
+    by_client_id: dict[tuple[str, str], Message] = field(default_factory=dict)  # owner's memory
+    read_upto: dict[str, int] = field(default_factory=dict)       # member -&gt; last seq read
+    delivered_upto: dict[str, int] = field(default_factory=dict)  # member -&gt; last seq on a device
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+class ChatService:
+    def __init__(self) -&gt; None:
+        self.convs: dict[str, Conversation] = {}
+        self.sessions: dict[str, list[Message]] = {}     # online user -&gt; socket outbox (stand-in)
+        self.push_queue: list[tuple[str, str]] = []      # (user, preview) for offline members
+        self.msg_ids: dict[tuple[str, str, str], int] = {}  # durable: (conv, sender, client_msg_id) -&gt; seq
+        self.fail_writes = 0                             # test hook: next N store writes time out
+        self._mu = threading.Lock()
+
+    def create(self, conv_id: str, members: set[str]) -&gt; None:
+        with self._mu:
+            self.convs[conv_id] = Conversation(conv_id, set(members))
+
+    def connect(self, user: str) -&gt; None:
+        self.sessions[user] = []
+
+    def disconnect(self, user: str) -&gt; None:
+        self.sessions.pop(user, None)
+
+    def send(self, conv_id: str, sender: str, client_msg_id: str, body: str) -&gt; Message:
+        c = self.convs[conv_id]
+        if sender not in c.members:
+            raise PermissionError("not a member")
+        with c.lock:                                     # production: one partition owner per conversation
+            dup = c.by_client_id.get((sender, client_msg_id))
+            if dup:
+                return dup                               # retry after a lost ack: same seq, no new message
+            seq = self.msg_ids.get((conv_id, sender, client_msg_id))
+            if seq is not None and seq &lt;= len(c.log):    # survived an owner failover: still a duplicate
+                c.by_client_id[(sender, client_msg_id)] = c.log[seq - 1]
+                return c.log[seq - 1]
+            msg = Message(conv_id, len(c.log) + 1, sender, client_msg_id, body, time.time())
+            self.msg_ids[(conv_id, sender, client_msg_id)] = msg.seq   # dedupe row first
+            self._durable_append(c, msg)                 # same seq retried until it is stored
+            c.by_client_id[(sender, client_msg_id)] = msg
+        self._fan_out(c, msg)
+        return msg
+
+    def _durable_append(self, c: Conversation, msg: Message) -&gt; None:
+        """Quorum write of row `seq`. On a timeout, retry the SAME seq: moving on would
+        leave a hole in a sequence that clients trust to be gap-free."""
+        while True:
+            if self.fail_writes:
+                self.fail_writes -= 1                    # simulated write timeout
+                continue
+            c.log.append(msg)
+            return
+
+    def take_over(self, conv_id: str) -&gt; None:
+        """A new owner wins the lease: its memory is empty; max seq comes from the store."""
+        c = self.convs[conv_id]
+        with c.lock:
+            c.by_client_id.clear()
+
+    def _fan_out(self, c: Conversation, msg: Message) -&gt; None:
+        for m in c.members - {msg.sender}:
+            outbox = self.sessions.get(m)
+            if outbox is not None:
+                outbox.append(msg)
+            else:
+                self.push_queue.append((m, msg.body[:40]))
+
+    def sync(self, conv_id: str, user: str, after_seq: int, limit: int = 100) -&gt; list[Message]:
+        """On reconnect the device sends its last seq; it gets everything after it, in order."""
+        c = self.convs[conv_id]
+        page = c.log[after_seq:after_seq + limit]        # seq n lives at index n-1
+        if page:
+            c.delivered_upto[user] = max(c.delivered_upto.get(user, 0), page[-1].seq)
+        return page
+
+    def mark_read(self, conv_id: str, user: str, seq: int) -&gt; None:
+        c = self.convs[conv_id]
+        with c.lock:
+            c.read_upto[user] = max(c.read_upto.get(user, 0), seq)   # watermark only moves forward
+
+    def read_by_all(self, conv_id: str, seq: int) -&gt; bool:
+        c = self.convs[conv_id]
+        sender = c.log[seq - 1].sender
+        return all(c.read_upto.get(m, 0) &gt;= seq for m in c.members - {sender})
+
+
+if __name__ == "__main__":
+    chat = ChatService()
+    chat.create("g1", {"ana", "ben", "cy"})
+    chat.connect("ana")
+    chat.connect("ben")                                  # cy is offline
+
+    m1 = chat.send("g1", "ana", "c-1", "lunch?")
+    assert chat.send("g1", "ana", "c-1", "lunch?") == m1  # client retry: deduplicated
+    m2 = chat.send("g1", "ben", "c-9", "yes, 1pm")
+    assert (m1.seq, m2.seq) == (1, 2)
+    assert chat.sessions["ben"] == [m1] and chat.sessions["ana"] == [m2]
+    assert [u for u, _ in chat.push_queue] == ["cy", "cy"]
+
+    # cy comes online with last_seq = 0 and catches up in order.
+    assert [m.seq for m in chat.sync("g1", "cy", after_seq=0)] == [1, 2]
+    assert chat.sync("g1", "cy", after_seq=2) == []
+
+    chat.mark_read("g1", "ben", 1)
+    assert not chat.read_by_all("g1", 1)
+    chat.mark_read("g1", "cy", 2)
+    chat.mark_read("g1", "cy", 1)                        # late, out-of-order receipt is ignored
+    assert chat.read_by_all("g1", 1) and chat.convs["g1"].read_upto["cy"] == 2
+
+    # Owner failover: the new owner has no memory, but the dedupe row is durable.
+    chat.take_over("g1")
+    assert chat.send("g1", "ana", "c-1", "lunch?") == m1 and len(chat.convs["g1"].log) == 2
+    # A write timeout retries the same seq; the next message is still seq + 1.
+    chat.fail_writes = 2
+    m3 = chat.send("g1", "cy", "c-3", "see you")
+    assert m3.seq == 3 and [m.seq for m in chat.convs["g1"].log] == [1, 2, 3]
+
+    # 8 senders race in one conversation: seqs are unique and gap-free.
+    chat.create("g2", {f"u{i}" for i in range(8)})
+    def spam(i: int) -&gt; None:
+        for k in range(500):
+            chat.send("g2", f"u{i}", f"m{k}", "x")
+    ts = [threading.Thread(target=spam, args=(i,)) for i in range(8)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert [m.seq for m in chat.convs["g2"].log] == list(range(1, 4_001))
+    print("ok: ordering, idempotency, offline sync and receipts behave as specified")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-31</span></p>
+      <ul>
+        <li><b>Why say this</b>A single owner per conversation is the simplest correct way to get a total order; say why timestamps don't work.</li>
+        <li><b>Draw now</b>A conversation log 1040, 1041, 1042 with a device cursor at 1040 and the "sync after 1040" arrow.</li>
+        <li><b>Seniority signal</b>Lease-fenced ownership and gap detection on the client.</li>
+        <li><b>Common mistake</b>Ordering by client timestamps, or by Kafka arrival across several partitions.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: group fan-out</h3>
+      <p>A group message is <strong>stored once</strong>, in the conversation's partition, and <strong>delivered to each member</strong>. The router caches the member list, looks up all 500 members' sessions in one pipelined Redis call, groups them by gateway, and sends one batch per gateway. A 500-member group usually touches a few hundred gateways, not 500 separate calls.</p>
+      <p>I don't write a row per member per message. Each message updates one <code>conversations</code> row (its <code>last_seq</code> and <code>last_activity</code>), not 500 member rows. Each member keeps only <code>read_upto</code>. Unread counts are computed at read time as <code>last_seq - read_upto</code>, and the chat list is a multi-get of the user's conversations sorted by <code>last_activity</code>. Receipts are <strong>watermarks</strong>: Ben's "read up to 1042" is one write that covers every earlier message. For "read by everyone" in a group, the sender's app compares its seq with the minimum watermark of the other members.</p>
+      <p>For much larger groups or broadcast channels, with 100,000 members, I'd switch to pull: online members get a lightweight "conversation updated" signal and fetch, and offline members don't get pushes for every message.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 31-35</span></p>
+      <ul>
+        <li><b>Why say this</b>"Store once, deliver to many, receipts as watermarks" removes two factors of 500 from the write path.</li>
+        <li><b>Seniority signal</b>Batching by gateway, and changing strategy above a group size.</li>
+        <li><b>Common mistake</b>One receipt row per member per message: 500 × 500 writes for a busy group.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: presence at scale</h3>
+      <p>Naive presence is a broadcast: every status change sent to every contact, about 300 each, which at our connection churn would be far more traffic than the messages. So:</p>
+      <ul>
+        <li><strong>Heartbeats stay at the gateway.</strong> The app pings every 30 seconds; the gateway only reports changes, plus batched refreshes, to Redis with a 90-second TTL. A crashed gateway's users expire on their own.</li>
+        <li><strong>Subscribe on view.</strong> Presence updates go only to users who have that contact's chat or profile open. The app subscribes when the screen opens and unsubscribes when it closes.</li>
+        <li><strong>Debounce.</strong> A user shows offline only after 30 seconds without a connection, so walking into a lift doesn't flap the status.</li>
+        <li><strong>Typing indicators</strong> are ephemeral: routed through the gateways, never stored, dropped under load.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+      <ul>
+        <li><b>Why say this</b>Presence is the classic hidden cost of chat. "Subscribe on view" is the key idea.</li>
+        <li><b>Seniority signal</b>TTL-based expiry, so a dead gateway doesn't leave a million users "online".</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Gateway crashes</th><td>200,000 sockets drop at once</td><td>Clients reconnect with exponential backoff and jitter, then sync by cursor; nothing lost because nothing lives only in the gateway</td></tr>
+            <tr><th scope="row">Conversation owner dies</th><td>Sends to its conversations stall</td><td>Lease expires in seconds; a new owner reads max seq and continues; clients retry with the same client_msg_id and hit the durable dedupe row</td></tr>
+            <tr><th scope="row">Kafka lag</th><td>Messages stored and acked, but delivered late</td><td>Recipients still get them on next sync; alert on lag; scale routers by partition</td></tr>
+            <tr><th scope="row">Session registry stale</th><td>Message sent to a gateway that no longer has the socket</td><td>Gateway returns "not here", router sends a push; the next sync covers it</td></tr>
+            <tr><th scope="row">Hot group</th><td>One partition and one owner overloaded</td><td>Rate limit per conversation; large groups use the pull model</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs I'm taking: a <strong>single owner per conversation</strong> gives simple, total ordering, at the cost of a short pause for that conversation when the owner fails. <strong>Server-side history</strong> makes multi-device sync easy; with end-to-end encryption the server stores only ciphertext, and each device holds its own keys. <strong>Weak presence</strong> for a large saving in traffic.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>Every row ends with "sync by cursor covers it": the design has one recovery mechanism, used everywhere.</li>
+        <li><b>Seniority signal</b>The stale-registry case: you've thought about races between routing and reconnects.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up: 1,000 thin WebSocket gateways hold 200 million sockets. A chat service that owns each conversation assigns a gap-free sequence number, writes to Cassandra and acks. Kafka feeds delivery routers, which find recipients' gateways in a Redis session registry or fall back to mobile push. Devices dedupe by seq and sync by cursor after any gap or reconnect. Presence uses TTLs and is only pushed to people who are looking.</p>
+      <p>Next I'd add end-to-end encryption with the Signal protocol (sender keys for groups), and multi-region with each conversation homed in one region.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>Recap in the order of a message's journey, then name encryption as the next big topic.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why WebSockets and not long polling or server-sent events?</summary><div class="ans"><p>Chat needs both directions with low latency. Long polling costs a new request after every message and a timeout per idle user. Server-sent events are one-way, so sends would go over separate HTTP requests. A WebSocket is one TCP connection, about 10 KB of memory idle, in both directions.</p></div></details>
+    <details><summary>How does a new phone get the whole history?</summary><div class="ans"><p>It fetches the user's chat list, then pages each conversation backwards from the latest seq, 50 messages at a time, lazily as the user scrolls. With end-to-end encryption the server can't decrypt history, so the old device sends an encrypted backup or the user restores one.</p></div></details>
+    <details><summary>How does end-to-end encryption change the design?</summary><div class="ans"><p>The server stores and routes ciphertext only, so it can't search or moderate content. One-to-one chats use the Signal protocol's double ratchet; groups use sender keys, so a message is encrypted once and not 500 times. Each device is a separate recipient, which multiplies fan-out by devices per user.</p></div></details>
+    <details><summary>What if two people in a group send at the same moment?</summary><div class="ans"><p>Both go to the conversation's owner, which serialises them: one gets seq 1042, the other 1043, and every member sees the same order. The sender's app may briefly show its own message in a local position and moves it when the ack's seq arrives.</p></div></details>
+    <details><summary>How would you go multi-region?</summary><div class="ans"><p>Home each conversation in one region, chosen when it's created, usually the creator's. Users connect to their nearest region's gateways; a cross-region message takes one extra hop of 50-150 ms. Messages replicate asynchronously to other regions for reads and disaster recovery.</p></div></details>
+    <details><summary>How do you delete a message for everyone?</summary><div class="ans"><p>A delete is a new event with its own seq that references the old one. Recipients apply it when they receive or sync it, and the stored message is replaced with a tombstone. Devices that are offline get it on their next sync, like any other message.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"Messages are ordered by timestamp."</p><p class="yes">"A gap-free sequence number per conversation, assigned by the conversation's single owner, so every member sees the same order and can detect gaps."</p></li>
+    <li><p class="no">"We use WebSockets so it's real-time."</p><p class="yes">"200 M sockets at 200,000 per gateway is 1,000 thin gateways; a Redis session registry maps user to gateway."</p></li>
+    <li><p class="no">"If the user is offline we queue the messages for them."</p><p class="yes">"Messages are already stored per conversation; offline users get a push, then sync everything after their last seq."</p></li>
+    <li><p class="no">"Send online status to all friends."</p><p class="yes">"Presence lives in Redis with a 90-second TTL and is pushed only to users viewing that contact."</p></li>
+    <li><p class="no">"Each group member gets a copy of the message."</p><p class="yes">"Stored once per conversation, delivered to each member's gateways in one batch per gateway, receipts as watermarks."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>20 billion messages a day, about 694,000 a second at peak, over 200 million WebSockets held by 1,000 thin gateways.</li>
+      <li>Each conversation has one owner that assigns a gap-free seq, writes to Cassandra at quorum, then acks: one tick means durable.</li>
+      <li>Kafka feeds delivery routers, which find recipients' gateways in a Redis session registry or send a mobile push.</li>
+      <li>Devices dedupe by seq, send receipts as watermarks, and sync everything after their cursor on any gap or reconnect.</li>
+      <li>Groups are stored once and batched per gateway; presence uses TTLs and is pushed only to people viewing the contact.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="news-feed.html"><small>← Previous</small><span class="title">Design a social news feed</span></a>
+  <a class="next" href="autocomplete.html"><small>Next →</small><span class="title">Design search autocomplete</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

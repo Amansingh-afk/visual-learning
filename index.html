@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visual notes · ML and deep learning</title>
+<meta name="description" content="Interactive, offline picture-first companion to the machine learning and deep learning study notes.">
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/viz.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="ml/index.html">Machine learning</a>
+    <a href="dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+<main id="main">
+<header class="hero">
+  <p class="kicker">Picture-first study notes</p>
+  <h1>See the idea, then learn the maths</h1>
+  <p class="big-idea">Each page takes one topic from the notes and turns it into <em>something you can drag, slide and play with</em>.</p>
+</header>
+<div class="page">
+  <div class="prose" style="margin-top:28px">
+    <p><strong>How to use this.</strong> Pick a subject below and work through the topics in order. On each page, read the short "In plain words" story first. Then play with the interactive picture and follow the "Try this" prompts: they show the important cases one at a time. After that, the key terms and the gentle maths will feel familiar. When you want every derivation, follow the "Go deeper" links into the full notes. Everything works offline, and there is a dark theme (top right).</p>
+  </div>
+  <div class="tiles">
+    <a class="tile" href="ml/index.html">
+      <svg viewBox="0 0 320 160" role="img" aria-label="A scatter of points with a fitted line and a ball rolling down a loss curve">
+  <line x1="24" y1="136" x2="300" y2="136" class="ax"/><line x1="24" y1="20" x2="24" y2="136" class="ax"/>
+  <line x1="24" y1="128" x2="180" y2="40" class="curve thin s-ink2"/>
+  <circle cx="44" cy="120" r="4" class="f-blue"/><circle cx="64" cy="102" r="4" class="f-blue"/><circle cx="84" cy="108" r="4" class="f-blue"/><circle cx="110" cy="80" r="4" class="f-blue"/><circle cx="130" cy="74" r="4" class="f-blue"/><circle cx="152" cy="50" r="4" class="f-blue"/><circle cx="166" cy="58" r="4" class="f-blue"/>
+  <path d="M196 30 C220 140 276 140 300 30" class="curve s-blue"/>
+  <path d="M206 64 L226 104 L242 118" class="curve thin dashed s-accent"/>
+  <circle cx="242" cy="118" r="6" class="f-accent"/>
+</svg>
+      <h2>Machine learning</h2>
+      <p>Vectors, probability, regression, gradient descent, classifiers, SVMs, trees, clustering and PCA.</p>
+      <span class="go">16 topics →</span>
+    </a>
+    <a class="tile" href="dl/index.html">
+      <svg viewBox="0 0 320 160" role="img" aria-label="A small neural network: three inputs, a hidden layer and one output">
+  <g class="edge" stroke-opacity="0.55"><line x1="60" y1="40" x2="160" y2="30"/><line x1="60" y1="40" x2="160" y2="63"/><line x1="60" y1="40" x2="160" y2="96"/><line x1="60" y1="40" x2="160" y2="130"/><line x1="60" y1="80" x2="160" y2="30"/><line x1="60" y1="80" x2="160" y2="63"/><line x1="60" y1="80" x2="160" y2="96"/><line x1="60" y1="80" x2="160" y2="130"/><line x1="60" y1="120" x2="160" y2="30"/><line x1="60" y1="120" x2="160" y2="63"/><line x1="60" y1="120" x2="160" y2="96"/><line x1="60" y1="120" x2="160" y2="130"/><line x1="160" y1="30" x2="260" y2="80"/><line x1="160" y1="63" x2="260" y2="80"/><line x1="160" y1="96" x2="260" y2="80"/><line x1="160" y1="130" x2="260" y2="80"/></g>
+  <line x1="60" y1="80" x2="160" y2="63" class="curve s-accent"/><line x1="160" y1="63" x2="260" y2="80" class="curve s-accent"/>
+  <circle cx="60" cy="40" r="10" class="node"/><circle cx="60" cy="80" r="10" class="node"/><circle cx="60" cy="120" r="10" class="node"/><circle cx="160" cy="30" r="10" class="node"/><circle cx="160" cy="63" r="10" class="node focal"/><circle cx="160" cy="96" r="10" class="node"/><circle cx="160" cy="130" r="10" class="node"/><circle cx="260" cy="80" r="12" class="node focal"/>
+</svg>
+      <h2>Deep learning &amp; generative AI</h2>
+      <p>Neurons, backprop, CNNs, RNNs, attention, Transformers, LLMs, RAG, diffusion and compression.</p>
+      <span class="go">17 topics →</span>
+    </a>
+    <a class="tile" href="sd/index.html">
+      <svg viewBox="0 0 320 160" role="img" aria-label="A small architecture diagram: a client, a load balancer, two services, a cache and a database">
+  <rect x="16" y="64" width="52" height="32" rx="4" class="node"/>
+  <rect x="96" y="64" width="52" height="32" rx="4" class="node"/>
+  <rect x="176" y="28" width="60" height="32" rx="4" class="node focal"/>
+  <rect x="176" y="100" width="60" height="32" rx="4" class="node"/>
+  <rect x="258" y="28" width="46" height="28" rx="4" class="node soft"/>
+  <path d="M258 112 v24 a23 6 0 0 0 46 0 v-24" class="node"/><ellipse cx="281" cy="112" rx="23" ry="6" class="node"/>
+  <g class="edge"><line x1="68" y1="80" x2="96" y2="80"/><line x1="148" y1="74" x2="176" y2="48"/><line x1="148" y1="86" x2="176" y2="112"/><line x1="236" y1="44" x2="258" y2="42"/><line x1="236" y1="116" x2="258" y2="118"/><line x1="206" y1="60" x2="206" y2="100"/></g>
+  <line x1="148" y1="74" x2="176" y2="48" class="curve s-accent"/><line x1="68" y1="80" x2="96" y2="80" class="curve s-accent"/>
+</svg>
+      <h2>System design (HLD &amp; LLD)</h2>
+      <p>Interview answers said out loud: requirements, estimates, architecture, deep dives, class diagrams and runnable Python. Now with AI-era questions: LLM serving, RAG, vector search and agents.</p>
+      <span class="go">65 pages →</span>
+    </a>
+  </div>
+  <div class="prose">
+    <p class="c-muted"><small>Full written notes: <a href="../machine-learning/ML_notes.html">Machine learning notes</a> · <a href="../deep-learning-genai/DL_GenAI_notes.html">Deep learning &amp; generative AI notes</a>.</small></p>
+  </div>
+</div>
+</main>
+<footer class="site-foot">Visual companion to the study notes. Works offline: open any page by double-clicking it.</footer>
+</body>
+</html>

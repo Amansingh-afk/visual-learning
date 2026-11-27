@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scaling basics · System design</title>
+<meta name="description" content="Vertical vs horizontal scaling, stateless services and load balancers (L4 vs L7, balancing algorithms), answered as you would say it in a system design interview.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Scaling basics</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · Fundamentals 1 of 10</p>
+  <h1>Scaling basics: vertical, horizontal and load balancers</h1>
+  <p class="big-idea">You scale out only what is <em>stateless</em>. Everything else in scaling (sessions, load balancers, health checks) is the work of moving state out of the box so that any server can take any request.</p>
+  <div class="hero-meta"><span>Concept question · ≈ 8 min of talk</span><span>Level: all</span><span>Uses: <a href="caching.html">caching</a>, <a href="replication.html">replication</a>, <a href="reliability.html">reliability</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Your service runs on one server and traffic is growing 10 times. Walk me through how you scale it. What's the difference between vertical and horizontal scaling, and how does a load balancer decide where a request goes? L4 or L7?</p>
+    <p class="sd-q-meta">Asked on its own as a warm-up, and inside every HLD answer the moment you draw "LB".</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know that horizontal scaling needs <strong>stateless</strong> servers, and where the state goes instead?</li>
+      <li>Can you say what an L4 and an L7 balancer can and cannot see, and pick one for a reason (TLS, gRPC, routing)?</li>
+      <li>Do you know balancing algorithms beyond round robin, and how health checks and draining keep the pool correct?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar" aria-label="Talk time for this topic, about 8 minutes">
+  <span class="sd-label"><span>Talk time</span><span>≈ 8 min</span></span>
+  <ol>
+    <li style="--m:1.5"><a href="#p-answer"><span class="tb-n">1</span><span class="tb-name">The answer</span><span class="tb-min">1.5</span></a></li>
+    <li style="--m:3"><a href="#p-how"><span class="tb-n">2</span><span class="tb-name">How it works</span><span class="tb-min">3</span></a></li>
+    <li style="--m:1.5"><a href="#p-use"><span class="tb-n">3</span><span class="tb-name">In a design</span><span class="tb-min">1.5</span></a></li>
+    <li style="--m:1"><a href="#p-compare"><span class="tb-n">4</span><span class="tb-name">Compare</span><span class="tb-min">1</span></a></li>
+    <li style="--m:1"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">In code</span><span class="tb-min">1</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. THE ANSWER ===================== -->
+<section class="phase" id="p-answer" aria-labelledby="h-answer">
+  <div class="phase-head"><span class="phase-tag">1 · The answer</span><h2 id="h-answer">The crisp version</h2><span class="phase-time">≈ 1.5 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p><strong>Vertical scaling</strong> means a bigger machine: more cores, more RAM, faster disks. It needs no code change, so it's my first move for a database or anything stateful. It has three limits: a ceiling (the biggest cloud instances top out at a few hundred cores and some terabytes of RAM), a price curve that gets steep near the top, and it's still <strong>one machine</strong>, so one failure or one resize takes the service down.</p>
+      <p><strong>Horizontal scaling</strong> means more machines of the same size behind a load balancer. It has no real ceiling and survives the loss of a node, but it only works if <span class="hl">any server can handle any request</span>. So the real work is making the app tier stateless: sessions go to Redis or into a signed token, uploads go to object storage, and the database is shared.</p>
+      <p>A <strong>load balancer</strong> then spreads requests over the healthy servers. An <strong>L4</strong> balancer works on TCP or UDP connections: it sees IPs and ports, and forwards packets very fast. An <strong>L7</strong> balancer terminates the connection and reads HTTP: it can route by path or header, terminate TLS, retry, and balance each request rather than each connection.</p>
+      <ul class="script">
+        <li>I scale the stateless tier out and the stateful tier up first, and I only shard data when one machine plus replicas can't hold the write load.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>It answers all three parts in under two minutes and leaves hooks (stateless, L4 vs L7) the interviewer can pull.</li>
+        <li><b>Seniority signal</b>Saying vertical scaling is a fine first move for the database. Juniors treat "scale up" as wrong.</li>
+        <li><b>Common mistake</b>"Horizontal is always better." Not for a database with joins and transactions: that's sharding, and it is expensive.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. HOW IT WORKS ===================== -->
+<section class="phase" id="p-how" aria-labelledby="h-how">
+  <div class="phase-head"><span class="phase-tag">2 · How it works</span><h2 id="h-how">From one box to a balanced, stateless tier</h2><span class="phase-time">≈ 3 min</span></div>
+
+  <div class="beat full">
+    <div class="say">
+      <p>Let me draw the steps in the order I'd take them as traffic grows.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">From one server to a two-tier load-balanced, stateless service</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Scaling diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 420" role="img" aria-label="Step 1: a client talks to one server that runs both the app and the database. Step 2: an L7 proxy spreads requests over three stateless app servers that share one Postgres database. Step 3: state moves out of the app servers into a Redis session store, Postgres with a read replica, and an object store. Step 4: an L4 load balancer on an anycast address sits in front of the L7 proxies, and the app servers run in an autoscaling group across zones.">
+      <g class="sd-client" transform="translate(16 176)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Client</text><text class="sd-ts" x="52" y="40">browser · app</text></g>
+      <g data-only="1">
+        <g class="sd-svc focal" transform="translate(320 176)"><rect width="176" height="52" rx="6"/><text class="sd-t" x="88" y="23">One server</text><text class="sd-ts" x="88" y="40">app + DB + sessions</text></g>
+        <path class="sd-arrow" d="M120 202 H320"/>
+        <text class="sd-ann" x="320" y="262">Scale up: 8 → 64 cores. Still one point of failure.</text>
+        <text class="sd-ann" x="320" y="282">Resizing means a restart.</text>
+      </g>
+      <g data-only="2,3">
+        <path class="sd-arrow" d="M120 202 H320"/>
+      </g>
+      <g data-step="2">
+        <g class="sd-lb" transform="translate(320 176)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">L7 proxy</text><text class="sd-ts" x="60" y="40">Envoy · TLS · ×2</text></g>
+        <g class="sd-svc" transform="translate(496 80)"><rect width="136" height="52" rx="6"/><text class="sd-t" x="68" y="23">App server</text><text class="sd-ts" x="68" y="40">stateless</text></g>
+        <g class="sd-svc" transform="translate(496 176)"><rect width="136" height="52" rx="6"/><text class="sd-t" x="68" y="23">App server</text><text class="sd-ts" x="68" y="40">stateless</text></g>
+        <g class="sd-svc" transform="translate(496 272)"><rect width="136" height="52" rx="6"/><text class="sd-t" x="68" y="23">App server</text><text class="sd-ts" x="68" y="40">stateless</text></g>
+        <path class="sd-arrow" d="M440 202 H496"/>
+        <path class="sd-arrow" d="M468 202 V106 H496"/>
+        <path class="sd-arrow" d="M468 202 V298 H496"/>
+        <g class="sd-store" transform="translate(712 160)"><path d="M0 12 V72 A72 12 0 0 0 144 72 V12"/><ellipse cx="72" cy="12" rx="72" ry="12"/><text class="sd-t" x="72" y="46">Postgres</text><text class="sd-ts" x="72" y="62">scaled up first</text></g>
+        <path class="sd-arrow" d="M632 202 H712"/>
+        <text class="sd-elabel mid" x="672" y="194">SQL</text>
+      </g>
+      <g data-step="3">
+        <g class="sd-cache" transform="translate(712 40)"><rect width="144" height="48" rx="6"/><text class="sd-t" x="72" y="21">Redis</text><text class="sd-ts" x="72" y="37">sessions · cache</text></g>
+        <g class="sd-store" transform="translate(712 312)"><path d="M0 12 V72 A72 12 0 0 0 144 72 V12"/><ellipse cx="72" cy="12" rx="72" ry="12"/><text class="sd-t" x="72" y="46">Object store</text><text class="sd-ts" x="72" y="62">S3 · uploads</text></g>
+        <path class="sd-arrow" d="M632 106 H672 V64 H712"/>
+        <text class="sd-elabel start" x="678" y="92">session</text>
+        <path class="sd-arrow" d="M632 298 H672 V350 H712"/>
+        <text class="sd-elabel start" x="678" y="330">files</text>
+        <text class="sd-ann" x="712" y="268">+ read replica</text>
+      </g>
+      <g data-step="4">
+        <g class="sd-lb focal" transform="translate(160 176)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">L4 balancer</text><text class="sd-ts" x="60" y="40">anycast VIP · TCP</text></g>
+        <path class="sd-arrow focal" d="M120 202 H160"/>
+        <path class="sd-arrow focal" d="M280 202 H320"/>
+        <g class="sd-zone" transform="translate(480 56)"><rect width="168" height="292" rx="8"/><text x="10" y="18">autoscaling group</text></g>
+        <text class="sd-ann" x="484" y="370">3 zones · health checks</text>
+        <g class="sd-num" transform="translate(140 188)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(300 188)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(468 172)"><circle r="9"/><text>3</text></g>
+        <g class="sd-num" transform="translate(672 216)"><circle r="9"/><text>4</text></g>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="One server, scaled up"><b>One server, scaled up.</b> App, database and sessions on one box. Scaling up buys time with no code change, but every failure or resize is an outage.</li>
+      <li data-title="Scale the app tier out"><b>Scale the app tier out.</b> Split the database onto its own machine and put N identical app servers behind an L7 proxy. This only works once the app servers hold no state.</li>
+      <li data-title="Move the state out"><b>Move the state out.</b> Sessions to Redis (or a signed token), files to object storage, reads to a replica. Now any server can be killed or added at any time.</li>
+      <li data-title="Two tiers of balancing"><b>Two tiers of balancing.</b> (1) The client connects to an anycast IP held by L4 balancers, which spread TCP connections. (2) L4 hands each connection to an L7 proxy. (3) The proxy picks a healthy app server per request. (4) The app server reads shared state.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>request</li><li><i class="focal"></i>what this step adds</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <h3>What makes a server stateless</h3>
+      <p>No request may depend on what an earlier request left in this server's memory or disk. In practice I move four things out: <strong>sessions</strong> (to Redis with a TTL, or a signed JWT so no lookup is needed, at the cost of harder revocation), <strong>uploaded files</strong> (to S3-style object storage), <strong>caches</strong> (local caches are fine only if a miss is harmless), and <strong>scheduled jobs</strong> (to a queue or a scheduler with a lock, so ten servers don't all run the 2 a.m. job).</p>
+      <p>Sticky sessions, where the balancer pins a user to one server with a cookie, are the shortcut. I avoid them: load becomes uneven, and when that server dies its users are logged out.</p>
+
+      <h3>L4 versus L7, concretely</h3>
+      <p>An <strong>L4</strong> balancer (AWS NLB, Google's Maglev, Linux IPVS, or an XDP/eBPF balancer) picks a backend when a connection opens, usually by hashing the 5-tuple, then forwards every packet of that connection there. It doesn't decrypt anything, so it's cheap: millions of packets a second per node, and it can pass TLS through untouched. With direct server return, replies skip the balancer entirely.</p>
+      <p>An <strong>L7</strong> proxy (Envoy, NGINX, HAProxy, AWS ALB) terminates TLS, parses each HTTP request, and opens its own connection to the backend. That costs CPU per request, but it buys path and header routing, retries, rate limits, auth, compression and per-request metrics.</p>
+      <p>The detail that matters most today: <strong>HTTP/2 and gRPC multiplex many requests on one long-lived connection</strong>. An L4 balancer balances connections, so one busy client pins all its traffic to one backend. For gRPC I need an L7 proxy or client-side balancing.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 3 min</span></p>
+      <ul>
+        <li><b>Draw now</b>Client, LB, three app boxes, one DB. Then cross out "session" inside an app box and draw an arrow to Redis.</li>
+        <li><b>Seniority signal</b>The gRPC point. It shows you have debugged an uneven fleet behind an L4 balancer.</li>
+        <li><b>Also mention</b>The balancer itself is redundant: an active pair sharing a virtual IP (VRRP / keepalived), or a fleet behind anycast or DNS.</li>
+        <li><b>Common mistake</b>Drawing one LB box and never saying what happens when it dies.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>How the balancer chooses</h3>
+      <ul>
+        <li><strong>Round robin</strong>: next server in turn. Fine when requests cost about the same and servers are identical.</li>
+        <li><strong>Weighted round robin</strong>: weights for bigger machines or a canary at 5%. NGINX uses a <em>smooth</em> variant so weights 5:1:1 give a a b a c a a, not five a's in a row.</li>
+        <li><strong>Least connections / least outstanding requests</strong>: send to the server with the fewest in flight. Best when request cost varies, such as a mix of 5 ms and 2 s calls.</li>
+        <li><strong>Power of two choices</strong>: pick two servers at random and use the less loaded. Almost as good as least-connections without a global scan, and it avoids every balancer stampeding the same "least loaded" server. Envoy's least-request policy works this way.</li>
+        <li><strong>Hashing</strong> (source IP, a header, or consistent hashing such as ring hash or Maglev): the same key goes to the same server. I use it when the backend has a per-key cache, and accept less even load.</li>
+      </ul>
+      <p>Around the algorithm, three mechanisms keep the pool correct. <strong>Health checks</strong>: active probes every 5 seconds, out after 2-3 failures, so about 10-15 seconds to notice a dead node; plus <strong>passive outlier detection</strong>, which ejects a host after, say, 5 consecutive 5xx responses. <strong>Connection draining</strong>: on deploy or scale-in, stop sending new requests and let in-flight ones finish for 30-60 seconds. <strong>Slow start</strong>: ramp a new server's share over a minute so it can warm its caches and JIT.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Algorithm plus health checks plus draining covers what an on-call engineer actually tunes.</li>
+        <li><b>Seniority signal</b>Explaining why power of two choices beats "pick the least loaded" when there are many balancers with stale views.</li>
+        <li><b>If short on time</b>Name round robin, least outstanding requests and consistent hashing, each with when to use it.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. IN A DESIGN ===================== -->
+<section class="phase" id="p-use" aria-labelledby="h-use">
+  <div class="phase-head"><span class="phase-tag">3 · When I'd use it in a design</span><h2 id="h-use">Sizing a tier and choosing the balancer</h2><span class="phase-time">≈ 1.5 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>In a design I size the stateless tier from the peak QPS and keep headroom for losing a whole zone. Say we peak at 20,000 requests a second and one server saturates at 2,000:</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Assumptions: one app server saturates at 2,000 req/s; autoscaling targets 60% CPU; 3 availability zones and the fleet must survive losing one.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Useful capacity per server</td><td>2,000 × 0.6</td><td>1,200 req/s</td></tr>
+            <tr><td>Servers at target utilisation</td><td>20,000 ÷ 1,200 = 16.7</td><td>17</td></tr>
+            <tr><td>Per zone, if one of 3 zones is lost</td><td>17 ÷ 2 = 8.5</td><td>9 per zone</td></tr>
+            <tr class="total"><td>Fleet</td><td>9 × 3</td><td>27 servers</td></tr>
+            <tr><td>Normal load per server</td><td>20,000 ÷ 27</td><td>≈ 740 req/s (37%)</td></tr>
+            <tr><td>Load after losing a zone</td><td>20,000 ÷ 18</td><td>≈ 1,110 req/s (56%)</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Then the balancer choice, which I make per hop:</p>
+      <ul>
+        <li><strong>Public HTTP API or website</strong>: L7 (managed ALB or Envoy) for TLS, routing, WAF and rate limits; behind a CDN for static content.</li>
+        <li><strong>Very high connection counts or non-HTTP</strong> (WebSockets for chat, game servers, MQTT, raw TCP): an L4 balancer, often in front of an L7 tier, as in step 4.</li>
+        <li><strong>Service to service inside the cluster</strong>: client-side balancing through a service mesh sidecar or gRPC's built-in balancer, with service discovery from DNS or a registry. No central box to scale.</li>
+        <li><strong>Global users</strong>: GeoDNS or anycast to the nearest region first, then the regional balancers.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Sizing for zone loss turns "add more servers" into a number the interviewer can check.</li>
+        <li><b>Draw now</b>Write "27 = 9 × 3 zones" next to the app tier box.</li>
+        <li><b>Seniority signal</b>Saying autoscaling takes minutes (2-5 for VMs), so headroom must cover the spike until it catches up.</li>
+        <li><b>Common mistake</b>Sizing at 100% utilisation with no zone failure budget.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. COMPARE ===================== -->
+<section class="phase" id="p-compare" aria-labelledby="h-compare">
+  <div class="phase-head"><span class="phase-tag">4 · Compare</span><h2 id="h-compare">Side by side</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Vertical vs horizontal scaling.</caption>
+      <thead><tr><th scope="col">&nbsp;</th><th scope="col">Vertical (scale up)</th><th scope="col">Horizontal (scale out)</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Code change</th><td><span class="mark good">None</span></td><td><span class="mark meh">Stateless app</span>; sharding for data</td></tr>
+        <tr><th scope="row">Ceiling</th><td><span class="mark bad">Hard</span>: biggest instance</td><td><span class="mark good">Practically none</span> for stateless tiers</td></tr>
+        <tr><th scope="row">Failure</th><td>One box: an outage per failure or resize</td><td>Lose 1 of N; rolling deploys</td></tr>
+        <tr><th scope="row">Cost curve</th><td>Steep near the top</td><td>Linear, plus a balancer and ops work</td></tr>
+        <tr><th scope="row">Best for</th><td>Databases, early stage, licensed software</td><td>Web and API tiers, workers, caches</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>L4 vs L7 load balancing. The accent row is my default for a public HTTP API.</caption>
+      <thead><tr><th scope="col">Type</th><th scope="col">Sees</th><th scope="col">Balances</th><th scope="col">Can do</th><th scope="col">Cost</th><th scope="col">Examples</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">L4</th><td>IP, port, TCP/UDP</td><td>Connections</td><td>TLS passthrough, any protocol, direct server return</td><td><span class="mark good">Very low</span>, millions of pps</td><td>NLB, Maglev, IPVS, Katran</td></tr>
+        <tr class="pick"><th scope="row">L7</th><td>HTTP method, path, headers, cookies</td><td>Requests</td><td>TLS termination, routing, retries, rate limits, auth, gRPC</td><td><span class="mark meh">CPU per request</span></td><td>Envoy, NGINX, HAProxy, ALB</td></tr>
+        <tr><th scope="row">DNS / GSLB</th><td>Resolver location</td><td>Lookups</td><td>Region choice, failover</td><td>Slow to react (TTLs, cached answers)</td><td>Route 53, GeoDNS</td></tr>
+        <tr><th scope="row">Client-side</th><td>Everything the client knows</td><td>Requests</td><td>No extra hop; per-request P2C</td><td>Logic in every client</td><td>gRPC LB, service mesh</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="beat">
+    <div class="say">
+      <p>So my default is: scale the stateless tier out behind an L7 proxy, scale the database up until writes force sharding, and add an L4 tier only for connection volume or non-HTTP traffic.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Read the accent rows as your default; every other row needs a reason you can say in one sentence.</li>
+        <li><b>Seniority signal</b>Saying when the default is wrong: gRPC behind L4, or a database that would need sharding.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. IN CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · In code</span><h2 id="h-code">The balancing algorithms, runnable</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>If they ask how the algorithms differ, this is the whole idea in a few lines each. The simulation sends 100,000 long-lived requests to 100 backends: random choice leaves the busiest backend about 8% over the mean, power of two choices keeps it within a few requests.</p>
+      <p class="stage">Interviewers ask for round robin, least connections or power of two choices. Write this one; the file below compares all of them. (5 lines.)</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard: <code>p2c.py</code> · runnable</figcaption>
+        <pre><code>import random
+
+
+def pick(servers, in_flight):
+    """Power of two choices: sample two servers, send to the less busy one."""
+    a, b = random.sample(servers, 2)
+    return a if in_flight[a] &lt;= in_flight[b] else b
+
+
+if __name__ == "__main__":
+    servers = list(range(100))
+    load = dict.fromkeys(servers, 0)
+    for _ in range(100_000):
+        load[pick(servers, load)] += 1
+    assert max(load.values()) - 1_000 &lt; 10          # random choice would be ~ +100</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>balancers.py · runnable: <code>python3 balancers.py</code></figcaption>
+        <pre><code>"""Load-balancing algorithms side by side: round robin, smooth weighted round robin,
+least connections, random and power of two choices (P2C)."""
+from __future__ import annotations
+
+import random
+import threading
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+
+
+@dataclass
+class Backend:
+    name: str
+    weight: int = 1
+    active: int = 0          # in-flight requests (what least-connections looks at)
+    healthy: bool = True
+
+
+class Balancer(ABC):
+    def __init__(self, backends: list[Backend]) -&gt; None:
+        self.backends = backends
+        self._lock = threading.Lock()      # pick() is called from many worker threads
+
+    def healthy(self) -&gt; list[Backend]:
+        up = [b for b in self.backends if b.healthy]
+        if not up:
+            raise RuntimeError("no healthy backend")
+        return up
+
+    @abstractmethod
+    def pick(self) -&gt; Backend: ...
+
+
+class RoundRobin(Balancer):
+    def __init__(self, backends: list[Backend]) -&gt; None:
+        super().__init__(backends)
+        self._i = 0
+
+    def pick(self) -&gt; Backend:
+        with self._lock:
+            up = self.healthy()
+            b = up[self._i % len(up)]
+            self._i += 1
+            return b
+
+
+class SmoothWeightedRR(Balancer):
+    """NGINX's smooth weighted round robin: weights 5,1,1 give a a b a c a a, not a a a a a b c."""
+
+    def __init__(self, backends: list[Backend]) -&gt; None:
+        super().__init__(backends)
+        self._current = {b.name: 0 for b in backends}
+
+    def pick(self) -&gt; Backend:
+        with self._lock:
+            up = self.healthy()
+            total = sum(b.weight for b in up)
+            for b in up:
+                self._current[b.name] += b.weight
+            best = max(up, key=lambda b: self._current[b.name])
+            self._current[best.name] -= total
+            return best
+
+
+class LeastConnections(Balancer):
+    def pick(self) -&gt; Backend:
+        with self._lock:
+            return min(self.healthy(), key=lambda b: b.active)
+
+
+class PowerOfTwoChoices(Balancer):
+    """Sample two backends at random, send to the less loaded one. Needs no global scan."""
+
+    def __init__(self, backends: list[Backend], rng: random.Random) -&gt; None:
+        super().__init__(backends)
+        self.rng = rng
+
+    def pick(self) -&gt; Backend:
+        with self._lock:
+            a, b = self.rng.sample(self.healthy(), 2)
+            return a if a.active &lt;= b.active else b
+
+
+class RandomPick(Balancer):
+    def __init__(self, backends: list[Backend], rng: random.Random) -&gt; None:
+        super().__init__(backends)
+        self.rng = rng
+
+    def pick(self) -&gt; Backend:
+        with self._lock:
+            return self.rng.choice(self.healthy())
+
+
+def max_load(make: type, n_backends: int, n_requests: int, seed: int = 7) -&gt; int:
+    """Balls into bins: long-lived requests that never finish. Returns the busiest backend's count."""
+    rng = random.Random(seed)
+    backends = [Backend(f"b{i}") for i in range(n_backends)]
+    lb = make(backends, rng) if make in (PowerOfTwoChoices, RandomPick) else make(backends)
+    for _ in range(n_requests):
+        lb.pick().active += 1
+    return max(b.active for b in backends)
+
+
+if __name__ == "__main__":
+    pool = [Backend("a", 5), Backend("b", 1), Backend("c", 1)]
+    swrr = SmoothWeightedRR(pool)
+    seq = "".join(swrr.pick().name for _ in range(7))
+    print("smooth WRR 5:1:1 -&gt;", seq)
+    assert seq == "aabacaa"
+
+    rr = RoundRobin([Backend("x"), Backend("y"), Backend("z")])
+    rr.backends[1].healthy = False                      # health check failed: skip y
+    assert [rr.pick().name for _ in range(4)] == ["x", "z", "x", "z"]
+
+    lc = LeastConnections([Backend("p", active=12), Backend("q", active=3)])
+    assert lc.pick().name == "q"
+
+    # 100 backends, 100,000 sticky requests: mean load is exactly 1,000 per backend.
+    rand_max = max_load(RandomPick, 100, 100_000)
+    p2c_max = max_load(PowerOfTwoChoices, 100, 100_000)
+    print(f"busiest backend: random={rand_max}, power-of-two-choices={p2c_max} (mean 1000)")
+    assert p2c_max &lt; rand_max and p2c_max &lt;= 1_010
+
+    # Thread safety: 8 threads x 10,000 picks on round robin spread perfectly.
+    rr2 = RoundRobin([Backend(str(i)) for i in range(4)])
+    counts = {str(i): 0 for i in range(4)}
+    lock = threading.Lock()
+
+    def worker() -&gt; None:
+        for _ in range(10_000):
+            name = rr2.pick().name
+            with lock:
+                counts[name] += 1
+
+    ts = [threading.Thread(target=worker) for _ in range(8)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert set(counts.values()) == {20_000}, counts
+    print("ok")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>The one-line theory behind P2C, for the demo's case of many more requests (m) than servers (n): "with random picks, the busiest server's excess over the average grows like √(m log n / n); with two choices it stays at about log log n, almost flat."</li>
+        <li><b>If told to skip</b>Skip the code; keep the sentence about P2C and stale load views.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>What happens if the load balancer itself fails?</summary><div class="ans"><p>It's never one box. Managed balancers are a fleet spread across zones. Self-run, I'd use an active-passive pair sharing a virtual IP with VRRP (keepalived), which fails over in about a second, or a fleet of L4 nodes announcing the same anycast IP over BGP, so a dead node's traffic simply routes to its neighbours.</p></div></details>
+    <details><summary>How do you deploy without dropping requests?</summary><div class="ans"><p>Rolling deploy with connection draining. The balancer marks the old instance as draining, sends it no new requests, and waits up to 30-60 seconds for in-flight requests to finish. The app handles SIGTERM by failing its readiness check first, then shutting down. New instances get slow start so they aren't hit with full load while cold.</p></div></details>
+    <details><summary>JWT or server-side sessions?</summary><div class="ans"><p>A signed JWT needs no lookup, so it scales for free, but I can't revoke it before it expires. Server-side sessions in Redis cost one sub-millisecond lookup per request and can be revoked instantly. My usual split: short-lived access tokens of about 15 minutes, plus a refresh token checked against a store, so revocation takes effect within 15 minutes.</p></div></details>
+    <details><summary>Why are my gRPC servers unevenly loaded behind the load balancer?</summary><div class="ans"><p>Because it's probably an L4 balancer and gRPC keeps one long-lived HTTP/2 connection per client. Each connection lands on one server and all its requests follow. The fix is per-request balancing: an L7 proxy such as Envoy, or client-side balancing with a list of backends. Setting a maximum connection age, so clients reconnect every few minutes, also helps.</p></div></details>
+    <details><summary>When is consistent hashing at the balancer worth it?</summary><div class="ans"><p>When the backend keeps a large per-key cache or state, such as a cache tier, a WebSocket presence server, or a model shard. Hashing the key keeps it on one node, so the cache hit rate stays high, and adding a node moves only about 1/N of keys. The price is less even load, which I handle with bounded loads: if a node is over, say, 1.25 times the average, the key spills to the next node on the ring.</p></div></details>
+    <details><summary>How fast can autoscaling react to a spike?</summary><div class="ans"><p>Slower than people think: metrics aggregate over a minute, then a VM takes 2-5 minutes to boot and warm, containers maybe 30 seconds with a cached image. So I keep enough headroom to absorb the first few minutes, scale on a leading signal like request rate rather than CPU alone, and pre-scale for known events like a sale at 9 a.m.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We'll just add more servers."</p><p class="yes">"The app tier is stateless, sessions are in Redis, so I can run 27 servers across 3 zones and lose a zone at 56% load."</p></li>
+    <li><p class="no">"Put a load balancer in front."</p><p class="yes">"An L7 proxy for TLS and path routing, behind an L4 anycast tier for connection volume, with health checks every 5 seconds and 30-second draining."</p></li>
+    <li><p class="no">"Round robin is fine."</p><p class="yes">"Request costs vary from 5 ms to 2 s here, so least outstanding requests, implemented as power of two choices."</p></li>
+    <li><p class="no">"Vertical scaling doesn't scale."</p><p class="yes">"I'll scale the database up first; it buys a year with no code change. I shard when writes outgrow the largest box."</p></li>
+    <li><p class="no">"We'll use sticky sessions."</p><p class="yes">"No sticky sessions: they make load uneven and log users out when a node dies. The session lives in Redis with a TTL."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Vertical scaling is a bigger box: no code change, but a ceiling, a steep price and a single point of failure.</li>
+      <li>Horizontal scaling needs stateless servers: sessions to Redis or a token, files to object storage, jobs to a queue.</li>
+      <li>L4 balances TCP connections at millions of packets a second; L7 terminates TLS and balances each HTTP request with routing and retries.</li>
+      <li>Round robin for uniform work, least outstanding requests or power of two choices for mixed work, consistent hashing when the backend caches by key.</li>
+      <li>Size for peak at about 60% utilisation and survive a zone loss, with health checks, draining and slow start keeping the pool correct.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="lld-playbook.html"><small>← Previous</small><span class="title">How to run an LLD / machine coding round</span></a>
+  <a class="next" href="back-of-envelope.html"><small>Next →</small><span class="title">Back-of-envelope estimation</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

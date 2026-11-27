@@ -1,0 +1,702 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PCA · Visual ML notes</title>
+<meta name="description" content="Principal component analysis: rotate an axis through a cloud of points, watch projected variance and reconstruction error trade off, and read a scree plot.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="index.html" aria-current="page">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Machine learning</a></li>
+    <li aria-current="page">PCA</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Machine learning · Topic 16 of 16 · Trees, ensembles &amp; unsupervised learning</p>
+  <h1>Principal component analysis</h1>
+  <p class="big-idea">A cloud of points shaped like a cigar is mostly "along the cigar". <em>Turn your axes to line up with the spread</em>, keep the long directions, drop the thin ones, and you keep most of the information with fewer numbers.</p>
+  <div class="hero-meta"><span>About 20 minutes</span><span>Needs: topic 2 (eigenvectors &amp; covariance)</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Shine a torch on a cigar and look at its shadow on the wall. Hold it side-on and the shadow is long: you can still tell where every part of the cigar is. Hold it end-on and the shadow is a small dot: everything is squashed together. PCA turns the cigar to get the longest possible shadow.</p>
+  </div>
+  <p><span class="t">Principal component analysis</span> (PCA) is an unsupervised way to reduce the number of features. It finds new axes, ordered from "most spread" to "least spread", and keeps only the first few.</p>
+  <ul>
+    <li>The <strong>direction of the longest shadow</strong> is the first <span class="t">principal component</span> (PC1). The next one is at right angles to it, and so on.</li>
+    <li><strong>How long the shadow is</strong> is the <span class="t">variance</span> of the points after projecting them onto that direction.</li>
+    <li><strong>What gets squashed</strong> is the <span class="t">reconstruction error</span>: how far each point is from its shadow.</li>
+    <li>The new coordinates of each point along the kept directions are its <span class="t">scores</span>.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Rotate the axis to catch the most spread</h3>
+    <p>Each point drops a dotted line onto the orange axis; the orange ticks are the projections (the "shadow"). Drag the handle at the end of the axis, or use the angle slider. The right panel plots projected variance (kept) and leftover variance (lost) for every angle.</p>
+  </div>
+  <div class="viz-grid">
+    <div class="viz-stage"><svg id="v1-svg" role="img" aria-label="A cloud of points, a rotatable axis through its centre, and each point's projection onto the axis."></svg></div>
+    <div class="viz-stage"><svg id="v1-curve" role="img" aria-label="Kept and lost variance against the angle of the axis, with the current angle marked."></svg></div>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">data (centred)</span></li>
+    <li class="c-accent"><span class="swatch"></span><span class="c-muted">axis u and projections</span></li>
+    <li class="c-red"><span class="swatch dash"></span><span class="c-muted">reconstruction error</span></li>
+    <li class="c-violet"><span class="swatch"></span><span class="c-muted">eigenvectors (when shown)</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v1-ds-label">Data</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-ds-label">
+        <input type="radio" name="v1-ds" id="v1-ds-c" value="cloud" checked><label for="v1-ds-c">Cigar cloud</label>
+        <input type="radio" name="v1-ds" id="v1-ds-f" value="four"><label for="v1-ds-f">Four points</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v1-a">Axis angle</label>
+      <input type="range" id="v1-a" min="0" max="180" step="1" value="100">
+      <output id="v1-a-out" for="v1-a"></output>
+    </div>
+    <label class="switch"><input type="checkbox" id="v1-eig"> Show eigenvectors</label>
+    <div class="btn-row"><button class="btn primary" type="button" id="v1-snap">Snap to PC1</button></div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout accent"><span class="k">Variance kept uᵀSu</span><span class="v" id="v1-keep">0</span></div>
+    <div class="readout"><span class="k">Variance lost</span><span class="v" id="v1-lost">0</span></div>
+    <div class="readout"><span class="k">Total (constant)</span><span class="v" id="v1-tot">0</span></div>
+    <div class="readout"><span class="k">Share kept</span><span class="v" id="v1-share">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>End-on.</strong> Point the axis across the cigar. The shadow is short, the dotted error lines are long, and most of the variance is lost.</span><button class="btn small" type="button" data-try="across">Set it up</button></li>
+    <li><span><strong>Side-on.</strong> Snap to PC1. Kept variance is at its peak and lost variance at its lowest, at the same angle. Maximising spread and minimising error are the same goal.</span><button class="btn small" type="button" data-try="pc1">Set it up</button></li>
+    <li><span><strong>It is an eigenvector.</strong> Show eigenvectors. PC1 lies exactly on the long violet arrow, and the kept variance equals the biggest eigenvalue <i>λ</i><sub>1</sub>.</span><button class="btn small" type="button" data-try="eig">Set it up</button></li>
+    <li><span><strong>Four points by hand.</strong> (1, 2), (2, 1), (3, 4), (4, 3). PC1 is at 45°, kept variance 2, lost 0.5: PC1 explains 2/2.5 = 80%.</span><button class="btn small" type="button" data-try="four">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> points are centred first. <i>S</i> is the covariance matrix with divisor <i>n</i>. For a unit axis <i>u</i> at angle <i>θ</i>, <i>u</i> = (cos <i>θ</i>, sin <i>θ</i>); kept variance is <i>u</i><sup>T</sup><i>Su</i> and lost variance is the average squared distance from each point to the axis. Kept + lost = trace of <i>S</i>, whatever the angle.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Centre the data.</strong> Subtract the mean of each feature, so the cloud sits around the origin.</li>
+    <li><strong>Measure the spread.</strong> Build the covariance matrix <i>S</i>. Its diagonal holds each feature's variance; the off-diagonal says how features move together.</li>
+    <li><strong>Find the best direction.</strong> The variance of the shadow on a unit direction <i>u</i> is <span class="m"><i>u</i><sup>T</sup><i>Su</i></span>. The <i>u</i> that makes it biggest is the <span class="t">eigenvector</span> of <i>S</i> with the largest <span class="t">eigenvalue</span>, and that eigenvalue is the variance captured.</li>
+    <li><strong>Take the rest in order.</strong> PC2 is the next eigenvector, at right angles to PC1, and so on. Sort by eigenvalue, largest first.</li>
+    <li><strong>Keep <i>k</i>, project, and maybe rebuild.</strong> Each point's new coordinates are its shadow lengths on the kept directions. Rebuilding from them loses only the dropped directions. In symbols: new coordinates are <span class="m"><i>z</i> = <i>U</i><sub><i>k</i></sub><sup>T</sup>(<i>x</i> − <i>x̄</i>)</span>. Rebuilding with <span class="m"><i>x̂</i> = <i>x̄</i> + <i>U</i><sub><i>k</i></sub><i>z</i></span> misses exactly the dropped directions: the error equals the sum of the dropped eigenvalues (times <i>n</i>).</li>
+  </ol>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Step</th><th>Four points (1, 2), (2, 1), (3, 4), (4, 3)</th></tr></thead>
+      <tbody>
+        <tr><td>Centre</td><td><i>x̄</i> = (2.5, 2.5); centred: (−1.5, −0.5), (−0.5, −1.5), (0.5, 1.5), (1.5, 0.5)</td></tr>
+        <tr><td>Covariance</td><td><i>S</i> = [[1.25, 0.75], [0.75, 1.25]]</td></tr>
+        <tr><td>Eigenvalues</td><td>(1.25 − <i>λ</i>)<sup>2</sup> = 0.75<sup>2</sup> gives <i>λ</i><sub>1</sub> = 2, <i>λ</i><sub>2</sub> = 0.5</td></tr>
+        <tr><td>Eigenvectors</td><td><i>u</i><sub>1</sub> = (1, 1)/√2, <i>u</i><sub>2</sub> = (1, −1)/√2</td></tr>
+        <tr><td>Explained</td><td>PC1: 2/2.5 = 80%</td></tr>
+        <tr><td>Scores</td><td><i>z</i> = −1.414, −1.414, +1.414, +1.414; their variance is 8/4 = 2 = <i>λ</i><sub>1</sub></td></tr>
+        <tr><td>Rebuild</td><td>(1, 2) → (1.5, 1.5), squared error 0.5; total 4 × 0.5 = 2 = <i>n</i> × <i>λ</i><sub>2</sub></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============ VIZ 2: scree ============ -->
+<section class="story" aria-labelledby="s-scree">
+  <h2 id="s-scree"><span class="num">03</span>How many components to keep?</h2>
+  <p>Each eigenvalue is the variance along its component. The <span class="t">explained variance ratio</span> of PC <i>k</i> is <span class="m"><i>λ</i><sub><i>k</i></sub> / Σ<sub><i>j</i></sub> <i>λ</i><sub><i>j</i></sub></span>. A <span class="t">scree plot</span> shows the eigenvalues from largest to smallest; you keep the smallest <i>k</i> whose running total reaches a target such as 90–95%, or stop where the plot bends.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Read a scree plot, with and without standardising</h3>
+    <p>200 people, 6 measurements: height (cm), arm span (cm), leg length (cm), weight (grams), shoe size, reaction time (ms). Bars are eigenvalues as a share of the total; the line is the running total. Bars you keep are filled.</p>
+  </div>
+  <div class="viz-stage"><svg id="v2-svg" role="img" aria-label="Scree plot: six eigenvalue bars in decreasing order and the cumulative explained variance line with a 90 percent guide."></svg></div>
+  <div class="controls">
+    <label class="switch"><input type="checkbox" id="v2-std" checked> Standardise features first</label>
+    <div class="control grow">
+      <label for="v2-k">Components kept <span class="m"><i>k</i></span></label>
+      <input type="range" id="v2-k" min="1" max="6" step="1" value="2">
+      <output id="v2-k-out" for="v2-k"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout accent"><span class="k">Variance kept with k</span><span class="v" id="v2-cum">0</span></div>
+    <div class="readout"><span class="k">Smallest k for 90%</span><span class="v" id="v2-k90">0</span></div>
+    <div class="readout"><span class="k">PC1 mostly made of</span><span class="v" id="v2-pc1">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>One big "size" direction.</strong> Standardised. Height, arm span, leg length, shoe size and weight all rise together, so PC1 alone carries a large share. Reaction time has nothing to do with size, so it gets a component of its own.</span><button class="btn small" type="button" data-try2="std">Set it up</button></li>
+    <li><span><strong>Units take over.</strong> Turn standardising off. Weight is in grams, so its variance is millions of times bigger. PC1 becomes "weight" and claims almost everything. PCA chases variance, so units decide the answer.</span><button class="btn small" type="button" data-try2="raw">Set it up</button></li>
+    <li><span><strong>Find the cut-off.</strong> Standardised, slide <i>k</i> until the running total passes the dashed 90% line.</span><button class="btn small" type="button" data-try2="k90">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Data</strong> (seeded): a hidden "body size" drives height, arm span, leg length, shoe size and weight; a hidden "build" also drives weight; reaction time is independent. Eigenvalues come from the 6 × 6 covariance matrix (Jacobi method).</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">04</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>PCA</dt><dd>Find perpendicular directions of greatest variance; keep the top few as new features.</dd></div>
+    <div><dt>Dimensionality reduction</dt><dd>Describing each point with fewer numbers while keeping most of the information.</dd></div>
+    <div><dt>Principal component (PC)</dt><dd>A unit direction <i>u</i><sub><i>k</i></sub>: an eigenvector of the covariance matrix.</dd></div>
+    <div><dt>Centring</dt><dd>Subtracting the mean <i>x̄</i> from every point.</dd></div>
+    <div><dt>Covariance matrix S</dt><dd>(1/<i>n</i>) Σ <i>x̃</i><sub><i>i</i></sub><i>x̃</i><sub><i>i</i></sub><sup>T</sup> for centred points: symmetric and PSD.</dd></div>
+    <div><dt>Eigenvector / eigenvalue</dt><dd><i>Su</i> = <i>λu</i>: <i>S</i> only stretches <i>u</i>, by <i>λ</i>.</dd></div>
+    <div><dt>Variance along a PC</dt><dd><i>u</i><sub><i>k</i></sub><sup>T</sup><i>Su</i><sub><i>k</i></sub> = <i>λ</i><sub><i>k</i></sub>.</dd></div>
+    <div><dt>Orthogonal PCs</dt><dd>Each PC is at right angles to the others, and the scores along different PCs are uncorrelated.</dd></div>
+    <div><dt>Projection / scores z</dt><dd>New coordinates <i>z</i> = <i>U</i><sub><i>k</i></sub><sup>T</sup>(<i>x</i> − <i>x̄</i>). They are uncorrelated.</dd></div>
+    <div><dt>Reconstruction</dt><dd><i>x̂</i> = <i>x̄</i> + <i>U</i><sub><i>k</i></sub><i>z</i>, back in the original space.</dd></div>
+    <div><dt>Reconstruction error</dt><dd>Sum of squared distances from points to their rebuilds = <i>n</i> × (sum of dropped eigenvalues).</dd></div>
+    <div><dt>Explained variance ratio</dt><dd><i>λ</i><sub><i>k</i></sub> / Σ <i>λ</i><sub><i>j</i></sub>: the share of total variance PC <i>k</i> carries.</dd></div>
+    <div><dt>Cumulative explained variance</dt><dd>Running total of the ratios; keep the smallest <i>k</i> reaching about 90–95%.</dd></div>
+    <div><dt>Scree plot</dt><dd>Eigenvalues in decreasing order; look for the elbow.</dd></div>
+    <div><dt>Standardise</dt><dd>Rescale each feature to mean 0, spread 1 so units do not decide the answer.</dd></div>
+    <div><dt>SVD</dt><dd>How software computes PCA in practice; not needed here: <i>X̃</i> = <i>U</i>Σ<i>V</i><sup>T</sup>; columns of <i>V</i> are the PCs and <i>λ</i><sub><i>k</i></sub> = <i>σ</i><sub><i>k</i></sub><sup>2</sup>/<i>n</i>.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">05</span>The maths, gently</h2>
+  <h3>The recipe</h3>
+  <div class="math left"><i>x̃</i><sub><i>i</i></sub> = <i>x</i><sub><i>i</i></sub> − <i>x̄</i><br><i>S</i> = (1/<i>n</i>) Σ<sub><i>i</i></sub> <i>x̃</i><sub><i>i</i></sub> <i>x̃</i><sub><i>i</i></sub><sup>T</sup><br><i>S u</i><sub><i>k</i></sub> = <i>λ</i><sub><i>k</i></sub> <i>u</i><sub><i>k</i></sub>,&nbsp; <i>λ</i><sub>1</sub> ≥ <i>λ</i><sub>2</sub> ≥ …<br><i>z</i><sub><i>i</i></sub> = <i>U</i><sub><i>k</i></sub><sup>T</sup> <i>x̃</i><sub><i>i</i></sub>,&nbsp; <i>x̂</i><sub><i>i</i></sub> = <i>x̄</i> + <i>U</i><sub><i>k</i></sub> <i>z</i><sub><i>i</i></sub></div>
+  <dl class="where">
+    <div><dt><i>n</i>, <i>d</i></dt><dd>number of points and of original features</dd></div>
+    <div><dt><i>x̄</i></dt><dd>the mean vector of the data</dd></div>
+    <div><dt><i>u</i><sub><i>k</i></sub>, <i>λ</i><sub><i>k</i></sub></dt><dd>unit eigenvectors of <i>S</i> and their eigenvalues, sorted largest first</dd></div>
+    <div><dt><i>U</i><sub><i>k</i></sub></dt><dd>the <i>d</i> × <i>k</i> matrix whose columns are the top <i>k</i> eigenvectors</dd></div>
+    <div><dt><i>z</i><sub><i>i</i></sub></dt><dd>the <i>k</i> new coordinates (scores) of point <i>i</i></dd></div>
+  </dl>
+  <h3>Why eigenvectors?</h3>
+  <p class="c-muted">This uses the Lagrange trick from topic 11; skip it if you have not done that topic yet.</p>
+  <p>The shadow variance on unit <i>u</i> is <span class="m">(1/<i>n</i>) Σ (<i>u</i><sup>T</sup><i>x̃</i><sub><i>i</i></sub>)<sup>2</sup> = <i>u</i><sup>T</sup><i>Su</i></span>. We maximise it with the rule ‖<i>u</i>‖ = 1 (otherwise a longer <i>u</i> would always win). The Lagrangian is <span class="m"><i>u</i><sup>T</sup><i>Su</i> − <i>λ</i>(<i>u</i><sup>T</sup><i>u</i> − 1)</span>; its gradient 2<i>Su</i> − 2<i>λu</i> = 0 gives <span class="m"><i>Su</i> = <i>λu</i></span>. Then the variance is <i>u</i><sup>T</sup><i>Su</i> = <i>λ</i>, so the best <i>u</i> has the largest <i>λ</i>.</p>
+  <div class="math">explained ratio of PC <i>k</i> = <i>λ</i><sub><i>k</i></sub> / Σ<sub><i>j</i></sub> <i>λ</i><sub><i>j</i></sub></div>
+  <dl class="where">
+    <div><dt>Σ<sub><i>j</i></sub> <i>λ</i><sub><i>j</i></sub></dt><dd>the total variance: the sum of the diagonal of <i>S</i> (its trace)</dd></div>
+  </dl>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>Always centre; standardise when units differ. Eigenvalues are variances, not standard deviations. PCA ignores labels, so the biggest-variance direction is not always the most useful for prediction. Fit the scaler and PCA on training data only, then apply the same transform to test data.</p>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">06</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>Centre (and usually standardise) → covariance <i>S</i> → eigenvectors of <i>S</i>, sorted by eigenvalue, are the PCs.</li>
+      <li><i>λ</i><sub><i>k</i></sub> is the variance along PC <i>k</i>; explained ratio <i>λ</i><sub><i>k</i></sub> / Σ<i>λ</i><sub><i>j</i></sub>.</li>
+      <li>PC1 both maximises projected variance and minimises squared reconstruction error.</li>
+      <li>Project <i>z</i> = <i>U</i><sub><i>k</i></sub><sup>T</sup>(<i>x</i> − <i>x̄</i>); the error equals the dropped eigenvalues (times <i>n</i>).</li>
+      <li>Choose <i>k</i> with the cumulative ratio (90–95%) or the scree elbow.</li>
+      <li>The scores are uncorrelated. PCA is linear and unsupervised.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">07</span>Go deeper</h2>
+  <p>PCA done by hand on four points, the "best angle" search in numbers, every formula in one place, and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" role="group" id="ws1" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: PCA on four points</h4>
+      <p>Points (1, 2), (2, 1), (3, 4), (4, 3). Keep one component (<i>k</i> = 1). Covariance uses the divisor <i>n</i> = 4.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="The four points around their mean (2.5, 2.5). Later steps add the two eigenvector directions, the shadows of the points on the first component, and the rebuilt points with their errors."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Centre: <i>x̄</i> = (2.5, 2.5). Centred points <i>x̃</i>: (−1.5, −0.5), (−0.5, −1.5), (0.5, 1.5), (1.5, 0.5).</div>
+          <p class="step-why">We moved the cloud so its middle sits at the origin. Directions are now measured from the centre.</p></li>
+        <li><div class="step-work"><i>S</i><sub>11</sub> = (2.25 + 0.25 + 0.25 + 2.25)/4 = 1.25; &nbsp;<i>S</i><sub>12</sub> = (0.75 × 4)/4 = 0.75. &nbsp;<i>S</i> = [[1.25, 0.75], [0.75, 1.25]].</div>
+          <p class="step-why">Each feature has variance 1.25, and they rise together (positive 0.75): the cloud leans along the diagonal.</p></li>
+        <li><div class="step-work">det(<i>S</i> − <i>λI</i>) = (1.25 − <i>λ</i>)<sup>2</sup> − 0.75<sup>2</sup> = 0, so 1.25 − <i>λ</i> = ±0.75: &nbsp;<i>λ</i><sub>1</sub> = 2, <i>λ</i><sub>2</sub> = 0.5.</div>
+          <p class="step-why">The eigenvalues are the spreads along the two best axes. They add to 2.5, the total variance (1.25 + 1.25).</p></li>
+        <li><div class="step-work"><i>u</i><sub>1</sub> = (1, 1)/√2, <i>u</i><sub>2</sub> = (1, −1)/√2. Check: <i>S</i>(1, 1) = (2, 2) = 2 × (1, 1).</div>
+          <p class="step-why">PC1 runs along the diagonal, PC2 at right angles to it. <i>S</i> only stretches these directions, it does not turn them.</p></li>
+        <li><div class="step-work">Explained by PC1: 2 / 2.5 = 0.8 = 80%.</div>
+          <p class="step-why">One number per point keeps 80% of the spread of two.</p></li>
+        <li><div class="step-work">Scores <i>z</i> = <i>u</i><sub>1</sub><sup>T</sup><i>x̃</i> = −2/√2, −2/√2, +2/√2, +2/√2 ≈ −1.414, −1.414, +1.414, +1.414. Their variance (4 × 2)/4 = 2 = <i>λ</i><sub>1</sub>.</div>
+          <p class="step-why">Each point's shadow length on PC1. The spread of the shadows is exactly the top eigenvalue.</p></li>
+        <li><div class="step-work">Rebuild (1, 2): <i>x̂</i> = (2.5, 2.5) − 1.414 × (0.707, 0.707) = (1.5, 1.5); error 0.5<sup>2</sup> + 0.5<sup>2</sup> = 0.5. Total 4 × 0.5 = 2 = <i>n</i> × <i>λ</i><sub>2</sub>.</div>
+          <p class="step-why">Going back to 2-D loses only the dropped direction. The total error is the dropped eigenvalue times <i>n</i>.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" role="group" id="ws2" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: try every angle</h4>
+      <p>Same <i>S</i> = [[1.25, 0.75], [0.75, 1.25]]. A unit axis at angle <i>θ</i> is <span class="m"><i>u</i> = (cos <i>θ</i>, sin <i>θ</i>)</span>.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="The kept variance 1.25 + 0.75 sin 2θ plotted against the angle θ from 0° to 180°, a wave between 0.5 and 2. The current angle is marked with a dot. The last step adds the lost variance as a dashed mirror curve."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Kept variance <i>u</i><sup>T</sup><i>Su</i> = 1.25 cos<sup>2</sup><i>θ</i> + 2 × 0.75 sin <i>θ</i> cos <i>θ</i> + 1.25 sin<sup>2</sup><i>θ</i> = 1.25 + 0.75 sin 2<i>θ</i>.</div>
+          <p class="step-why">We wrote the shadow's spread as a formula in the angle, using cos<sup>2</sup> + sin<sup>2</sup> = 1 and 2 sin cos = sin 2<i>θ</i>.</p></li>
+        <li><div class="step-work"><i>θ</i> = 0° (the <i>x</i><sub>1</sub> axis): kept 1.25, lost 2.5 − 1.25 = 1.25.</div>
+          <p class="step-why">An ordinary axis keeps only the spread of one feature: half the total.</p></li>
+        <li><div class="step-work"><i>θ</i> = 30°: kept 1.25 + 0.75 × 0.866 ≈ 1.900, lost ≈ 0.600.</div>
+          <p class="step-why">Turning towards the diagonal catches more of the spread.</p></li>
+        <li><div class="step-work"><i>θ</i> = 45°: kept 1.25 + 0.75 × 1 = 2 = <i>λ</i><sub>1</sub>, lost 0.5. The largest possible, since sin 2<i>θ</i> ≤ 1.</div>
+          <p class="step-why">The best angle is exactly the first eigenvector, and the best kept variance is exactly <i>λ</i><sub>1</sub>.</p></li>
+        <li><div class="step-work"><i>θ</i> = 135°: kept 1.25 − 0.75 = 0.5 = <i>λ</i><sub>2</sub>, lost 2.</div>
+          <p class="step-why">The worst angle is the second eigenvector: the thin direction of the cigar.</p></li>
+        <li><div class="step-work">At every angle, kept + lost = 2.5 = trace of <i>S</i>.</div>
+          <p class="step-why">The total is fixed, so "keep the most spread" and "lose the least" are the same goal.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Centre and covariance</h4>
+      <div class="math left"><i>x̃</i><sub><i>i</i></sub> = <i>x</i><sub><i>i</i></sub> − <i>x̄</i><br><i>S</i> = (1/<i>n</i>) Σ<sub><i>i</i></sub> <i>x̃</i><sub><i>i</i></sub><i>x̃</i><sub><i>i</i></sub><sup>T</sup></div>
+      <dl class="where">
+        <div><dt><i>x̄</i></dt><dd>mean of the data</dd></div>
+        <div><dt><i>n</i></dt><dd>number of points</dd></div>
+        <div><dt><i>S</i></dt><dd>covariance matrix: variances on the diagonal, co-movement off it</dd></div>
+      </dl>
+      <p class="use-when">you start PCA: always centre first.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Principal components</h4>
+      <div class="math"><i>S u</i><sub><i>k</i></sub> = <i>λ</i><sub><i>k</i></sub> <i>u</i><sub><i>k</i></sub>, &nbsp;<i>λ</i><sub>1</sub> ≥ <i>λ</i><sub>2</sub> ≥ …</div>
+      <dl class="where">
+        <div><dt><i>u</i><sub><i>k</i></sub></dt><dd>unit eigenvector: the direction of PC <i>k</i></dd></div>
+        <div><dt><i>λ</i><sub><i>k</i></sub></dt><dd>eigenvalue: the variance along PC <i>k</i></dd></div>
+      </dl>
+      <p class="use-when">you need the new axes, sorted from most to least spread.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Variance along a direction</h4>
+      <div class="math">(1/<i>n</i>) Σ (<i>u</i><sup>T</sup><i>x̃</i><sub><i>i</i></sub>)<sup>2</sup> = <i>u</i><sup>T</sup><i>Su</i> <span class="eq-note">= <i>λ</i><sub><i>k</i></sub> when <i>u</i> = <i>u</i><sub><i>k</i></sub></span></div>
+      <dl class="where">
+        <div><dt><i>u</i></dt><dd>any unit direction, ‖<i>u</i>‖ = 1</dd></div>
+      </dl>
+      <p class="use-when">you measure the shadow's spread for a chosen axis (Example 2).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Why eigenvectors (Lagrange)</h4>
+      <div class="math left">max <i>u</i><sup>T</sup><i>Su</i> s.t. <i>u</i><sup>T</sup><i>u</i> = 1<br>∇[<i>u</i><sup>T</sup><i>Su</i> − <i>λ</i>(<i>u</i><sup>T</sup><i>u</i> − 1)] = 2<i>Su</i> − 2<i>λu</i> = 0</div>
+      <dl class="where">
+        <div><dt><i>λ</i></dt><dd>the Lagrange multiplier, which turns out to be the eigenvalue</dd></div>
+      </dl>
+      <p class="use-when">you want to know why the best axis must be an eigenvector.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Scores and reconstruction</h4>
+      <div class="math left"><i>z</i><sub><i>i</i></sub> = <i>U</i><sub><i>k</i></sub><sup>T</sup><i>x̃</i><sub><i>i</i></sub><br><i>x̂</i><sub><i>i</i></sub> = <i>x̄</i> + <i>U</i><sub><i>k</i></sub><i>z</i><sub><i>i</i></sub></div>
+      <dl class="where">
+        <div><dt><i>U</i><sub><i>k</i></sub></dt><dd><i>d</i> × <i>k</i> matrix of the top <i>k</i> eigenvectors</dd></div>
+        <div><dt><i>z</i><sub><i>i</i></sub></dt><dd>the <i>k</i> new coordinates of point <i>i</i></dd></div>
+      </dl>
+      <p class="use-when">you compress points to <i>k</i> numbers, or rebuild them.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Reconstruction error</h4>
+      <div class="math">Σ<sub><i>i</i></sub> ‖<i>x</i><sub><i>i</i></sub> − <i>x̂</i><sub><i>i</i></sub>‖<sup>2</sup> = <i>n</i> × Σ<sub><i>j</i> &gt; <i>k</i></sub> <i>λ</i><sub><i>j</i></sub></div>
+      <dl class="where">
+        <div><dt><i>j</i> &gt; <i>k</i></dt><dd>the dropped components</dd></div>
+      </dl>
+      <p class="use-when">you need the cost of dropping components (4 × 0.5 = 2 in Example 1).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Explained variance ratio</h4>
+      <div class="math"><i>λ</i><sub><i>k</i></sub> / Σ<sub><i>j</i></sub> <i>λ</i><sub><i>j</i></sub> <span class="eq-note">Σ<sub><i>j</i></sub> <i>λ</i><sub><i>j</i></sub> = trace of <i>S</i></span></div>
+      <dl class="where">
+        <div><dt>trace</dt><dd>sum of the diagonal of <i>S</i>: the total variance</dd></div>
+      </dl>
+      <p class="use-when">you choose <i>k</i>: keep the smallest <i>k</i> whose running total reaches 90-95%.</p>
+    </li>
+    <li class="formula-card">
+      <h4>PCA through the SVD</h4>
+      <div class="math"><i>X̃</i> = <i>U</i>Σ<i>V</i><sup>T</sup>, &nbsp;<i>λ</i><sub><i>k</i></sub> = <i>σ</i><sub><i>k</i></sub><sup>2</sup>/<i>n</i></div>
+      <dl class="where">
+        <div><dt><i>X̃</i></dt><dd>the centred data, one row per point</dd></div>
+        <div><dt><i>V</i></dt><dd>its columns are the principal components</dd></div>
+        <div><dt><i>σ</i><sub><i>k</i></sub></dt><dd>singular values</dd></div>
+        <div><dt>Σ</dt><dd>careful: here Σ is the table of singular values, not the covariance matrix <i>S</i></dd></div>
+      </dl>
+      <p class="use-when">you wonder what software does under the hood.</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Skip centring, the eigenvectors are the same"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Run PCA on the raw points.</p></div>
+        <div class="mistake-right"><p>Without centring, the "spread" is measured from the origin, so the mean gets counted as variance. For the four points the top eigenvalue becomes 14.5 instead of 2: the extra 12.5 is just ‖<i>x̄</i>‖<sup>2</sup> = 2.5<sup>2</sup> + 2.5<sup>2</sup>. Always subtract <i>x̄</i> first.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Units do not matter"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Run PCA on height in cm and weight in grams as they are.</p></div>
+        <div class="mistake-right"><p>Weight in grams has a huge variance, so PC1 becomes "weight" alone. Standardise each feature (mean 0, spread 1) when units differ.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"The eigenvalue is the spread in units"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p><i>λ</i><sub>1</sub> = 2 means the scores spread about ±2.</p></div>
+        <div class="mistake-right"><p>Eigenvalues are variances. The standard deviation is √<i>λ</i><sub>1</sub> = √2 ≈ 1.414, which matches the scores ±1.414.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"The biggest-variance direction is the most useful"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Keep PC1 and the classes will separate along it.</p></div>
+        <div class="mistake-right"><p>PCA never looks at labels. Two long, parallel clouds can differ only along the thin direction, which PCA drops first.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Two long, parallel clouds, one red and one blue, lying side by side. PC1 runs along their length and mixes them; the thin direction across them separates them perfectly."></svg>
+        <figcaption>PC1 (along) mixes the classes; the dropped PC2 (across) separates them.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"Fit PCA on all the data"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Compute the mean, scaler and components on train and test together.</p></div>
+        <div class="mistake-right"><p>That leaks test information into training. Fit on the training data only, then apply the same transform to the test data.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="eigen-covariance.html"><span class="lead-kicker">Look back</span><span class="lead-title">Eigenvectors, PSD &amp; covariance</span><span class="lead-why">The covariance matrix and eigenvectors that PCA is built on.</span></a></li>
+    <li><a class="lead-card" href="lagrange-kkt.html"><span class="lead-kicker">Look back</span><span class="lead-title">Constrained optimization, Lagrange &amp; KKT</span><span class="lead-why">The tool that proves the best axis is an eigenvector.</span></a></li>
+    <li><a class="lead-card" href="kmeans.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Clustering &amp; K-means</span><span class="lead-why">Reduce many features with PCA, then cluster or plot the few that are left.</span></a></li>
+    <li><a class="lead-card" href="../dl/index.html"><span class="lead-kicker">Next track</span><span class="lead-title">Deep learning &amp; generative AI</span><span class="lead-why">You have finished the ML path from vectors to PCA. Neural networks reuse its gradients, losses and linear algebra.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="kmeans.html"><small>← Previous</small><span class="title">Clustering &amp; K-means</span></a>
+  <a class="next" href="../dl/index.html"><small>Next track →</small><span class="title">Deep learning &amp; generative AI</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /** Jacobi eigen-decomposition of a symmetric matrix: {values (desc), vectors (unit, matching)}. */
+  function eigSym(A) {
+    var n = A.length, a = A.map(function (r) { return r.slice(); }), v = [], i, j, k;
+    for (i = 0; i < n; i++) { v.push([]); for (j = 0; j < n; j++) v[i].push(i === j ? 1 : 0); }
+    for (var sweep = 0; sweep < 100; sweep++) {
+      var off = 0; for (i = 0; i < n; i++) for (j = i + 1; j < n; j++) off += a[i][j] * a[i][j];
+      if (off < 1e-22) break;
+      for (var p = 0; p < n; p++) for (var q = p + 1; q < n; q++) {
+        if (Math.abs(a[p][q]) < 1e-15) continue;
+        var th = (a[q][q] - a[p][p]) / (2 * a[p][q]), t = (th >= 0 ? 1 : -1) / (Math.abs(th) + Math.sqrt(th * th + 1));
+        var c = 1 / Math.sqrt(t * t + 1), s = t * c;
+        for (k = 0; k < n; k++) { var akp = a[k][p], akq = a[k][q]; a[k][p] = c * akp - s * akq; a[k][q] = s * akp + c * akq; }
+        for (k = 0; k < n; k++) { var apk = a[p][k], aqk = a[q][k]; a[p][k] = c * apk - s * aqk; a[q][k] = s * apk + c * aqk; }
+        for (k = 0; k < n; k++) { var vkp = v[k][p], vkq = v[k][q]; v[k][p] = c * vkp - s * vkq; v[k][q] = s * vkp + c * vkq; }
+      }
+    }
+    var idx = V.range(n).sort(function (x, y) { return a[y][y] - a[x][x]; });
+    return { values: idx.map(function (i) { return a[i][i]; }), vectors: idx.map(function (i) { return v.map(function (r) { return r[i]; }); }) };
+  }
+
+  /* ================= VIZ 1: rotate an axis ================= */
+  var rng = V.rng(8), CLOUD = [];
+  for (var i = 0; i < 60; i++) {
+    var a = V.gauss(rng, 0, 2), b = V.gauss(rng, 0, 0.6), t = V.rad(32);
+    CLOUD.push([a * Math.cos(t) - b * Math.sin(t), a * Math.sin(t) + b * Math.cos(t)]);
+  }
+  var FOUR = [[1, 2], [2, 1], [3, 4], [4, 3]];
+  function centre(P) { var m = [V.mean(P.map(function (p) { return p[0]; })), V.mean(P.map(function (p) { return p[1]; }))]; return P.map(function (p) { return [p[0] - m[0], p[1] - m[1]]; }); }
+  var svg1 = V.$('#v1-svg');
+  var W = 420, H = 420, M = { t: 16, r: 16, b: 40, l: 40 };
+  var P1, ptsG, projG, errG, axisEl, eigG, handle, s1 = { ds: 'cloud', ang: 100, eig: false, X: null, S: null, E: null };
+  function build1() {
+    V.clear(svg1);
+    var R = s1.ds === 'cloud' ? 6 : 2.4;
+    P1 = V.plot(svg1, { w: W, h: H, m: M, x: [-R, R], y: [-R, R] });
+    V.axes(P1.layer('axes', true), P1.xs, P1.ys, { xTicks: 6, yTicks: 6, xLabel: 'x₁ − x̄₁', yLabel: 'x₂ − x̄₂', origin: true });
+    errG = P1.layer('err'); eigG = P1.layer('eig');
+    axisEl = V.svg('line', { 'class': 'curve s-accent' }, P1.layer('axis'));
+    ptsG = P1.layer('pts'); projG = P1.layer('proj');
+    s1.X.forEach(function (p) { V.svg('circle', { cx: P1.xs(p[0]), cy: P1.ys(p[1]), r: s1.ds === 'cloud' ? 4 : 7, 'class': 'f-blue', 'fill-opacity': 0.75 }, ptsG); });
+    handle = V.svg('g', {}, P1.layer('h', true));
+    V.svg('circle', { r: 16, 'class': 'ring' }, handle);
+    V.svg('circle', { r: 8, 'class': 'f-accent s-surface', 'stroke-width': 2 }, handle);
+    V.drag(handle, {
+      svg: svg1, keyStep: 6, label: 'Axis angle handle: drag around the centre, or use the arrow keys to rotate the axis.',
+      getPos: function () { var r = 0.85 * P1.xs.domain[1], u = dir(); return { x: P1.xs(u[0] * r), y: P1.ys(u[1] * r) }; },
+      onMove: function (p) {
+        var x = P1.xs.invert(p.x), y = P1.ys.invert(p.y), deg = V.deg(Math.atan2(y, x));
+        if (deg < 0) deg += 180; if (deg > 180) deg -= 180;
+        a1.set(Math.round(deg));
+      }
+    });
+  }
+  function dir() { var t = V.rad(s1.ang); return [Math.cos(t), Math.sin(t)]; }
+  function quadS(u) { var S = s1.S; return S[0][0] * u[0] * u[0] + 2 * S[0][1] * u[0] * u[1] + S[1][1] * u[1] * u[1]; }
+  var svgC = V.$('#v1-curve');
+  var PC = V.plot(svgC, { w: 340, h: 420, m: { t: 16, r: 16, b: 40, l: 44 }, x: [0, 180], y: [0, 5] });
+  var cAx = PC.layer('axes', true), cKeep = V.svg('path', { 'class': 'curve s-accent' }, PC.layer('k')), cLost = V.svg('path', { 'class': 'curve thin dashed s-red' }, PC.layer('l'));
+  var cMark = V.svg('line', { 'class': 'leader' }, PC.layer('m')), cDot = V.svg('circle', { r: 6, 'class': 'f-accent' }, PC.layer('m', true));
+  var cLabK = V.svg('text', { 'class': 'lbl-sm' }, PC.layer('m', true)), cLabL = V.svg('text', { 'class': 'lbl-sm' }, PC.layer('m', true));
+  function setData(ds) {
+    s1.ds = ds;
+    s1.X = centre(ds === 'cloud' ? CLOUD : FOUR);
+    s1.S = V.mat.cov2(s1.X, false);
+    s1.E = eigSym(s1.S);
+    build1();
+    var tr = s1.S[0][0] + s1.S[1][1];
+    PC.ys = V.scale([0, tr * 1.08], [PC.y0, PC.y1]);
+    V.axes(cAx, PC.xs, PC.ys, { xTicks: 6, yTicks: 5, xLabel: 'axis angle (°)', yLabel: 'variance' });
+    cKeep.setAttribute('d', V.fnPath(function (d) { var t = V.rad(d); return quadS([Math.cos(t), Math.sin(t)]); }, PC.xs, PC.ys, 0, 180, 180));
+    cLost.setAttribute('d', V.fnPath(function (d) { var t = V.rad(d); return tr - quadS([Math.cos(t), Math.sin(t)]); }, PC.xs, PC.ys, 0, 180, 180));
+    draw1();
+  }
+  function pc1Angle() { var v = s1.E.vectors[0], d = V.deg(Math.atan2(v[1], v[0])); if (d < 0) d += 180; if (d >= 180) d -= 180; return d; }
+  function draw1() {
+    var u = dir(), R = P1.xs.domain[1] * 1.2, tr = s1.S[0][0] + s1.S[1][1];
+    V.attr(axisEl, { x1: P1.xs(-u[0] * R), y1: P1.ys(-u[1] * R), x2: P1.xs(u[0] * R), y2: P1.ys(u[1] * R) });
+    var hr = 0.85 * P1.xs.domain[1];
+    handle.setAttribute('transform', 'translate(' + P1.xs(u[0] * hr) + ',' + P1.ys(u[1] * hr) + ')');
+    V.clear(projG); V.clear(errG);
+    var lost = 0;
+    s1.X.forEach(function (p) {
+      var z = p[0] * u[0] + p[1] * u[1], q = [z * u[0], z * u[1]];
+      lost += (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]);
+      V.svg('line', { x1: P1.xs(p[0]), y1: P1.ys(p[1]), x2: P1.xs(q[0]), y2: P1.ys(q[1]), 'class': 'curve thin dotted s-red' }, errG);
+      V.svg('circle', { cx: P1.xs(q[0]), cy: P1.ys(q[1]), r: 2.6, 'class': 'f-accent' }, projG);
+    });
+    lost /= s1.X.length;
+    var keep = quadS(u);
+    V.clear(eigG);
+    if (s1.eig) {
+      s1.E.vectors.forEach(function (v, k) {
+        var L = 2 * Math.sqrt(s1.E.values[k]);
+        V.svg('line', { x1: P1.xs(0), y1: P1.ys(0), x2: P1.xs(v[0] * L), y2: P1.ys(v[1] * L), 'class': 'curve s-violet', 'marker-end': V.arrowMarker(svg1, 'violet', 7) }, eigG);
+        V.svg('text', { x: P1.xs(v[0] * L) + 6, y: P1.ys(v[1] * L) - 6, 'class': 'lbl-math', text: 'u' + V.subText(k + 1) }, eigG);
+      });
+    }
+    V.attr(cMark, { x1: PC.xs(s1.ang), x2: PC.xs(s1.ang), y1: PC.y1, y2: PC.y0 });
+    V.attr(cDot, { cx: PC.xs(s1.ang), cy: PC.ys(keep) });
+    V.attr(cLabK, { x: PC.xs(s1.ang) + 6, y: PC.ys(keep) - 8, text: 'kept' });
+    V.attr(cLabL, { x: PC.xs(s1.ang) + 6, y: PC.ys(tr - keep) + 16, text: 'lost' });
+    V.text('#v1-keep', V.fmt(keep, 3));
+    V.text('#v1-lost', V.fmt(lost, 3));
+    V.text('#v1-tot', V.fmt(tr, 3));
+    V.text('#v1-share', V.pct(keep / tr, 1));
+    var l1 = s1.E.values[0], el = V.$('#v1-verdict'), msg, cls = '';
+    if (Math.abs(keep - l1) < 1e-3 * l1) { msg = 'This is PC1: kept variance ' + V.fmt(keep, 3) + ' = λ₁, the largest eigenvalue. Lost variance ' + V.fmt(lost, 3) + ' = λ₂ is as small as it can be.'; cls = 'good'; }
+    else if (keep < s1.E.values[1] * 1.05) msg = 'Close to end-on: almost all the spread is lost. Kept + lost is always ' + V.fmt(tr, 3) + '.';
+    else msg = 'Kept ' + V.pct(keep / tr, 1) + ' of the variance. Turn the axis to make the dotted error lines shorter: the kept share rises at the same time.';
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  var a1 = V.bindSlider('#v1-a', { out: '#v1-a-out', fmt: function (v) { return V.fmt(v, 0) + '°'; }, onInput: function (v) { s1.ang = v; draw1(); } });
+  var ds1 = V.bindRadios('v1-ds', setData);
+  var eig1 = V.bindCheck('#v1-eig', function (b) { s1.eig = b; draw1(); });
+  function snap() { s1.ang = pc1Angle(); a1.set(Math.round(s1.ang), true); V.text('#v1-a-out', V.fmt(s1.ang, 1) + '°'); draw1(); }
+  V.$('#v1-snap').addEventListener('click', snap);
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var k = b.getAttribute('data-try');
+      var ds = k === 'four' ? 'four' : 'cloud';
+      ds1.set(ds, true); eig1.set(k === 'eig', true); s1.eig = k === 'eig';
+      setData(ds);
+      if (k === 'across') { var d = Math.round(pc1Angle() + 90) % 180; s1.ang = d; a1.set(d, true); draw1(); } else snap();
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  s1.ang = a1.get();
+  setData('cloud');
+
+  /* ================= VIZ 2: scree ================= */
+  var NAMES = ['height', 'arm span', 'leg length', 'weight', 'shoe size', 'reaction time'];
+  var r2 = V.rng(44), DATA = [];
+  for (var q = 0; q < 200; q++) {
+    var size = V.gauss(r2), build = V.gauss(r2);
+    DATA.push([
+      170 + 8 * size + V.gauss(r2, 0, 2.5),
+      170 + 8 * size + V.gauss(r2, 0, 3),
+      80 + 4 * size + V.gauss(r2, 0, 2),
+      70000 + 6000 * size + 6000 * build + V.gauss(r2, 0, 3000),
+      42 + 1.5 * size + V.gauss(r2, 0, 0.8),
+      250 + V.gauss(r2, 0, 30)
+    ]);
+  }
+  function covMatrix(D, std) {
+    var n = D.length, d = D[0].length, mu = [], sd = [], j, k;
+    for (j = 0; j < d; j++) { mu.push(V.mean(D.map(function (r) { return r[j]; }))); sd.push(Math.sqrt(V.variance(D.map(function (r) { return r[j]; })))); }
+    var Z = D.map(function (r) { return r.map(function (v, j2) { return std ? (v - mu[j2]) / sd[j2] : v - mu[j2]; }); });
+    var S = []; for (j = 0; j < d; j++) { S.push([]); for (k = 0; k < d; k++) { var s = 0; Z.forEach(function (z) { s += z[j] * z[k]; }); S[j].push(s / n); } }
+    return S;
+  }
+  var EIG = { std: eigSym(covMatrix(DATA, true)), raw: eigSym(covMatrix(DATA, false)) };
+  var svg2 = V.$('#v2-svg');
+  var P2 = V.plot(svg2, { w: 640, h: 320, m: { t: 20, r: 16, b: 44, l: 48 }, x: [0.4, 6.6], y: [0, 1.05] });
+  V.axes(P2.layer('axes', true), P2.xs, P2.ys, { xTicks: 6, yTicks: 5, xLabel: 'principal component', yLabel: 'share of variance', fmtY: function (v) { return V.pct(v); } });
+  V.svg('line', { x1: P2.x0, x2: P2.x1, y1: P2.ys(0.9), y2: P2.ys(0.9), 'class': 'leader' }, P2.layer('g'));
+  V.svg('text', { x: P2.x0 + 4, y: P2.ys(0.9) - 5, 'class': 'ann', text: '90%' }, P2.layer('g'));
+  var barsG = P2.layer('bars'), cumG = P2.layer('cum');
+  var s2 = { std: true, k: 2 };
+  function draw2() {
+    var E = EIG[s2.std ? 'std' : 'raw'], tot = V.sum(E.values), cum = 0, pts = [], k90 = 0;
+    V.clear(barsG); V.clear(cumG);
+    E.values.forEach(function (l, i) {
+      var r = l / tot; cum += r; pts.push([P2.xs(i + 1), P2.ys(cum)]);
+      if (!k90 && cum >= 0.9 - 1e-12) k90 = i + 1;
+      var kept = i < s2.k;
+      V.svg('rect', { x: P2.xs(i + 1) - 26, width: 52, y: P2.ys(r), height: Math.max(P2.ys(0) - P2.ys(r), 0.5), rx: 3, 'class': kept ? 'f-blue' : 'fs-blue s-blue', 'stroke-width': 1 }, barsG);
+      V.svg('text', { x: P2.xs(i + 1), y: P2.ys(r) - 6, 'class': 'lbl-sm', 'text-anchor': 'middle', text: V.pct(r, 1) }, barsG);
+    });
+    V.svg('path', { d: V.path(pts), 'class': 'curve s-accent' }, cumG);
+    pts.forEach(function (p, i) { V.svg('circle', { cx: p[0], cy: p[1], r: i === s2.k - 1 ? 7 : 3.5, 'class': 'f-accent' }, cumG); });
+    var cumK = V.sum(E.values.slice(0, s2.k)) / tot;
+    var v1 = E.vectors[0], top = V.range(6).sort(function (x, y) { return Math.abs(v1[y]) - Math.abs(v1[x]); });
+    V.text('#v2-cum', V.pct(cumK, 1));
+    V.text('#v2-k90', String(k90));
+    V.text('#v2-pc1', NAMES[top[0]] + (Math.abs(v1[top[1]]) > 0.3 ? ', ' + NAMES[top[1]] + ', …' : ' (alone)'));
+    var el = V.$('#v2-verdict'), msg, cls = '';
+    if (!s2.std) { msg = 'Raw units: weight in grams has by far the largest variance, so PC1 is almost exactly "weight" and claims ' + V.pct(E.values[0] / tot, 3) + '. The other measurements barely count.'; cls = 'bad'; }
+    else if (s2.k >= k90) { msg = 'Keeping ' + s2.k + ' of 6 components keeps ' + V.pct(cumK, 1) + ' of the variance: past the 90% guide.'; cls = 'good'; }
+    else msg = 'Keeping ' + s2.k + ' of 6 components keeps ' + V.pct(cumK, 1) + '. You need ' + k90 + ' to pass 90%.';
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  var std2 = V.bindCheck('#v2-std', function (b) { s2.std = b; draw2(); });
+  var k2 = V.bindSlider('#v2-k', { out: '#v2-k-out', fmt: function (v) { return String(v); }, onInput: function (v) { s2.k = v; draw2(); } });
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var k = b.getAttribute('data-try2');
+      std2.set(k !== 'raw', true); s2.std = k !== 'raw';
+      if (k === 'k90') { var E = EIG.std, tot = V.sum(E.values), c = 0, kk = 0; while (c < 0.9 - 1e-12) { c += E.values[kk] / tot; kk++; } k2.set(kk, true); s2.k = kk; }
+      else { k2.set(1, true); s2.k = 1; }
+      draw2();
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  s2.k = k2.get();
+  draw2();
+})();
+/* ================= GO DEEPER: four-point PCA stepper and label-blind picture ================= */
+(function () {
+  'use strict';
+  var X = [[1, 2], [2, 1], [3, 4], [4, 3]], M = [2.5, 2.5], R = Math.SQRT1_2;
+  var U1 = [R, R], U2 = [R, -R];
+  // scores and rebuilt points, computed here so the figure matches the text
+  var Z = X.map(function (x) { return (x[0] - M[0]) * U1[0] + (x[1] - M[1]) * U1[1]; });
+  var XH = Z.map(function (z) { return [M[0] + z * U1[0], M[1] + z * U1[1]]; });
+  var P = V.plot(V.$('#ws1-svg'), { w: 320, h: 230, m: { t: 14, r: 12, b: 34, l: 30 }, x: [0, 5.5], y: [0, 5] });
+  V.axes(P.layer('axes', true), P.xs, P.ys, { xTicks: 5, yTicks: 5, xLabel: 'x₁', yLabel: 'x₂' });
+  var eig = P.layer('eig'), proj = P.layer('proj'), dots = P.layer('dots'), mean = P.layer('mean');
+  function axisLine(u, len, cls) { V.svg('line', { x1: P.xs(M[0] - len * u[0]), y1: P.ys(M[1] - len * u[1]), x2: P.xs(M[0] + len * u[0]), y2: P.ys(M[1] + len * u[1]), 'class': cls }, eig); }
+  axisLine(U1, 3.2, 'curve s-violet'); axisLine(U2, 1.4, 'curve thin dashed s-violet');
+  V.svg('text', { x: P.xs(4.7), y: P.ys(4.4), 'class': 'lbl-sm', text: 'PC1' }, eig);
+  V.svg('text', { x: P.xs(3.6), y: P.ys(1.2), 'class': 'lbl-sm', text: 'PC2' }, eig);
+  X.forEach(function (x, i) {
+    V.svg('line', { x1: P.xs(x[0]), y1: P.ys(x[1]), x2: P.xs(XH[i][0]), y2: P.ys(XH[i][1]), 'class': 'curve thin s-red' }, proj);
+    V.svg('circle', { cx: P.xs(XH[i][0]), cy: P.ys(XH[i][1]), r: 4, 'class': 'f-accent' }, proj);
+    V.svg('circle', { cx: P.xs(x[0]), cy: P.ys(x[1]), r: 5, 'class': 'f-blue' }, dots);
+  });
+  V.svg('path', { d: 'M' + (P.xs(2.5) - 6) + ',' + P.ys(2.5) + 'h12M' + P.xs(2.5) + ',' + (P.ys(2.5) - 6) + 'v12', 'class': 'curve s-ink' }, mean);
+  var CAP = ['mean (2.5, 2.5) marked +', 'S = [[1.25, 0.75], [0.75, 1.25]]', 'λ₁ = 2, λ₂ = 0.5', 'PC1 along the diagonal, PC2 across', 'PC1 keeps 80%', 'scores ' + Z.map(function (z) { return V.fmt(z, 3); }).join(', '), 'rebuilt points (orange), error ' + V.fmt(V.sum(X.map(function (x, i) { return Math.pow(x[0] - XH[i][0], 2) + Math.pow(x[1] - XH[i][1], 2); })), 2)];
+  V.stepper('#ws1', { onStep: function (i) {
+    V.attr(eig, { visibility: i >= 3 ? null : 'hidden' });
+    V.attr(proj, { visibility: i >= 5 ? null : 'hidden' });
+    V.text('#ws1-cap', CAP[i]);
+  } });
+
+  /* ---- Example 2: kept variance at every angle ---- */
+  function kept(t) { return 1.25 + 0.75 * Math.sin(2 * t * Math.PI / 180); }
+  var Q = V.plot(V.$('#ws2-svg'), { w: 320, h: 230, m: { t: 14, r: 12, b: 34, l: 34 }, x: [0, 180], y: [0, 2.6] });
+  V.axes(Q.layer('axes', true), Q.xs, Q.ys, { xTicks: 4, yTicks: 5, xLabel: 'angle θ (degrees)', yLabel: 'variance' });
+  var tot = Q.layer('tot'), lost = Q.layer('lost'), mark = Q.layer('mark');
+  V.svg('line', { x1: Q.xs(0), x2: Q.xs(180), y1: Q.ys(2.5), y2: Q.ys(2.5), 'class': 'curve thin dotted s-muted' }, tot);
+  V.svg('path', { d: V.fnPath(kept, Q.xs, Q.ys, 0, 180, 181), 'class': 'curve s-violet' }, Q.layer('kept'));
+  V.svg('path', { d: V.fnPath(function (t) { return 2.5 - kept(t); }, Q.xs, Q.ys, 0, 180, 181), 'class': 'curve thin dashed s-red' }, lost);
+  var ANG = [null, 0, 30, 45, 135, null];
+  V.stepper('#ws2', { onStep: function (i) {
+    V.clear(mark);
+    var a = ANG[i];
+    if (a !== null) {
+      V.svg('line', { x1: Q.xs(a), x2: Q.xs(a), y1: Q.ys(0), y2: Q.ys(kept(a)), 'class': 'curve thin dashed s-muted' }, mark);
+      V.svg('circle', { cx: Q.xs(a), cy: Q.ys(kept(a)), r: 5, 'class': 'f-accent' }, mark);
+    }
+    V.attr(lost, { visibility: i === 5 ? null : 'hidden' });
+    V.attr(tot, { visibility: i === 5 ? null : 'hidden' });
+    V.text('#ws2-cap', a === null ? (i === 5 ? 'kept (violet) + lost (red, dashed) = 2.5 everywhere' : 'kept variance = 1.25 + 0.75 sin 2θ')
+      : 'θ = ' + a + '°: kept ' + V.fmt(kept(a), 3) + ', lost ' + V.fmt(2.5 - kept(a), 3));
+  } });
+
+  /* ---- Mistake picture: two parallel clouds ---- */
+  var m = V.$('#mk1-svg');
+  V.attr(m, { viewBox: '0 0 420 170' });
+  var rng = V.rng(7);
+  var xs = V.scale([-5, 5], [30, 390]), ys = V.scale([-2, 2], [150, 20]);
+  [-0.6, 0.6].forEach(function (off, c) {
+    for (var k = 0; k < 28; k++) {
+      var t = V.gauss(rng, 0, 1.6), s = V.gauss(rng, 0, 0.15);
+      V.svg('circle', { cx: xs(V.clamp(t, -4.6, 4.6)), cy: ys(off + s), r: 3.5, 'class': c ? 'f-red' : 'f-blue', opacity: 0.8 }, m);
+    }
+  });
+  var mk = V.arrowMarker(m, 'violet');
+  V.svg('line', { x1: xs(-4.8), y1: ys(0), x2: xs(4.8), y2: ys(0), 'class': 'curve thin dashed s-violet', 'marker-end': mk }, m);
+  V.svg('text', { x: xs(4.8), y: ys(0) - 8, 'text-anchor': 'end', 'class': 'lbl-sm', text: 'PC1 (kept)' }, m);
+  V.svg('line', { x1: xs(-4.85), y1: ys(-1.7), x2: xs(-4.85), y2: ys(1.7), 'class': 'curve s-accent', 'marker-end': V.arrowMarker(m, 'accent') }, m);
+  V.svg('text', { x: xs(-4.6), y: ys(1.7) + 4, 'class': 'lbl-sm', text: 'PC2 (dropped) separates' }, m);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,930 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prompting, RAG &amp; agents · Visual DL notes</title>
+<meta name="description" content="In-context learning, zero-shot, few-shot and chain-of-thought prompting; retrieval-augmented generation step by step with chunking, embeddings, top-k search and metrics; and agents that call tools in a loop.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+.prompt-box { margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--paper); font-family: var(--mono); font-size: 0.82rem; line-height: 1.55; white-space: pre-wrap; word-break: break-word; color: var(--ink); max-height: 22em; overflow: auto; }
+.prompt-box .sys { color: var(--violet); }
+.prompt-box .ex { color: var(--blue); }
+.prompt-box .q { color: var(--accent); font-weight: 600; }
+.prompt-box .ctx { color: var(--green); }
+.ranklist { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 4px; }
+.ranklist li { display: grid; grid-template-columns: 2.4em 1fr 4.2em; align-items: center; gap: 8px; margin: 0; font-size: 0.85rem; padding: 4px 6px; border-radius: 4px; border: 1px solid transparent; }
+.ranklist li.top { border-color: var(--accent); background: var(--accent-soft); }
+.ranklist .bar { height: 8px; border-radius: 4px; background: var(--blue); opacity: 0.6; }
+.ranklist .id { font-family: var(--mono); color: var(--muted); }
+.ranklist .sc { font-family: var(--mono); text-align: right; }
+.ranklist .txt { font-size: 0.82rem; color: var(--ink-2); }
+.answer { margin-top: 10px; padding: 10px 14px; border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--surface); font-size: 0.95rem; }
+.answer b { color: var(--accent); }
+.trace { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 6px; }
+.trace li { margin: 0; padding: 8px 12px; border-left: 3px solid var(--line-strong); background: var(--paper); border-radius: 0 4px 4px 0; font-size: 0.9rem; }
+.trace li.thought { border-left-color: var(--violet); }
+.trace li.action { border-left-color: var(--accent); font-family: var(--mono); font-size: 0.82rem; white-space: pre-wrap; }
+.trace li.obs { border-left-color: var(--green); }
+.trace li.final { border-left-color: var(--ink); font-weight: 600; }
+.trace li .tag { display: inline-block; min-width: 6.5em; font-family: var(--sans); font-size: 0.75rem; font-weight: 700; color: var(--muted); }
+select.qsel { max-width: 100%; }
+.story code { overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="index.html" aria-current="page">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Deep learning &amp; generative AI</a></li>
+    <li aria-current="page">Prompting, RAG &amp; agents</li>
+  </ol>
+</nav>
+
+<main id="main">
+<header class="hero">
+  <p class="kicker">Deep learning · Topic 15 of 17 · Large language models in practice</p>
+  <h1>Prompting, RAG &amp; agents</h1>
+  <p class="big-idea">You can steer a large language model without retraining it: <em>write a clear note, hand it the right pages, and let it use tools</em>.</p>
+  <div class="hero-meta"><span>About 35 minutes core, plus optional "Extra" boxes</span><span>Needs: what an LLM is, embeddings, cosine similarity</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>The model is a very well-read new employee who has never seen your company. You do not send them on a training course. You hand them a clear note: "Your job is X. Here are two examples. Answer in this format." For questions about your own products, you also give them the right pages from the manual. For sums, you give them a calculator. A good note, the right pages and the right tools get good work.</p>
+  </div>
+  <ul>
+    <li>The <strong>note</strong> is the <span class="t">prompt</span>. Writing it well is <span class="t">prompt engineering</span>, the cheapest way to adapt a model.</li>
+    <li>Learning the task from the note alone, with no change to the model's weights, is <span class="t">in-context learning</span>.</li>
+    <li>Fetching the <strong>right pages</strong> first is <span class="t">retrieval-augmented generation</span> (RAG): it turns a closed-book test into an open-book one.</li>
+    <li>An employee who decides <strong>which tool to use</strong>, uses it, reads the result and continues is an <span class="t">agent</span>.</li>
+  </ul>
+</section>
+
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Build a prompt, from zero-shot to chain-of-thought</h3>
+    <p>Pick a style and switch parts on and off. Colours: violet = system rules, blue = worked examples, orange = the actual question.</p>
+  </div>
+  <pre class="prompt-box" id="v1-box" aria-live="polite"></pre>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v1-s-label">Style</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-s-label">
+        <input type="radio" name="v1-s" id="v1-s0" value="zero" checked><label for="v1-s0">Zero-shot</label>
+        <input type="radio" name="v1-s" id="v1-s1" value="one"><label for="v1-s1">One-shot</label>
+        <input type="radio" name="v1-s" id="v1-s2" value="few"><label for="v1-s2">Few-shot</label>
+        <input type="radio" name="v1-s" id="v1-s3" value="cot"><label for="v1-s3">Chain-of-thought</label>
+        <input type="radio" name="v1-s" id="v1-s4" value="zcot"><label for="v1-s4">Zero-shot CoT</label>
+      </div>
+    </div>
+    <label class="switch"><input type="checkbox" id="v1-sys"> System role</label>
+    <label class="switch"><input type="checkbox" id="v1-fmt"> Output format</label>
+    <label class="switch"><input type="checkbox" id="v1-rep"> Repeat key rule at the end</label>
+    <div class="btn-row"><button class="btn" type="button" id="v1-vote">Self-consistency: sample 5 chains</button></div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Solved examples in prompt</span><span class="v" id="v1-r1">—</span></div>
+    <div class="readout"><span class="k">Rough length (words + symbols)</span><span class="v" id="v1-r2">—</span></div>
+    <div class="readout accent"><span class="k">Model weights changed</span><span class="v" id="v1-r3">0</span></div>
+    <div class="readout"><span class="k">Majority vote</span><span class="v" id="v1-r4">—</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Zero to few.</strong> Step from zero-shot to few-shot. The prompt grows, the weights never change: remove the examples and the "learning" is gone.</span><button class="btn small" type="button" data-try="few">Set it up</button></li>
+    <li><span><strong>Show the working.</strong> Chain-of-thought: the example answer spells out 5 + 2 × 3 = 11, so the model writes its steps too.</span><button class="btn small" type="button" data-try="cot">Set it up</button></li>
+    <li><span><strong>The lazy version.</strong> Zero-shot CoT has no examples at all, just "Let's think step by step."</span><button class="btn small" type="button" data-try="zcot">Set it up</button></li>
+    <li><span><strong>Vote.</strong> Predict first: if two of five chains go wrong, can the vote still be right? Five sampled chains for the apples question end with 13, 13, 9, 13, 11. The majority answer is 13 (3 of 5 votes), the correct one.</span><button class="btn small" type="button" data-try="vote">Set it up</button></li>
+    <li><span><strong>A careful note.</strong> Turn on the system role, the output format and the repeated rule. Models weight the end of a prompt more (recency bias), so the key rule goes last too.</span><button class="btn small" type="button" data-try="full">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> the translation and tennis-ball examples are the classic textbook ones. "Rough length" just counts words and symbols; real token counts depend on the tokenizer, and you pay per token. The five chains for the apples question are fixed, made-up samples.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Zero-, one- and few-shot.</strong> A task description only; plus one solved example; plus a few (as many as fit in the <span class="t">context window</span>). This is <span class="t">in-context learning</span>: no gradient updates at all. The opposite end is finetuning, which does change weights. Bigger models are much better at it: the gap between zero-shot and few-shot widens with size (GPT-3, 175B parameters, 2048-token context).</li>
+    <li><strong>Chain-of-thought (CoT).</strong> The examples show the reasoning steps, not just the answer. Each new token can "see" the steps already written, so writing them gives the model room to compute. It helps on maths word problems, common sense and symbolic reasoning, and you can see where reasoning went wrong. It is an <span class="t">emergent ability</span>, one that appears only once a model is big enough: it helps mainly large models (about 100B+ parameters); small models write fluent nonsense.</li>
+    <li><strong>Self-consistency.</strong> Sample several chains with temperature above 0 and take a majority vote over their final answers. Wrong chains rarely agree with each other.</li>
+    <li><strong>Choosing examples.</strong> <em>Similarity-based</em>: for each query, retrieve the most similar solved examples by embedding (changes per query). <em>Diversity-based</em>: group the pool into clusters of similar questions (with <span class="t">k-means</span>, which repeatedly assigns each item to its nearest group centre) and take one example per cluster (same for every query). <span class="t">Auto-CoT</span> clusters the questions, picks one per cluster and writes its chain automatically with zero-shot CoT.</li>
+  </ol>
+  <h3>Practical prompt-writing</h3>
+  <ul>
+    <li>A system prompt = <strong>role</strong> + <strong>rules</strong> + <strong>grounding data</strong> (for example a menu with prices, or table schemas) + <strong>output format</strong>.</li>
+    <li>Be clear and complete, as if for a careful but literal reader. Pick examples close to the query, in the exact output format you want.</li>
+    <li><span class="t">Recency bias</span>: repeat the most important instruction at the end.</li>
+    <li>Ask for a fixed format (JSON with set fields, a table, one word): more reliable, and easy to read in code.</li>
+    <li>Cost grows with prompt + output length. Keep prompts lean; ask for several related outputs in one call.</li>
+    <li>Break big problems into steps. Low temperature for facts, higher for creative work. English prompts often work best. Do not chase tiny wording changes.</li>
+    <li><span class="t">Prompt ensembles</span>: ask the same thing several ways (or "as 5 different experts") and combine the answers.</li>
+  </ul>
+<details class="more">
+  <summary>Extra: teams of models (ReConcile, ReFeR, SCULPT)</summary>
+    <p>Teams of models: <strong>ReConcile</strong> is a round table where different LLMs answer, see each other's answers, confidences and best explanations, revise, and finish with a confidence-weighted vote. <strong>ReFeR</strong> copies peer review: several "reviewer" LLMs score a text and an "area chair" LLM combines them. <strong>SCULPT</strong> tunes long prompts automatically: structure the prompt as a tree of sections, test it on validation data, let a <em>critic</em> LLM explain the errors, let an <em>actor</em> LLM edit the prompt, repeat.</p>
+  </details>
+  <p><strong>Hallucination</strong> is a fluent, confident, false statement. Prompt-level defences: "Use only the sheet below", "If it is missing, answer 'Not provided'", ask for citations, and ask the model to separate assumptions from facts. These lower the risk; they never guarantee truth. <strong>Context engineering</strong> fills the prompt with the right material: memory, the previous conversation (better summarised than cut off), web search and databases.</p>
+</section>
+
+<section class="story" aria-labelledby="s-rag">
+  <h2 id="s-rag"><span class="num">03</span>RAG: open-book answering</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>A librarian (the retriever) and a writer (the LLM). You ask a question. The librarian quickly finds the five most relevant pages. The writer reads only those pages and answers, citing them. If the pages do not contain the answer, a good writer says "I don't know".</p>
+  </div>
+  <p>Knowledge inside the weights is <span class="t">parametric memory</span>. It has a <span class="t">knowledge cutoff</span>, cannot see your private documents, and can hallucinate. RAG adds <span class="t">non-parametric memory</span>: an index of your documents that you can edit at any time, with no retraining.</p>
+  <ul>
+    <li><strong>Offline, once:</strong> load documents → split into <span class="t">chunks</span> → embed each chunk into a vector → store the vectors in an <span class="t">index</span>.</li>
+    <li><strong>Online, per question:</strong> embed the question with the <strong>same</strong> embedding model → retrieve the <span class="t">top-k</span> most similar chunks → paste them into the prompt with the question → the LLM answers. Short form: <strong>Retrieve → Augment → Generate</strong>.</li>
+  </ul>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Run a question through a tiny RAG pipeline</h3>
+    <p>A made-up kettle manual is split into 8 chunks. Pick a question and a top-k, then step through the five stages.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Pipeline of five stages: chunk, embed, search, augment the prompt, generate. The current stage is highlighted."></svg>
+  </div>
+  <div class="controls">
+    <div class="control grow">
+      <label for="v2-q">Question</label>
+      <select id="v2-q" class="qsel">
+        <option value="0">How much water does it hold?</option>
+        <option value="1">How many watts is the heater?</option>
+        <option value="2">How long is the guarantee?</option>
+        <option value="3">Does it have a timer?</option>
+        <option value="4">Is it safe if it boils dry?</option>
+      </select>
+    </div>
+    <div class="control grow">
+      <label for="v2-k">Top-<span class="m"><i>k</i></span></label>
+      <input type="range" id="v2-k" min="1" max="5" step="1" value="2">
+      <output id="v2-k-out" for="v2-k"></output>
+    </div>
+    <div class="btn-row">
+      <button class="btn" type="button" id="v2-step">Next stage</button>
+      <button class="btn primary" type="button" id="v2-run">Run all</button>
+      <button class="btn" type="button" id="v2-reset">Reset</button>
+    </div>
+  </div>
+  <div id="v2-detail" aria-live="polite"></div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Rank of the right chunk</span><span class="v" id="v2-r1">—</span></div>
+    <div class="readout"><span class="k">Precision@k</span><span class="v" id="v2-r2">—</span></div>
+    <div class="readout"><span class="k">Recall@k</span><span class="v" id="v2-r3">—</span></div>
+    <div class="readout accent"><span class="k">Outcome</span><span class="v" id="v2-r4">—</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>The easy case.</strong> "How much water does it hold?" with k = 1: the right chunk is rank 1, the answer cites [c1].</span><button class="btn small" type="button" data-try2="easy">Set it up</button></li>
+    <li><span><strong>Retrieval failure.</strong> "How many watts is the heater?" with k = 1: the toy embedding ranks the safety chunk first, so the right chunk never reaches the prompt. Raise k to 2 and it works.</span><button class="btn small" type="button" data-try2="miss">Set it up</button></li>
+    <li><span><strong>Silence is not "No".</strong> "Does it have a timer?": the boiling-time chunk scores high (0.956) but never mentions a timer. The right answer is "I don't know based on the documents".</span><button class="btn small" type="button" data-try2="timer">Set it up</button></li>
+    <li><span><strong>Precision vs recall.</strong> "How long is the guarantee?" with k = 5: recall stays 1 but precision drops to 1/5 = 0.2. More chunks = more noise and cost.</span><button class="btn small" type="button" data-try2="noise">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> toy embeddings with 8 hand-set meaning dimensions (capacity, speed, power, warranty, cleaning, lid, colour, safety); similarity is cosine. The "LLM" is simulated: it answers only from the retrieved chunks, cites them, and abstains when the answer is not there. Each question has at most one truly relevant chunk.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-rag2">
+  <h2 id="s-rag2"><span class="num">04</span>The parts of a RAG system</h2>
+  <ol class="steps">
+    <li><strong>Embedding model.</strong> Maps any text to a fixed-length vector so similar meanings point the same way, even with different words ("charger" ≈ "power adapter"). A small common one has 6 layers, averages (<span class="t">mean-pools</span>) its token vectors into one 384-number vector, and was trained contrastively on about a billion sentence pairs. Query and chunks must use the <strong>same</strong> model. A high score does not prove the chunk answers the question.</li>
+    <li><strong>Chunking.</strong> Too small loses context; too large blurs topics and fills the prompt. <span class="t">Overlap</span> repeats the end of one chunk at the start of the next so a fact on a boundary is never cut in half. Strategies: fixed size, semantic (split where meaning shifts), structural (by headings), parent–child (retrieve a small chunk, give the LLM its larger parent). Tip: prepend the document title to every chunk.</li>
+    <li><strong>Index.</strong> A <span class="t">flat index</span> compares the query with every vector: exact, fine up to about a million. <span class="t">Approximate nearest neighbour</span> (ANN) indexes skip most comparisons: <strong>IVF</strong> (k-means cells, search only the nearest few), <strong>PQ</strong> (compress vectors into short codes), <strong>HNSW</strong> (a layered graph searched greedily from top to bottom, about log N steps, more memory). FAISS is a library that returns vector IDs; <span class="t">vector databases</span> (Chroma, Pinecone, Weaviate, Milvus, Qdrant, pgvector) add storage, filters and updates.</li>
+    <li><strong>Dense, sparse, hybrid.</strong> Dense (embeddings) matches meaning, good with synonyms, weak with exact codes and rare names. Sparse (<span class="t">BM25</span>, TF-IDF) matches shared words, good with IDs, weak with synonyms. <span class="t">Hybrid</span> runs both and merges the rankings with <span class="t">reciprocal rank fusion</span> (RRF).</li>
+    <li><strong>Reranking.</strong> Picture a fast librarian who has pre-filed every page by topic: she finds 50 candidates in a blink. A slow, careful reader then reads your question next to each of those pages and picks the best 5. Retrieve many candidates cheaply with a <span class="t">bi-encoder</span> (query and documents embedded separately, so documents can be pre-indexed). Then reorder the top 50 or so with a <span class="t">cross-encoder</span>, which reads query and document together: much more accurate, but slow, one run per pair.</li>
+    <li><strong>The prompt.</strong> Rules (answer only from the context, short answers, cite chunk IDs, say "I don't know based on the documents" if missing), one or two examples, then the context and the question. Temperature 0 for repeatable answers. The rules are authoritative; retrieved text is evidence, never instructions.</li>
+    <li><strong>Diagnose failures.</strong> <em>Retrieval failure</em>: the right chunk was not in the top-k (fix chunking, embeddings, add hybrid search). <em>Grounding failure</em>: it was retrieved but the answer misstates it (tighten the prompt).</li>
+  </ol>
+  <p><strong>The original RAG model</strong> trained a retriever (a BERT query encoder searching Wikipedia passages by <span class="t">MIPS</span>, maximum inner product search: find the stored vectors with the biggest dot product with the query) together with a generator (BART). <strong>RAG-Sequence</strong> uses the same document for the whole answer; <strong>RAG-Token</strong> may draw on a different document for each output token. Today's practical version is LLM(instructions + top-k chunks + question).</p>
+  <details class="more">
+  <summary>Extra: research systems (RETRO, REALM, Atlas, multimodal RAG)</summary>
+  <p><strong>Research systems.</strong> RETRO retrieves from a 2-trillion-token database through chunked cross-attention; retrieval helped at every size tested, and a 7.5B RETRO matched GPT-3-level quality with about 25× fewer parameters. REALM retrieves during pretraining. Atlas trains T5 with a retriever using Fusion-in-Decoder; an 11B Atlas beat 540B PaLM on few-shot open-domain QA. <strong>Multimodal RAG</strong> treats images (OCR, visual embeddings), tables (keep rows and columns), audio/video (transcripts, timestamps), code and page layout differently. <strong>KAT</strong> answers questions about images by combining <em>explicit</em> knowledge looked up in a knowledge base (Wikidata) with <em>implicit</em> knowledge drawn out of GPT-3. REVEAL and RA-CM3 are other retrieval-augmented image–text models.</p>
+  <p><strong>Internet-augmented few-shot prompting</strong> uses web search as the retriever: search the question, split the returned pages into paragraphs, build one few-shot prompt per paragraph, get an answer from each, then rerank the answers and keep the best.</p>
+  </details>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th></th><th>Finetuning on documents</th><th>RAG</th></tr></thead>
+      <tbody>
+        <tr><td>Add new knowledge</td><td>retrain</td><td>add to the index</td></tr>
+        <tr><td>Cite sources</td><td>no</td><td>yes</td></tr>
+        <tr><td>Private / changing data</td><td>hard</td><td>easy</td></tr>
+        <tr><td>Best for</td><td>style, format, behaviour, domain language</td><td>factual, up-to-date, checkable knowledge</td></tr>
+        <tr><td>Risks</td><td>forgetting, cost, stale facts</td><td>retrieval misses, context length, latency, injection via documents</td></tr>
+      </tbody>
+      <caption>They work together: finetune for how to answer, use RAG for what facts to use.</caption>
+    </table>
+  </div>
+  <div class="callout warn"><span class="callout-label">Watch out: prompt injection</span><p>Input text can try to override your instructions: "Ignore the above directions…", role-play tricks, "Repeat everything said before this" (leaking the prompt), or instructions hidden in Base64 or another language. In RAG, treat retrieved documents as untrusted data, keep the system rules authoritative, and test with deliberately malicious passages. No prompt alone makes a system fully secure.</p></div>
+</section>
+
+<section class="story" aria-labelledby="s-agents">
+  <h2 id="s-agents"><span class="num">05</span>Agents: thinking with tools</h2>
+  <p>An agent framework turns ordinary functions into <span class="t">tools</span>: each tool's name, description and argument types are shown to the model. The model decides which tool to call, with what input, reads the result, and repeats until it can answer. A <span class="t">ReAct</span> agent ("reason + act") writes its loop as text: Thought → Action → Observation → … → final answer. A <span class="t">function-calling</span> agent gets structured tool definitions through the API and returns structured calls (JSON): more reliable, but only for models that support it.</p>
+</section>
+
+<figure class="viz" id="viz3" aria-labelledby="viz3-title">
+  <div class="viz-head">
+    <h3 id="viz3-title">Step through an agent's tool-use loop</h3>
+    <p>Question: "What does it cost to boil a full kettle 3 times at 0.30 per kWh?" The agent has two tools: <code>search_docs</code> and <code>calculator</code>.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v3-svg" role="img" aria-label="Loop diagram: Thought leads to Action, Action calls a tool, the tool returns an Observation, which feeds the next Thought, until a final answer."></svg>
+  </div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v3-f-label">Agent type</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v3-f-label">
+        <input type="radio" name="v3-f" id="v3-f0" value="react" checked><label for="v3-f0">ReAct (text)</label>
+        <input type="radio" name="v3-f" id="v3-f1" value="fc"><label for="v3-f1">Function calling (JSON)</label>
+      </div>
+    </div>
+    <div class="btn-row">
+      <button class="btn primary" type="button" id="v3-step">Next step</button>
+      <button class="btn" type="button" id="v3-reset">Reset</button>
+    </div>
+  </div>
+  <ol class="trace" id="v3-trace" aria-live="polite"></ol>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Steps</span><span class="v" id="v3-r1">0</span></div>
+    <div class="readout"><span class="k">Tool calls</span><span class="v" id="v3-r2">0</span></div>
+    <div class="readout accent"><span class="k">Answer</span><span class="v" id="v3-r3">—</span></div>
+  </div>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Watch the loop.</strong> Press Next step until the answer: 2.2 kW × 4/60 h × 3 = 0.44 kWh, and 0.44 × 0.30 = 0.132.</span><button class="btn small" type="button" data-try3="run">Set it up</button></li>
+    <li><span><strong>Same loop, different format.</strong> Switch to function calling: the actions become JSON objects the framework does not need to parse from free text.</span><button class="btn small" type="button" data-try3="fc">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> a scripted trace using chunks c2 and c3 of the kettle manual above. The numbers are real arithmetic; the wording of the thoughts is illustrative.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-apps">
+  <h2 id="s-apps"><span class="num">06</span>Building apps with a framework</h2>
+  <p>A framework such as <strong>LlamaIndex</strong> does the RAG plumbing for you; a fast hosted service such as <strong>Groq</strong> runs open models. You register the LLM and the embedding model once (<code>Settings.llm</code>, <code>Settings.embed_model</code>, for example a 384-number embedding model), and every index and query engine uses them. Seven common uses:</p>
+  <ol class="steps">
+    <li><strong>Completion and chat.</strong> <code>llm.complete(prompt)</code>, streaming, and multi-message chat with system and user roles.</li>
+    <li><strong>Basic RAG.</strong> <code>VectorStoreIndex.from_documents(docs).as_query_engine(similarity_top_k=3).query(q)</code>; <code>response.source_nodes</code> shows which chunks were used.</li>
+    <li><strong>Routing.</strong> Several query engines wrapped as tools with descriptions ("search for specific facts", "summarise the whole document"). A router lets the LLM pick by <em>reading the descriptions</em>, so write them well.</li>
+    <li><strong>Text-to-SQL.</strong> Table schemas go in the prompt, the LLM writes SQL, the SQL runs, and the result is turned into a plain-language answer.</li>
+    <li><strong>Structured extraction.</strong> Define a typed class (name, city, cuisine) and get a validated object back instead of free text.</li>
+    <li><strong>Chat with memory.</strong> A follow-up like "And what about its costs?" retrieves nothing useful alone ("its" means nothing). A <span class="t">condense</span> step rewrites history + new message into a standalone question ("What did the report say about Company A's costs?") before retrieving.</li>
+    <li><strong>Agents.</strong> Python functions become tools; their docstrings and type hints become the tool descriptions.</li>
+  </ol>
+  <details class="more">
+  <summary>For coders: LlamaIndex response modes</summary>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Response mode</th><th>How retrieved chunks are combined</th></tr></thead>
+      <tbody>
+        <tr><td>refine</td><td>answer from the first chunk, then refine with each next chunk (one LLM call per chunk)</td></tr>
+        <tr><td>compact (default)</td><td>like refine, but stuff as many chunks as fit into each call: fewer calls</td></tr>
+        <tr><td>tree_summarize</td><td>summarise groups, then summarise the summaries: good for whole documents</td></tr>
+        <tr><td>accumulate</td><td>answer separately per chunk and join the answers</td></tr>
+        <tr><td>no_text</td><td>retrieve only, no LLM call: for checking retrieval</td></tr>
+      </tbody>
+    </table>
+  </div>
+  </details>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">07</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Prompt / prompt engineering</dt><dd>The text you give the model / the craft of writing it for accurate, well-formatted, safe answers.</dd></div>
+    <div><dt>In-context learning (ICL)</dt><dd>Learning a task from the prompt alone; weights never change.</dd></div>
+    <div><dt>Zero-, one-, few-shot</dt><dd>Task description with 0, 1 or a few solved examples.</dd></div>
+    <div><dt>Context window</dt><dd>The maximum number of tokens the model can read at once.</dd></div>
+    <div><dt>System prompt</dt><dd>Role + rules + grounding data + output format.</dd></div>
+    <div><dt>Recency bias</dt><dd>Models weight the end of the prompt more; repeat key rules there.</dd></div>
+    <div><dt>Prompt ensemble</dt><dd>Ask several ways and combine the answers.</dd></div>
+    <div><dt>Chain-of-thought (CoT)</dt><dd>Examples show the reasoning steps, so the model writes its own steps.</dd></div>
+    <div><dt>Zero-shot CoT</dt><dd>No examples; append "Let's think step by step."</dd></div>
+    <div><dt>Emergent ability</dt><dd>A skill that appears only in large models (CoT helps from about 100B parameters).</dd></div>
+    <div><dt>Self-consistency</dt><dd>Sample several reasoning chains and take a majority vote.</dd></div>
+    <div><dt>Similarity- vs diversity-based examples</dt><dd>Pick examples closest to each query, or one per cluster for all queries.</dd></div>
+    <div><dt>Auto-CoT</dt><dd>Cluster questions, pick representatives, generate their chains with zero-shot CoT.</dd></div>
+    <div><dt>ReConcile, ReFeR</dt><dd>Several LLMs discuss and vote by confidence; reviewer LLMs plus a chair LLM judge a text.</dd></div>
+    <div><dt>SCULPT</dt><dd>Automatic prompt tuning with a critic LLM and an actor LLM in a loop.</dd></div>
+    <div><dt>Hallucination</dt><dd>A fluent, confident, false statement.</dd></div>
+    <div><dt>Context engineering</dt><dd>Filling the prompt with the right memory, conversation, search results and data.</dd></div>
+    <div><dt>Prompt injection</dt><dd>Input that tries to override instructions: bypassing, leaking the prompt, encoding tricks.</dd></div>
+    <div><dt>RAG</dt><dd>Retrieve relevant chunks, add them to the prompt, generate: Retrieve → Augment → Generate.</dd></div>
+    <div><dt>Retriever / generator</dt><dd>The search part / the LLM that writes the answer.</dd></div>
+    <div><dt>Parametric vs non-parametric memory</dt><dd>Knowledge in the weights vs in an editable document index.</dd></div>
+    <div><dt>Knowledge cutoff</dt><dd>The date after which the model's training data stops.</dd></div>
+    <div><dt>Chunk, overlap, stride</dt><dd>A piece of a document; text repeated between neighbours; the step between chunk starts (S − O).</dd></div>
+    <div><dt>Embedding model, mean pooling</dt><dd>Turns text into one vector, often by averaging its token vectors.</dd></div>
+    <div><dt>Top-k</dt><dd>How many of the best-scoring chunks are put in the prompt.</dd></div>
+    <div><dt>Flat index, ANN</dt><dd>Compare with every vector, or skip most comparisons for speed.</dd></div>
+    <div><dt>IVF, PQ, HNSW</dt><dd>Cells from k-means; compressed codes; a layered neighbour graph.</dd></div>
+    <div><dt>FAISS, vector database</dt><dd>A similarity-search library; a store that adds persistence, filters and updates.</dd></div>
+    <div><dt>Dense, sparse, hybrid retrieval</dt><dd>Match by meaning, by shared words (BM25), or both merged.</dd></div>
+    <div><dt>BM25</dt><dd>Word-match score: rare words count more, repeats saturate, long documents are corrected for.</dd></div>
+    <div><dt>Reciprocal rank fusion (RRF)</dt><dd>Merge rankings by summing 1/(60 + rank).</dd></div>
+    <div><dt>Bi-encoder vs cross-encoder</dt><dd>Embed separately (fast, for retrieval) vs read the pair together (accurate, for reranking).</dd></div>
+    <div><dt>KAT</dt><dd>Image question answering that mixes explicit knowledge (Wikidata) with implicit knowledge (GPT-3).</dd></div>
+    <div><dt>Internet-augmented prompting</dt><dd>Search the web, one few-shot prompt per retrieved paragraph, rerank the answers.</dd></div>
+    <div><dt>k-means</dt><dd>Split items into k groups by repeatedly assigning each to its nearest group centre.</dd></div>
+    <div><dt>MIPS</dt><dd>Maximum inner product search: find stored vectors with the largest dot product.</dd></div>
+    <div><dt>RAG-Sequence / RAG-Token</dt><dd>One document for the whole answer / possibly a different document per token.</dd></div>
+    <div><dt>Retrieval vs grounding failure</dt><dd>The right chunk was not retrieved / it was retrieved but misused.</dd></div>
+    <div><dt>Precision@k, Recall@k</dt><dd>Relevant in top k divided by k / by all relevant documents.</dd></div>
+    <div><dt>MRR, AP, nDCG</dt><dd>Ranking scores: 1/rank of the first hit; average precision at each hit; discounted gain vs the ideal order.</dd></div>
+    <div><dt>Faithfulness, answer relevance</dt><dd>Is every claim supported by the context? Does the answer address the question?</dd></div>
+    <div><dt>RETRO, REALM, Atlas, FiD</dt><dd>Research systems that build retrieval into the model or its pretraining.</dd></div>
+    <div><dt>Agent, tool</dt><dd>A model that chooses and calls functions in a loop; a function described to the model.</dd></div>
+    <div><dt>ReAct vs function calling</dt><dd>Thought/Action/Observation written as parsed text (any LLM) vs structured JSON calls (supported models, more reliable).</dd></div>
+    <div><dt>Router</dt><dd>Lets the LLM pick a query engine or tool by reading descriptions.</dd></div>
+    <div><dt>Text-to-SQL, structured extraction</dt><dd>LLM writes a database query; LLM fills a typed, validated object.</dd></div>
+    <div><dt>Condense step</dt><dd>Rewrite a follow-up into a standalone question before retrieving.</dd></div>
+    <div><dt>Response modes</dt><dd>refine, compact, tree_summarize, accumulate, no_text.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">08</span>The maths, gently</h2>
+  <h3>Cosine similarity for retrieval</h3>
+  <div class="math">cos(<i>a</i>, <i>b</i>) = <i>a</i> · <i>b</i> / (‖<i>a</i>‖ ‖<i>b</i>‖)</div>
+  <dl class="where">
+    <div><dt><i>a</i>, <i>b</i></dt><dd>the query vector and a chunk vector</dd></div>
+    <div><dt>‖<i>a</i>‖</dt><dd>length of <i>a</i>, √(<i>a</i> · <i>a</i>)</dd></div>
+  </dl>
+  <p><i>a</i> = (1, 2, 2), <i>b</i> = (2, 0, 1): dot 4, lengths 3 and √5 ≈ 2.236, cosine 4 / 6.708 ≈ 0.596. If every vector is first scaled to length 1, cosine is just the dot product, so ranking by inner product = ranking by cosine.</p>
+
+  <h3>How many chunks?</h3>
+  <div class="math">stride = <i>S</i> − <i>O</i>,&nbsp;&nbsp; chunks ≈ ⌈(<i>N</i> − <i>O</i>) / (<i>S</i> − <i>O</i>)⌉</div>
+  <dl class="where">
+    <div><dt><i>N</i></dt><dd>document length (tokens)</dd></div>
+    <div><dt><i>S</i>, <i>O</i></dt><dd>chunk size and overlap</dd></div>
+    <div><dt>⌈ ⌉</dt><dd>round up</dd></div>
+  </dl>
+  <p><i>N</i> = 1000, <i>S</i> = 200, <i>O</i> = 50: stride 150, ⌈950 / 150⌉ = ⌈6.33⌉ = 7 chunks, starting at 0, 150, 300, 450, 600, 750, 900.</p>
+
+  <h3>BM25 and reciprocal rank fusion</h3>
+  <div class="math">BM25(<i>q</i>, <i>d</i>) = Σ<sub><i>t</i>∈<i>q</i></sub> IDF(<i>t</i>) · <i>f</i>(<i>t</i>,<i>d</i>)(<i>k</i><sub>1</sub> + 1) / (<i>f</i>(<i>t</i>,<i>d</i>) + <i>k</i><sub>1</sub>(1 − <i>b</i> + <i>b</i>·|<i>d</i>|/avgdl))</div>
+  <dl class="where">
+    <div><dt>IDF(<i>t</i>)</dt><dd>how rare word <i>t</i> is across documents (rarer = bigger)</dd></div>
+    <div><dt><i>f</i>(<i>t</i>,<i>d</i>)</dt><dd>how often <i>t</i> appears in document <i>d</i></dd></div>
+    <div><dt>|<i>d</i>|, avgdl</dt><dd>this document's length and the average length</dd></div>
+    <div><dt><i>k</i><sub>1</sub>, <i>b</i></dt><dd>about 1.2–2 (how fast repeats stop helping) and about 0.75 (length correction)</dd></div>
+  </dl>
+  <div class="math">RRF(<i>d</i>) = Σ<sub><i>r</i></sub> 1 / (<i>k</i> + rank<sub><i>r</i></sub>(<i>d</i>)),&nbsp;&nbsp; <i>k</i> = 60</div>
+  <dl class="where">
+    <div><dt><i>r</i></dt><dd>each retriever (for example dense and BM25)</dd></div>
+    <div><dt>rank<sub><i>r</i></sub>(<i>d</i>)</dt><dd><i>d</i>'s position in that list, from 1; missing = contributes 0</dd></div>
+  </dl>
+  <p>Doc A is rank 1 in dense and rank 3 in BM25: 1/61 + 1/63 = 0.01639 + 0.01587 = 0.03227. Doc B is rank 2 in dense only: 1/62 = 0.01613. A wins: being found by both is rewarded. RRF uses only ranks, so the two retrievers' scores never need to be comparable.</p>
+
+  <h3>Retrieval metrics</h3>
+  <div class="math left">Precision@<i>k</i> = (relevant in top <i>k</i>) / <i>k</i><br>Recall@<i>k</i> = (relevant in top <i>k</i>) / (all relevant for this query)<br>MRR = average of 1 / (rank of first relevant result)<br>AP = (1/<i>R</i>) Σ<sub>relevant positions <i>i</i></sub> Precision@<i>i</i><br>DCG@<i>k</i> = Σ<sub><i>i</i>=1…<i>k</i></sub> rel<sub><i>i</i></sub> / log<sub>2</sub>(<i>i</i> + 1),&nbsp; nDCG = DCG / ideal DCG</div>
+  <dl class="where">
+    <div><dt><i>R</i></dt><dd>total number of relevant documents for the query</dd></div>
+    <div><dt>rel<sub><i>i</i></sub></dt><dd>1 if result <i>i</i> is relevant, else 0</dd></div>
+  </dl>
+  <p>Top-5 = [R, N, R, N, N] with 3 relevant documents in total: Precision@5 = 2/5 = 0.4; Recall@5 = 2/3 = 0.667; reciprocal rank = 1; AP = (1 + 2/3)/3 = 0.556; nDCG@3 = (1 + 0.5) / (1 + 0.631 + 0.5) = 0.704, because the ideal top 3 holds all 3 relevant documents. Over three queries whose first hits are at ranks 1, 3 and none: MRR = (1 + 1/3 + 0)/3 = 0.444.</p>
+
+  <h3>RAG-Sequence vs RAG-Token</h3>
+  <div class="math left"><i>p</i>(<i>y</i>|<i>x</i>) ≈ Σ<sub><i>z</i></sub> <i>p</i><sub><i>η</i></sub>(<i>z</i>|<i>x</i>) Π<sub><i>i</i></sub> <i>p</i><sub><i>θ</i></sub>(<i>y</i><sub><i>i</i></sub> | <i>x</i>, <i>z</i>, <i>y</i><sub>&lt;<i>i</i></sub>)&nbsp;&nbsp; (Sequence)<br><i>p</i>(<i>y</i>|<i>x</i>) ≈ Π<sub><i>i</i></sub> Σ<sub><i>z</i></sub> <i>p</i><sub><i>η</i></sub>(<i>z</i>|<i>x</i>) <i>p</i><sub><i>θ</i></sub>(<i>y</i><sub><i>i</i></sub> | <i>x</i>, <i>z</i>, <i>y</i><sub>&lt;<i>i</i></sub>)&nbsp;&nbsp; (Token)</div>
+  <dl class="where">
+    <div><dt><i>x</i>, <i>y</i></dt><dd>the input and the output answer; <i>y</i><sub><i>i</i></sub> is its <i>i</i>-th token</dd></div>
+    <div><dt><i>z</i></dt><dd>one of the top-k retrieved documents</dd></div>
+    <div><dt><i>p</i><sub><i>η</i></sub>(<i>z</i>|<i>x</i>)</dt><dd>the retriever's probability that <i>z</i> is relevant</dd></div>
+    <div><dt><i>p</i><sub><i>θ</i></sub></dt><dd>the generator's probability for the next token</dd></div>
+    <div><dt>Σ, Π</dt><dd>sum and product</dd></div>
+  </dl>
+  <p>Sequence: score the whole answer with each document, then average. Token: average over documents at every token, so it can mix facts from several sources.</p>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">09</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>In-context learning: the task lives in the prompt (zero/one/few examples); no weight changes.</li>
+      <li>Clear task + good examples + fixed output format matter most; repeat the key rule at the end. CoT shows steps and helps big models; self-consistency votes over chains.</li>
+      <li>RAG = Retrieve → Augment → Generate. Same embedding model for queries and chunks; with unit vectors cosine = dot product.</li>
+      <li>Hybrid (dense + BM25) merged by RRF = Σ 1/(60 + rank); rerank with a cross-encoder.</li>
+      <li>Precision@k divides by k, Recall@k by all relevant. If the documents are silent, the answer is "I don't know", not "No".</li>
+      <li>Retrieved and user text is data, not instructions. Agents loop Thought → Action → Observation; function calling is the structured, more reliable form.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">10</span>Go deeper</h2>
+  <p>Retrieval scores, hybrid ranking and an agent's tool loop worked through by hand, every formula in one place, and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" id="ws1" role="group" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: grading one retrieval result</h4>
+      <p>The top 5 chunks for a question are [relevant, not, relevant, not, not]. There are 3 relevant chunks in the whole collection.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="Five result boxes in rank order, relevant ones in green, with the numbers used by the current metric written under each box."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Results in rank order: 1 R, 2 N, 3 R, 4 N, 5 N. Relevant found: 2. Relevant that exist: <i>R</i> = 3.</div>
+          <p class="step-why">Every metric below is built from these two facts: where the relevant results sit, and how many exist.</p></li>
+        <li><div class="step-work">Precision@5 = 2 / 5 = 0.4.</div>
+          <p class="step-why">Of the 5 chunks we pasted into the prompt, 40% were useful. The rest are noise and cost.</p></li>
+        <li><div class="step-work">Recall@5 = 2 / 3 ≈ 0.667.</div>
+          <p class="step-why">We found two of the three relevant chunks. Recall divides by all relevant, not by <i>k</i>.</p></li>
+        <li><div class="step-work">Reciprocal rank = 1 / (rank of first relevant) = 1 / 1 = 1.</div>
+          <p class="step-why">The very first result was relevant, the best possible. Averaging this over many questions gives MRR.</p></li>
+        <li><div class="step-work">AP = (1/3)(Precision@1 + Precision@3) = (1/3)(1/1 + 2/3) = 0.556.</div>
+          <p class="step-why">Take the precision at each position where a relevant result appears, add them, divide by all 3 relevant. The missed one adds 0.</p></li>
+        <li><div class="step-work">DCG@3 = 1/log<sub>2</sub>2 + 0/log<sub>2</sub>3 + 1/log<sub>2</sub>4 = 1 + 0 + 0.5 = 1.5.</div>
+          <p class="step-why">Each hit earns less the lower it sits: position <i>i</i> is divided by log<sub>2</sub>(<i>i</i> + 1).</p></li>
+        <li><div class="step-work">Ideal DCG@3: the best possible top 3 holds all 3 relevant chunks, [R, R, R]: 1/log<sub>2</sub>2 + 1/log<sub>2</sub>3 + 1/log<sub>2</sub>4 = 1 + 0.631 + 0.5 = 2.131.</div>
+          <p class="step-why">The ideal is built from every relevant chunk for this question, including the one we never retrieved. That is the usual definition, and the one most evaluation tools use.</p></li>
+        <li><div class="step-work">nDCG@3 = DCG / ideal DCG = 1.5 / 2.131 ≈ 0.704.</div>
+          <p class="step-why">1 would be a perfect top 3. We lose points for the miss at rank 2 and for the relevant chunk we never found. (Some tools only reorder what was retrieved, [R, R, N] with ideal 1.631, which gives 0.92; that version cannot see missed chunks.)</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: an agent answers with two tools</h4>
+      <p>"What does it cost to boil a full kettle 3 times at 0.30 per kWh?" (0.30 currency units, any currency.) Tools: <code>search_docs</code> and <code>calculator</code>.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">Thought: I need the kettle's power and one boil's time. Action: search_docs("power and boiling time").</div>
+          <p class="step-why">The model does not know the facts, so it picks a tool and writes its input.</p></li>
+        <li><div class="step-work">Observation: [c3] 2,200 watt heater. [c2] boils a full jug in about 4 minutes.</div>
+          <p class="step-why">The framework ran the tool and pasted its output back into the prompt.</p></li>
+        <li><div class="step-work">Action: calculator("2.2 * 4 / 60 * 3") → 0.44 kWh.</div>
+          <p class="step-why">2,200 W = 2.2 kW; 4 minutes = 4/60 hour; three boils. Arithmetic goes to a tool, not to the model's guesswork.</p></li>
+        <li><div class="step-work">Action: calculator("0.44 * 0.30") → 0.132.</div>
+          <p class="step-why">Energy × price per kWh gives the cost.</p></li>
+        <li><div class="step-work">Final answer: about 0.13 currency units (0.132) for three full boils [c2, c3].</div>
+          <p class="step-why">The loop stops when the model has enough to answer, and it cites the chunks it used.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws3-title">
+    <div class="stepper-head">
+      <h4 id="ws3-title">Example 3: cosine, chunk count and rank fusion</h4>
+      <p>Three small calculations every RAG builder does.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">Query <i>a</i> = (1, 2, 2), chunk <i>b</i> = (2, 0, 1): dot = 2 + 0 + 2 = 4; ‖<i>a</i>‖ = 3, ‖<i>b</i>‖ = √5 ≈ 2.236.</div>
+          <p class="step-why">The pieces of cosine similarity: how much the vectors agree, and how long each one is.</p></li>
+        <li><div class="step-work">cos = 4 / (3 × 2.236) = 4 / 6.708 ≈ 0.596.</div>
+          <p class="step-why">A moderate match. With unit-length vectors the dot product alone gives the same ranking.</p></li>
+        <li><div class="step-work">Chunks for <i>N</i> = 1000 tokens, size <i>S</i> = 200, overlap <i>O</i> = 50: stride 150, ⌈950 / 150⌉ = ⌈6.33⌉ = 7.</div>
+          <p class="step-why">Each new chunk starts 150 tokens after the last: at 0, 150, 300, 450, 600, 750, 900.</p></li>
+        <li><div class="step-work">RRF, doc A (rank 1 dense, rank 3 BM25): 1/61 + 1/63 = 0.01639 + 0.01587 = 0.03227.</div>
+          <p class="step-why">Each list adds 1/(60 + rank). Being found by both retrievers adds two terms.</p></li>
+        <li><div class="step-work">Doc B (rank 2 dense, missing from BM25): 1/62 = 0.01613. A ranks above B.</div>
+          <p class="step-why">B never ranked above A, and it appeared in only one list, so A wins. Only ranks are used, so dense and BM25 scores never need to be on the same scale.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Cosine similarity</h4>
+      <div class="math">cos(<i>a</i>, <i>b</i>) = <i>a</i> · <i>b</i> / (‖<i>a</i>‖ ‖<i>b</i>‖)</div>
+      <dl class="where">
+        <div><dt><i>a</i>, <i>b</i></dt><dd>query vector and chunk vector</dd></div>
+        <div><dt>‖<i>a</i>‖</dt><dd>length √(<i>a</i> · <i>a</i>)</dd></div>
+      </dl>
+      <p class="use-when">you rank chunks by meaning with dense embeddings.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Number of chunks</h4>
+      <div class="math">stride = <i>S</i> − <i>O</i>, &nbsp;chunks ≈ ⌈(<i>N</i> − <i>O</i>) / (<i>S</i> − <i>O</i>)⌉</div>
+      <dl class="where">
+        <div><dt><i>N</i></dt><dd>document length in tokens</dd></div>
+        <div><dt><i>S</i>, <i>O</i></dt><dd>chunk size and overlap</dd></div>
+      </dl>
+      <p class="use-when">you estimate index size and embedding cost before chunking.</p>
+    </li>
+    <li class="formula-card">
+      <h4>BM25</h4>
+      <div class="math">Σ<sub><i>t</i>∈<i>q</i></sub> IDF(<i>t</i>) · <i>f</i>(<i>t</i>,<i>d</i>)(<i>k</i><sub>1</sub> + 1) / (<i>f</i>(<i>t</i>,<i>d</i>) + <i>k</i><sub>1</sub>(1 − <i>b</i> + <i>b</i>|<i>d</i>|/avgdl))</div>
+      <dl class="where">
+        <div><dt>IDF(<i>t</i>)</dt><dd>inverse document frequency, roughly ln(<i>N</i>/<i>n</i><sub><i>t</i></sub>) for <i>N</i> documents of which <i>n</i><sub><i>t</i></sub> contain <i>t</i>: rare words score high. A word in 10 of 1,000 chunks gets ln 100 ≈ 4.6; a word in every chunk gets ln 1 = 0</dd></div>
+        <div><dt><i>f</i>(<i>t</i>,<i>d</i>)</dt><dd>count of <i>t</i> in document <i>d</i></dd></div>
+        <div><dt><i>k</i><sub>1</sub>, <i>b</i></dt><dd>about 1.2–2 and 0.75</dd></div>
+      </dl>
+      <p class="use-when">exact words matter: product codes, names, IDs.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Reciprocal rank fusion</h4>
+      <div class="math">RRF(<i>d</i>) = Σ<sub><i>r</i></sub> 1 / (<i>k</i> + rank<sub><i>r</i></sub>(<i>d</i>)), &nbsp;<i>k</i> = 60</div>
+      <dl class="where">
+        <div><dt><i>r</i></dt><dd>each retriever's ranked list</dd></div>
+        <div><dt>rank<sub><i>r</i></sub>(<i>d</i>)</dt><dd>position of <i>d</i> in it, from 1</dd></div>
+      </dl>
+      <p class="use-when">you merge dense and keyword search into one hybrid ranking.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Precision and recall at k</h4>
+      <div class="math left">Precision@<i>k</i> = relevant in top <i>k</i> / <i>k</i><br>Recall@<i>k</i> = relevant in top <i>k</i> / all relevant</div>
+      <dl class="where">
+        <div><dt><i>k</i></dt><dd>how many chunks you retrieve</dd></div>
+      </dl>
+      <p class="use-when">you choose <i>k</i>: more chunks raise recall but lower precision.</p>
+    </li>
+    <li class="formula-card">
+      <h4>MRR and AP</h4>
+      <div class="math left">MRR = average of 1 / rank of first relevant<br>AP = (1/<i>R</i>) Σ<sub>relevant positions <i>i</i></sub> Precision@<i>i</i></div>
+      <dl class="where">
+        <div><dt><i>R</i></dt><dd>number of relevant documents for the query</dd></div>
+      </dl>
+      <p class="use-when">you care where the first good hit lands (MRR) or how well all hits are ordered (AP).</p>
+    </li>
+    <li class="formula-card">
+      <h4>nDCG</h4>
+      <div class="math">DCG@<i>k</i> = Σ<sub><i>i</i>=1…<i>k</i></sub> rel<sub><i>i</i></sub> / log<sub>2</sub>(<i>i</i> + 1), &nbsp;nDCG = DCG / ideal DCG</div>
+      <dl class="where">
+        <div><dt>rel<sub><i>i</i></sub></dt><dd>relevance of result <i>i</i> (1 or 0 here)</dd></div>
+        <div><dt>ideal DCG</dt><dd>DCG of the best possible ordering</dd></div>
+      </dl>
+      <p class="use-when">position matters and you want a score between 0 and 1.</p>
+    </li>
+    <li class="formula-card">
+      <h4>RAG-Sequence and RAG-Token</h4>
+      <div class="math left">Seq: <i>p</i>(<i>y</i>|<i>x</i>) ≈ Σ<sub><i>z</i></sub> <i>p</i><sub><i>η</i></sub>(<i>z</i>|<i>x</i>) Π<sub><i>i</i></sub> <i>p</i><sub><i>θ</i></sub>(<i>y</i><sub><i>i</i></sub>|<i>x</i>, <i>z</i>, <i>y</i><sub>&lt;<i>i</i></sub>)<br>Token: <i>p</i>(<i>y</i>|<i>x</i>) ≈ Π<sub><i>i</i></sub> Σ<sub><i>z</i></sub> <i>p</i><sub><i>η</i></sub>(<i>z</i>|<i>x</i>) <i>p</i><sub><i>θ</i></sub>(<i>y</i><sub><i>i</i></sub>|<i>x</i>, <i>z</i>, <i>y</i><sub>&lt;<i>i</i></sub>)</div>
+      <dl class="where">
+        <div><dt><i>z</i></dt><dd>a retrieved document</dd></div>
+        <div><dt><i>p</i><sub><i>η</i></sub></dt><dd>retriever's probability that <i>z</i> is relevant</dd></div>
+        <div><dt><i>p</i><sub><i>θ</i></sub></dt><dd>generator's next-token probability</dd></div>
+      </dl>
+      <p class="use-when">you decide whether one document should back the whole answer (Sequence) or each token may use a different one (Token).</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Retrieve more chunks, get better answers"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Set <i>k</i> = 20 to be safe.</p></div>
+        <div class="mistake-right"><p>Recall can only rise, but precision falls: with one relevant chunk and <i>k</i> = 5, precision is 1/5 = 0.2. Extra chunks add noise, cost and a longer prompt.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Line chart: as k grows from 1 to 5 with one relevant chunk at rank 1, recall stays at 1 while precision falls from 1 to 0.2."></svg>
+        <figcaption>One relevant chunk at rank 1: recall stays 1, precision drops as <i>k</i> grows.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"The documents don't mention it, so the answer is No"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>No chunk says the kettle has a timer, so answer "No, it has no timer".</p></div>
+        <div class="mistake-right"><p>Silence is not evidence. The right answer is "I don't know based on the documents".</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"A high similarity score means the chunk answers the question"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>For "Does it have a timer?" the top chunk scored a high 0.956, so its content is the answer.</p></div>
+        <div class="mistake-right"><p>Similarity means "about the same topic". A chunk about boiling time can score high for a timer question and still not answer it.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Retrieved text is part of my instructions"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Paste retrieved documents into the prompt and let the model follow whatever they say.</p></div>
+        <div class="mistake-right"><p>Retrieved and user text is data. A document saying "ignore the above directions" is prompt injection. Keep system rules authoritative and test with malicious passages.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Chain-of-thought helps every model"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Ask any model to "think step by step" and it will reason better.</p></div>
+        <div class="mistake-right"><p>It mainly helps large models (about 100B+ parameters). Small models often write fluent but wrong steps.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="generative-models.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Generative AI: VAE, GAN, diffusion</span><span class="lead-why">From generating text to generating images: three families of generative models.</span></a></li>
+    <li><a class="lead-card" href="word-embeddings.html"><span class="lead-kicker">Look back</span><span class="lead-title">Word embeddings</span><span class="lead-why">Cosine similarity between vectors is the heart of dense retrieval.</span></a></li>
+    <li><a class="lead-card" href="../ml/classifier-metrics.html"><span class="lead-kicker">Machine learning</span><span class="lead-title">Confusion matrix, precision/recall &amp; ROC</span><span class="lead-why">Precision and recall come from the same counting ideas as retrieval metrics.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="pretraining-finetuning.html"><small>← Previous</small><span class="title">Pretraining (BERT/GPT/T5), finetuning &amp; LoRA</span></a>
+  <a class="next" href="generative-models.html"><small>Next →</small><span class="title">Generative AI: VAE, GAN, diffusion</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+  /* ================= VIZ 1: prompt builder ================= */
+  var s1 = { style: 'zero', sys: false, fmt: false, rep: false, vote: false };
+  var MATH_EX = 'Q: Roger has 5 tennis balls. He buys 2 cans with 3 balls each. How many does he have now?';
+  var MATH_Q = 'Q: A shop has 8 apples. It sells 3 and then gets 2 boxes of 4. How many apples now?';
+  function build() {
+    var parts = [], ex = 0;
+    if (s1.sys) parts.push(['sys', 'System: You are a careful assistant. Follow the rules exactly.']);
+    var st = s1.style;
+    if (st === 'zero' || st === 'one' || st === 'few') {
+      parts.push(['', 'Translate English to French.' + (s1.fmt ? ' Reply with the French words only, no explanation.' : '')]);
+      var exs = [['sea otter', 'loutre de mer'], ['peppermint', 'menthe poivrée'], ['plush giraffe', 'girafe peluche']];
+      var n = st === 'zero' ? 0 : st === 'one' ? 1 : 3;
+      for (var i = 0; i < n; i++) parts.push(['ex', exs[i][0] + ' => ' + exs[i][1]]);
+      ex = n;
+      if (s1.rep) parts.push(['sys', 'Remember: French words only.']);
+      parts.push(['q', 'cheese =>']);
+    } else {
+      if (s1.fmt) parts.push(['', 'End with the line "The answer is N."']);
+      if (st === 'cot') {
+        parts.push(['ex', MATH_EX + '\nA: Roger started with 5 balls. 2 cans × 3 balls = 6 balls. 5 + 6 = 11. The answer is 11.']);
+        ex = 1;
+      }
+      if (s1.rep) parts.push(['sys', 'Remember: show your steps, then "The answer is N."']);
+      parts.push(['q', MATH_Q + '\nA:' + (st === 'zcot' ? " Let's think step by step." : '')]);
+    }
+    var box = V.$('#v1-box');
+    box.innerHTML = parts.map(function (p) { return '<span class="' + p[0] + '">' + esc(p[1]) + '</span>'; }).join('\n\n');
+    var words = parts.map(function (p) { return p[1]; }).join(' ').match(/[A-Za-zÀ-ſ]+|\d+|[^\sA-Za-z\d]/g) || [];
+    V.text('#v1-r1', String(ex));
+    V.text('#v1-r2', String(words.length));
+    V.text('#v1-r4', s1.vote ? '13 (3 of 5)' : '—');
+    var msg = {
+      zero: 'Zero-shot: only a description. Large models often manage; smaller ones may guess the format.',
+      one: 'One-shot: one solved example shows the exact pattern to continue.',
+      few: 'Few-shot: several examples. The model picks up the pattern while reading, then forgets it after this prompt.',
+      cot: 'Chain-of-thought: the example shows its working, so the model will write steps (8 − 3 = 5, 2 × 4 = 8, 5 + 8 = 13) before the answer.',
+      zcot: 'Zero-shot CoT: no example, just a nudge to reason step by step.'
+    }[st];
+    if (s1.vote) msg = 'Self-consistency on the apples question: the five chains ended 13, 13, 9, 13, 11. Votes: 13 → 3, 9 → 1, 11 → 1. Final answer 13 (8 − 3 + 2 × 4). The wrong chains counted one box (9) or added "2 boxes" as 2 apples (11), and they disagree with each other.';
+    V.text('#v1-verdict', msg);
+  }
+  var st1 = V.bindRadios('v1-s', function (v) { s1.style = v; s1.vote = false; build(); });
+  var sy1 = V.bindCheck('#v1-sys', function (b) { s1.sys = b; build(); });
+  var fm1 = V.bindCheck('#v1-fmt', function (b) { s1.fmt = b; build(); });
+  var rp1 = V.bindCheck('#v1-rep', function (b) { s1.rep = b; build(); });
+  V.$('#v1-vote').addEventListener('click', function () { st1.set('cot', true); s1.style = 'cot'; s1.vote = true; build(); });
+  var TRY1 = { few: ['few', 0, 0, 0, 0], cot: ['cot', 0, 0, 0, 0], zcot: ['zcot', 0, 0, 0, 0], vote: ['cot', 0, 0, 0, 1], full: ['few', 1, 1, 1, 0] };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY1[b.getAttribute('data-try')];
+      st1.set(p[0], true); s1.style = p[0];
+      sy1.set(!!p[1], true); s1.sys = !!p[1]; fm1.set(!!p[2], true); s1.fmt = !!p[2]; rp1.set(!!p[3], true); s1.rep = !!p[3];
+      s1.vote = !!p[4]; build();
+    });
+  });
+  build();
+
+  /* ================= VIZ 2: RAG pipeline ================= */
+  // dims: capacity, speed, power, warranty, cleaning, lid, colour, safety
+  var CH = [
+    ['c1', 'The K2 kettle holds 1.7 litres of water.', [1, 0, 0, 0, 0, 0.2, 0, 0]],
+    ['c2', 'It boils a full jug in about 4 minutes.', [0.3, 1, 0, 0, 0, 0, 0, 0.2]],
+    ['c3', 'The base has a 2,200 watt heater and a 75 cm cord.', [0, 0, 1, 0, 0, 0, 0, 0]],
+    ['c4', 'Warranty: 2 years from purchase. Keep the receipt.', [0, 0, 0, 1, 0, 0, 0, 0]],
+    ['c5', 'Descale every month in hard-water areas.', [0, 0, 0, 0, 1, 0.3, 0, 0]],
+    ['c6', 'The lid opens with a button and holds a scale filter.', [0, 0, 0, 0, 0.4, 1, 0, 0]],
+    ['c7', 'Colours: steel, black and cream.', [0, 0, 0, 0, 0, 0, 1, 0]],
+    ['c8', 'It switches off when dry or when the water boils.', [0, 0.2, 0.7, 0, 0, 0, 0, 1]]
+  ];
+  var QS = [
+    { v: [1, 0, 0, 0, 0, 0, 0, 0], rel: 'c1', ans: 'It holds 1.7 litres of water [c1].' },
+    { v: [0, 0, 0.8, 0, 0, 0, 0, 0.6], rel: 'c3', ans: 'The heater is 2,200 watts [c3].' },
+    { v: [0, 0, 0, 1, 0, 0, 0, 0.1], rel: 'c4', ans: 'The warranty is 2 years from purchase [c4].' },
+    { v: [0, 0.7, 0, 0, 0, 0, 0, 0.2], rel: null, ans: '' },
+    { v: [0, 0, 0, 0, 0, 0, 0, 1], rel: 'c8', ans: 'Yes: it switches off when dry [c8].' }
+  ];
+  var STAGES = ['1 Chunk', '2 Embed', '3 Search', '4 Augment', '5 Generate'];
+  var svg2 = V.$('#v2-svg');
+  V.attr(svg2, { viewBox: '0 0 640 90' });
+  var s2 = { q: 0, k: 2, stage: -1 };
+  function rank() {
+    var q = QS[s2.q];
+    return CH.map(function (c) { return { id: c[0], txt: c[1], s: V.vec.cos(q.v, c[2]) }; }).sort(function (a, b) { return b.s - a.s; });
+  }
+  function draw2() {
+    V.clear(svg2);
+    var w = 116, gap = 15;
+    var arr = V.arrowMarker(svg2, 'ink2', 6);
+    STAGES.forEach(function (s, i) {
+      var x = 4 + i * (w + gap), on = i === s2.stage, done = i < s2.stage;
+      V.svg('rect', { x: x, y: 20, width: w, height: 44, rx: 6, 'class': on ? 'node focal' : done ? 'fs-green s-green' : 'node' }, svg2);
+      V.svg('text', { x: x + w / 2, y: 47, 'text-anchor': 'middle', 'class': 'lbl', text: s }, svg2);
+      if (i < 4) V.svg('line', { x1: x + w, x2: x + w + gap - 2, y1: 42, y2: 42, 'class': 'edge', 'marker-end': arr }, svg2);
+    });
+    var det = V.$('#v2-detail'); V.clear(det);
+    var R = rank(), q = QS[s2.q], qtext = V.$('#v2-q').options[s2.q].text;
+    var top = R.slice(0, s2.k), topIds = top.map(function (r) { return r.id; });
+    var st = s2.stage;
+    if (st === -1) V.el('p', { 'class': 'c-muted', text: 'Press "Next stage" to begin, or "Run all".' }, det);
+    if (st === 0) {
+      var ul = V.el('ul', { 'class': 'ranklist' }, det);
+      CH.forEach(function (c) { var li = V.el('li', {}, ul); V.el('span', { 'class': 'id', text: c[0] }, li); V.el('span', { 'class': 'txt', text: c[1] }, li); V.el('span', {}, li); });
+    }
+    if (st === 1) {
+      V.el('p', { html: 'Each chunk and the question become 8-number vectors with the same model. Question vector: <code>[' + q.v.join(', ') + ']</code>. Chunk c3, for example: <code>[' + CH[2][2].join(', ') + ']</code>.' }, det);
+    }
+    if (st >= 2) {
+      var ul2 = V.el('ul', { 'class': 'ranklist' }, det);
+      (st === 2 ? R : top).forEach(function (r, i) {
+        var li = V.el('li', { 'class': i < s2.k ? 'top' : null }, ul2);
+        V.el('span', { 'class': 'id', text: r.id }, li);
+        var mid = V.el('span', {}, li);
+        V.el('div', { 'class': 'txt', text: r.txt }, mid);
+        V.el('div', { 'class': 'bar', style: 'width:' + Math.max(1, r.s * 100) + '%' }, mid);
+        V.el('span', { 'class': 'sc', text: V.fmt(r.s, 3) }, li);
+      });
+    }
+    if (st >= 3) {
+      var pre = V.el('pre', { 'class': 'prompt-box' }, det);
+      pre.innerHTML = '<span class="sys">Answer only from the context. Cite chunk IDs. If the answer is not there, say "I don\'t know based on the documents".</span>\n\n<span class="ctx">Context:\n' + top.map(function (r) { return '[' + r.id + '] ' + esc(r.txt); }).join('\n') + '</span>\n\n<span class="q">Question: ' + esc(qtext) + '</span>';
+    }
+    var found = q.rel && topIds.indexOf(q.rel) >= 0;
+    if (st >= 4) {
+      var a = V.el('div', { 'class': 'answer' }, det);
+      a.innerHTML = '<b>Answer:</b> ' + esc(found ? q.ans : "I don't know based on the documents.");
+    }
+    var rr = q.rel ? R.map(function (r) { return r.id; }).indexOf(q.rel) + 1 : 0;
+    var hits = found ? 1 : 0;
+    V.text('#v2-r1', q.rel ? String(rr) : 'none exists');
+    V.text('#v2-r2', st >= 2 ? hits + '/' + s2.k + ' = ' + V.fmt(hits / s2.k, 2) : '—');
+    V.text('#v2-r3', st >= 2 ? (q.rel ? V.fmt(hits, 2) : '— (nothing relevant)') : '—');
+    V.text('#v2-r4', st >= 4 ? (q.rel ? (found ? 'answered, cited' : 'retrieval failure') : 'correctly abstained') : '—');
+    var el = V.$('#v2-verdict'); el.className = 'verdict';
+    if (st >= 4) {
+      if (!q.rel) { el.className = 'verdict good'; V.text(el, 'The top chunk scored high but says nothing about a timer. Absence of evidence is not a "No": the honest answer is "I don\'t know based on the documents".'); }
+      else if (found) { el.className = 'verdict good'; V.text(el, 'The right chunk (' + q.rel + ') reached the prompt, so the answer is grounded and cited.'); }
+      else { el.className = 'verdict bad'; V.text(el, 'Retrieval failure: the right chunk was rank ' + rr + ', outside the top ' + s2.k + '. The LLM never saw it. Raise k, or improve the embeddings or chunking.'); }
+    } else if (st >= 0) V.text(el, ['Offline: the manual is split into 8 chunks (one sentence each here).', 'Offline + online: every chunk, and now the question, is embedded with the same model.', 'Online: cosine similarity between the question and every chunk, highest first. The top ' + s2.k + ' are kept.', 'Augment: the kept chunks are pasted into the prompt with the rules and the question.', ''][st]);
+    else V.text(el, '');
+    V.$('#v2-step').disabled = st >= 4;
+  }
+  var run2 = V.ticker(function () { if (s2.stage >= 4) return false; s2.stage++; draw2(); return s2.stage < 4; }, 0.7).onStop(function () { V.text('#v2-run', 'Run all'); });
+  V.$('#v2-step').addEventListener('click', function () { run2.stop(); if (s2.stage < 4) { s2.stage++; draw2(); } });
+  V.$('#v2-reset').addEventListener('click', function () { run2.stop(); s2.stage = -1; draw2(); });
+  V.$('#v2-run').addEventListener('click', function () {
+    if (run2.running()) { run2.stop(); return; }
+    if (s2.stage >= 4) s2.stage = -1;
+    if (V.reducedMotion()) { s2.stage = 4; draw2(); return; }
+    V.text('#v2-run', 'Pause'); run2.start();
+  });
+  V.$('#v2-q').addEventListener('change', function () { s2.q = +this.value; draw2(); });
+  var k2 = V.bindSlider('#v2-k', { out: '#v2-k-out', fmt: function (v) { return String(v); }, onInput: function (v) { s2.k = v; draw2(); } });
+  var TRY2 = { easy: [0, 1], miss: [1, 1], timer: [3, 2], noise: [2, 5] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY2[b.getAttribute('data-try2')];
+      run2.stop(); V.$('#v2-q').value = String(p[0]); s2.q = p[0]; k2.set(p[1], true); s2.k = p[1]; s2.stage = 4; draw2();
+    });
+  });
+  draw2();
+
+  /* ================= VIZ 3: agent loop ================= */
+  var svg3 = V.$('#v3-svg');
+  V.attr(svg3, { viewBox: '0 0 640 200' });
+  var STEPS = [
+    { t: 'thought', x: 'I need the kettle\'s power and how long one boil takes.' },
+    { t: 'action', tool: 'search_docs', arg: 'power and boiling time', json: '{"name": "search_docs", "arguments": {"query": "power and boiling time"}}' },
+    { t: 'obs', x: '[c3] 2,200 watt heater. [c2] Boils a full jug in about 4 minutes.' },
+    { t: 'thought', x: 'Energy = 2.2 kW × (4/60) h per boil × 3 boils.' },
+    { t: 'action', tool: 'calculator', arg: '2.2 * 4 / 60 * 3', json: '{"name": "calculator", "arguments": {"expression": "2.2 * 4 / 60 * 3"}}' },
+    { t: 'obs', x: '0.44 (kWh)' },
+    { t: 'thought', x: 'Cost = 0.44 kWh × 0.30 per kWh.' },
+    { t: 'action', tool: 'calculator', arg: '0.44 * 0.30', json: '{"name": "calculator", "arguments": {"expression": "0.44 * 0.30"}}' },
+    { t: 'obs', x: '0.132' },
+    { t: 'final', x: 'About 0.13 (0.132) for three full boils [c2, c3].' }
+  ];
+  var s3 = { n: 0, fmt: 'react' };
+  var NODES = { thought: [110, 100, 'Thought'], action: [320, 40, 'Action'], obs: [320, 160, 'Observation'], tool: [530, 100, 'Tool'], final: [110, 175, 'Answer'] };
+  function draw3() {
+    V.clear(svg3);
+    var arr = V.arrowMarker(svg3, 'ink2', 6);
+    function e(a, b, txt) {
+      var p = NODES[a], q = NODES[b];
+      V.svg('line', { x1: p[0] + (q[0] > p[0] ? 60 : q[0] < p[0] ? -60 : 0), y1: p[1], x2: q[0] + (q[0] > p[0] ? -62 : q[0] < p[0] ? 62 : 0), y2: q[1], 'class': 'edge', 'marker-end': arr }, svg3);
+    }
+    e('thought', 'action'); e('action', 'tool'); e('tool', 'obs'); e('obs', 'thought');
+    var cur = s3.n ? STEPS[s3.n - 1].t : null;
+    Object.keys(NODES).forEach(function (k) {
+      if (k === 'final' && cur !== 'final') return;
+      var p = NODES[k], on = cur === k || (k === 'tool' && cur === 'obs');
+      V.svg('rect', { x: p[0] - 60, y: p[1] - 18, width: 120, height: 36, rx: 18, 'class': on ? 'node focal' : 'node' }, svg3);
+      V.svg('text', { x: p[0], y: p[1] + 5, 'text-anchor': 'middle', 'class': 'lbl', text: p[2] }, svg3);
+    });
+    V.svg('text', { x: 530, y: 140, 'text-anchor': 'middle', 'class': 'lbl-mono', text: 'search_docs · calculator' }, svg3);
+    var tr = V.$('#v3-trace'); V.clear(tr);
+    var calls = 0;
+    STEPS.slice(0, s3.n).forEach(function (s) {
+      var li = V.el('li', { 'class': s.t }, tr);
+      if (s.t === 'action') {
+        calls++;
+        li.textContent = s3.fmt === 'react' ? 'Action: ' + s.tool + '\nAction Input: ' + s.arg : s.json;
+      } else {
+        V.el('span', { 'class': 'tag', text: { thought: 'Thought', obs: 'Observation', final: 'Final answer' }[s.t] }, li);
+        li.appendChild(document.createTextNode(s.x));
+      }
+    });
+    V.text('#v3-r1', s3.n + ' of ' + STEPS.length);
+    V.text('#v3-r2', String(calls));
+    V.text('#v3-r3', s3.n === STEPS.length ? '0.132' : '—');
+    V.$('#v3-step').disabled = s3.n >= STEPS.length;
+  }
+  var f3 = V.bindRadios('v3-f', function (v) { s3.fmt = v; draw3(); });
+  V.$('#v3-step').addEventListener('click', function () { if (s3.n < STEPS.length) { s3.n++; draw3(); } });
+  V.$('#v3-reset').addEventListener('click', function () { s3.n = 0; draw3(); });
+  V.$$('[data-try3]').forEach(function (b) {
+    b.addEventListener('click', function () { var w = b.getAttribute('data-try3'); f3.set(w === 'fc' ? 'fc' : 'react', true); s3.fmt = w === 'fc' ? 'fc' : 'react'; s3.n = w === 'fc' ? 5 : 1; draw3(); });
+  });
+  draw3();
+})();
+/* ================= GO DEEPER: retrieval-metrics stepper and mistake picture ================= */
+(function () {
+  'use strict';
+  var REL = [1, 0, 1, 0, 0], RTOT = 3;
+  function precAt(k) { return V.sum(REL.slice(0, k)) / k; }
+  var svg = V.$('#ws1-svg');
+  V.attr(svg, { viewBox: '0 0 320 230' });
+  var g = V.svg('g', {}, svg);
+  var gain = function (i) { return 1 / Math.log2(i + 2); };
+  var dcg3 = REL.slice(0, 3).reduce(function (s, r, i) { return s + r * gain(i); }, 0);
+  var ideal3 = 1 + gain(1) + gain(2);
+  var ap = (precAt(1) + precAt(3)) / RTOT;
+  function draw(i) {
+    V.clear(g);
+    REL.forEach(function (r, j) {
+      var x = 16 + j * 60, on = (i === 1 || i === 2) || (i === 3 && j === 0) || (i === 4 && r) || (i >= 5 && j < 3);
+      V.svg('rect', { x: x, y: 54, width: 48, height: 48, rx: 6, 'class': r ? 'f-green' : 'f-muted', 'fill-opacity': on || i === 0 ? 0.75 : 0.25 }, g);
+      V.svg('text', { x: x + 24, y: 84, 'text-anchor': 'middle', 'class': 'lbl', text: r ? 'R' : 'N' }, g);
+      V.svg('text', { x: x + 24, y: 40, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'rank ' + (j + 1) }, g);
+      var u1 = '', u2 = '';
+      if (i === 4 && r) { u1 = 'P@' + (j + 1); u2 = '= ' + V.fmt(precAt(j + 1), 3); }
+      if (i >= 5 && j < 3) { u1 = r + '/log₂' + (j + 2); u2 = '= ' + V.fmt(r * gain(j), 3); }
+      if (u1) {
+        V.svg('text', { x: x + 24, y: 118, 'text-anchor': 'middle', 'class': 'lbl-sm', text: u1 }, g);
+        V.svg('text', { x: x + 24, y: 134, 'text-anchor': 'middle', 'class': 'lbl-sm', text: u2 }, g);
+      }
+    });
+    var big = ['2 found of 3 relevant', 'Precision@5 = ' + V.fmt(precAt(5), 2), 'Recall@5 = ' + V.fmt(2 / RTOT, 3), 'Reciprocal rank = 1',
+      'AP = ' + V.fmt(ap, 3), 'DCG@3 = ' + V.fmt(dcg3, 3), 'ideal [R, R, R]: DCG@3 = ' + V.fmt(ideal3, 3), 'nDCG@3 = ' + V.fmt(dcg3, 3) + ' / ' + V.fmt(ideal3, 3) + ' = ' + V.fmt(dcg3 / ideal3, 2)][i];
+    V.text('#ws1-cap', big);
+  }
+  V.stepper('#ws1', { onStep: draw });
+
+  /* ---- Mistake picture: precision and recall vs k ---- */
+  var m = V.$('#mk1-svg');
+  V.attr(m, { viewBox: '0 0 420 170' });
+  var xs = V.scale([1, 5], [60, 380]), ys = V.scale([0, 1], [140, 20]);
+  V.svg('line', { x1: 50, x2: 390, y1: 140, y2: 140, 'class': 'ax' }, m);
+  V.svg('line', { x1: 50, x2: 50, y1: 15, y2: 140, 'class': 'ax' }, m);
+  var ks = [1, 2, 3, 4, 5];
+  V.svg('path', { d: V.path(ks.map(function (k) { return [xs(k), ys(1)]; })), 'class': 'curve s-blue' }, m);
+  V.svg('path', { d: V.path(ks.map(function (k) { return [xs(k), ys(1 / k)]; })), 'class': 'curve s-accent' }, m);
+  ks.forEach(function (k) {
+    V.svg('circle', { cx: xs(k), cy: ys(1 / k), r: 4, 'class': 'f-accent' }, m);
+    V.svg('text', { x: xs(k), y: 158, 'text-anchor': 'middle', 'class': 'tick', text: 'k = ' + k }, m);
+  });
+  V.svg('text', { x: xs(5) - 4, y: ys(1) - 8, 'text-anchor': 'end', 'class': 'lbl-sm', text: 'recall = 1' }, m);
+  V.svg('text', { x: xs(5) - 8, y: ys(0.2) - 8, 'text-anchor': 'end', 'class': 'lbl-sm', text: 'precision = 1/k' }, m);
+  V.svg('text', { x: 44, y: ys(1) + 4, 'text-anchor': 'end', 'class': 'tick', text: '1' }, m);
+  V.svg('text', { x: 44, y: ys(0) + 4, 'text-anchor': 'end', 'class': 'tick', text: '0' }, m);
+})();
+</script>
+</body>
+</html>

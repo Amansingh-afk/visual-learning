@@ -1,0 +1,842 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Structural patterns · System design</title>
+<meta name="description" content="Adapter, Decorator, Proxy, Facade and Composite: how to tell the wrappers apart by intent and interface, with runnable Python for each.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Structural patterns</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD foundations 4 of 7</p>
+  <h1>Structural patterns</h1>
+  <p class="big-idea">Adapter, Decorator, Proxy and Facade all wrap something. Tell them apart by two questions: <em>does the interface change, and why am I wrapping?</em></p>
+  <div class="hero-meta"><span>Concept question, ≈ 15 min</span><span>Level: mid to senior</span><span>Uses: <a href="oop-uml.html">composition</a>, <a href="reliability.html">retries</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Adapter, Decorator, Proxy and Facade all wrap another object. What's the actual difference? And where does Composite fit in?</p>
+    <p class="sd-q-meta">A favourite because the class diagrams of Decorator and Proxy are nearly identical. The answer is intent, and you have to say it crisply.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you distinguish patterns by <strong>intent and interface</strong>, not by the shape of the diagram?</li>
+      <li>Can you use them for real problems: <strong>third-party SDKs, retries and metrics, caching, access control, trees</strong>?</li>
+      <li>Do you know that <strong>wrapping order matters</strong> and that each layer has a cost?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Talk time per part, about 15 minutes">
+  <span class="sd-label"><span>Talk time</span><span>≈ 15 min</span></span>
+  <ol>
+    <li style="--m:2"><a href="#p-answer"><span class="tb-n">1</span><span class="tb-name">The answer</span><span class="tb-min">≈2</span></a></li>
+    <li style="--m:9"><a href="#p-how"><span class="tb-n">2</span><span class="tb-name">How each works</span><span class="tb-min">≈9</span></a></li>
+    <li style="--m:2"><a href="#p-use"><span class="tb-n">3</span><span class="tb-name">In a design</span><span class="tb-min">≈2</span></a></li>
+    <li style="--m:2"><a href="#p-compare"><span class="tb-n">4</span><span class="tb-name">Compare</span><span class="tb-min">≈2</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. THE ANSWER ===================== -->
+<section class="phase" id="p-answer" aria-labelledby="h-answer">
+  <div class="phase-head"><span class="phase-tag">1 · The answer</span><h2 id="h-answer">Two questions sort all five</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Structural patterns are about how objects are put together. Four of them wrap something, so I sort them with two questions: does the interface change, and what's the wrapper for?</p>
+      <ul class="req">
+        <li><b>A</b> <strong>Adapter</strong>: <em>changes</em> one object's interface into the one my code expects. A vendor SDK that takes paise and returns status codes becomes my <code>PaymentGateway.charge(Money)</code>.</li>
+        <li><b>D</b> <strong>Decorator</strong>: <em>same</em> interface, <em>adds behaviour</em>. Retries, metrics, logging. Stackable in any order, chosen by whoever assembles the object.</li>
+        <li><b>P</b> <strong>Proxy</strong>: <em>same</em> interface, <em>controls access</em> to the real object: create it lazily, cache its answers, check permissions, or stand in for a remote one.</li>
+        <li><b>F</b> <strong>Facade</strong>: a <em>new, simpler</em> interface over a <em>whole subsystem</em>. One <code>place_order()</code> instead of five calls in the right order.</li>
+        <li><b>C</b> <strong>Composite</strong>: doesn't wrap, it <strong>nests</strong>. A tree where a leaf and a group answer the same questions, so a directory's size is the sum of its children's sizes.</li>
+      </ul>
+      <ul class="script">
+        <li>If the interface changes, it's an Adapter for one object or a Facade for a subsystem. If it stays the same, a Decorator adds behaviour and a Proxy controls access.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>The scripted line answers the question in one breath. Everything after is evidence.</li>
+        <li><b>Draw now</b>A 2 × 2 grid: interface same or different, one object or many. Put the four names in it.</li>
+        <li><b>Seniority signal</b>Admitting Decorator and Proxy look the same on a diagram and saying intent is the difference.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. HOW IT WORKS ===================== -->
+<section class="phase" id="p-how" aria-labelledby="h-how">
+  <div class="phase-head"><span class="phase-tag">2 · How it works</span><h2 id="h-how">Each pattern: shape, code, trade-off</h2><span class="phase-time">≈ 9 min</span></div>
+
+  <figure class="sd-fig" data-stepper id="shapes" aria-labelledby="shapes-title">
+    <p class="sd-fig-title" id="shapes-title">Five structural patterns, one view each</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Structural pattern class diagrams, scrollable">
+      <svg class="sd-diagram" id="shapes-svg" viewBox="0 0 880 300" role="img" aria-label="Five views. Adapter: CheckoutService uses the PaymentGateway interface, implemented by LegacyPayAdapter, which wraps the vendor's LegacyPayClient. Decorator: SenderDecorator implements Sender and holds an inner Sender; Retrying and Metered extend it, and FlakySmsSender is the real component. Proxy: LazyProxy, CachingProxy and AccessProxy implement ProfileService like the real RemoteProfileService, and each holds the ProfileService it guards. Facade: a web handler calls CheckoutFacade, which calls Inventory, Payments, Shipping and Notifications. Composite: File and Directory extend Node, and a Directory owns many Nodes.">
+        <g id="v-adapter" data-only="1"></g>
+        <g id="v-decorator" data-only="2"></g>
+        <g id="v-proxy" data-only="3"></g>
+        <g id="v-facade" data-only="4"></g>
+        <g id="v-composite" data-only="5"></g>
+      </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Adapter"><b>Adapter.</b> Our code sees only PaymentGateway. The adapter implements it by translating to the vendor client's calls, units and codes.</li>
+      <li data-title="Decorator"><b>Decorator.</b> A decorator <em>is</em> a Sender and <em>has</em> a Sender. That loop is what lets you stack them: Metered(Retrying(FlakySms)).</li>
+      <li data-title="Proxy"><b>Proxy.</b> Same loop as Decorator, different job: each proxy decides <em>whether and when</em> the real service is called.</li>
+      <li data-title="Facade"><b>Facade.</b> One entry point that knows the order of calls and the compensation. The subsystem classes stay public for callers who need them.</li>
+      <li data-title="Composite"><b>Composite.</b> Directory is a Node that owns Nodes. Recursion replaces <code>isinstance</code> checks: size, search and print work on any subtree.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>→ uses / holds</li><li>△ implements / extends</li><li>◆ owns</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Adapter: translate at the boundary</h3>
+      <p>Our checkout calls <code>PaymentGateway.charge(token, Money, idempotency_key)</code>. The vendor SDK wants minor units, a numeric ISO currency code and a transaction id, and returns a dict with a two-character status. The adapter does exactly that translation and nothing else: <code>12.34 INR</code> becomes <code>1234</code> and <code>356</code>, and <code>"00"</code> becomes <code>ok=True</code>.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>adapter.py · runnable: <code>python3 adapter.py</code></figcaption>
+        <pre><code>"""Adapter: make a class with the wrong interface fit the one our code expects.
+
+Run:  python3 adapter.py
+"""
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from decimal import Decimal
+
+
+@dataclass(frozen=True)
+class Money:
+    amount: Decimal
+    currency: str
+
+
+@dataclass(frozen=True)
+class ChargeResult:
+    ok: bool
+    reference: str
+
+
+class PaymentGateway(ABC):                     # the Target: what our services call
+    @abstractmethod
+    def charge(self, token: str, money: Money, idempotency_key: str) -&gt; ChargeResult: ...
+
+
+class LegacyPayClient:
+    """The Adaptee: a vendor SDK we cannot change. Minor units, numeric codes, dict replies."""
+    CURRENCY = {"INR": 356, "USD": 840}
+
+    def make_payment(self, card_ref: str, minor_units: int, iso_numeric: int, txn_id: str) -&gt; dict:
+        if minor_units &gt; 5_000_000:
+            return {"status": "05", "rrn": ""}      # "05" = do not honour
+        return {"status": "00", "rrn": f"RRN{txn_id[-6:]}"}
+
+
+class LegacyPayAdapter(PaymentGateway):        # object adapter: wraps, does not inherit
+    def __init__(self, client: LegacyPayClient) -&gt; None:
+        self._client = client
+
+    def charge(self, token: str, money: Money, idempotency_key: str) -&gt; ChargeResult:
+        try:
+            code = LegacyPayClient.CURRENCY[money.currency]
+        except KeyError:
+            raise ValueError(f"unsupported currency {money.currency}") from None
+        minor = int((money.amount * 100).to_integral_value())  # 12.34 -&gt; 1234
+        reply = self._client.make_payment(token, minor, code, idempotency_key)
+        return ChargeResult(ok=reply["status"] == "00", reference=reply["rrn"])
+
+
+if __name__ == "__main__":
+    gw: PaymentGateway = LegacyPayAdapter(LegacyPayClient())
+    r = gw.charge("tok_1", Money(Decimal("12.34"), "INR"), "order-000042")
+    assert r == ChargeResult(True, "RRN000042")
+    assert not gw.charge("tok_1", Money(Decimal("60000"), "INR"), "order-000043").ok
+    try:
+        gw.charge("tok_1", Money(Decimal("1"), "JPY"), "order-000044")
+        raise AssertionError("expected ValueError")
+    except ValueError:
+        pass
+    print("adapter: all checks passed")</code></pre>
+      </figure>
+      <p>I use an <strong>object adapter</strong>, which holds the client, rather than a class adapter, which inherits from it. Holding keeps the vendor's methods off my interface, and lets me pass a fake client in tests. In domain-driven design, a set of these adapters is an <strong>anti-corruption layer</strong>: vendor concepts never leak past it.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Every LLD with payments, maps or SMS has a third-party client. The adapter is how your design stays vendor-neutral.</li>
+        <li><b>Seniority signal</b>Doing unit conversion with <code>Decimal</code>, mapping unknown currencies to a clear error, and naming the anti-corruption layer.</li>
+        <li><b>Common mistake</b>Business rules inside the adapter. It only translates.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Decorator: stack behaviour, mind the order</h3>
+      <p>The real sender fails with timeouts. Instead of putting retries, metrics and logging inside it, each is a small class that <strong>is a</strong> <code>Sender</code> and <strong>has a</strong> <code>Sender</code>. I assemble the stack at start-up.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>decorator.py · runnable: <code>python3 decorator.py</code></figcaption>
+        <pre><code>"""Decorator: same interface, added behaviour, stackable in any order.
+
+Run:  python3 decorator.py
+"""
+import functools
+import random
+import time
+from abc import ABC, abstractmethod
+from collections import Counter
+
+
+class Sender(ABC):
+    @abstractmethod
+    def send(self, to: str, text: str, message_id: str) -&gt; str: ...
+
+
+class FlakySmsSender(Sender):                  # the real component (times out twice, then works)
+    """A timeout does NOT mean "not sent": here the SMS goes out and the reply is lost.
+    Retrying is safe only because the vendor dedupes on message_id."""
+
+    def __init__(self, failures: int) -&gt; None:
+        self.failures = failures
+        self.delivered: dict[str, str] = {}    # message_id -&gt; phone: the vendor's dedupe table
+
+    def send(self, to: str, text: str, message_id: str) -&gt; str:
+        if message_id not in self.delivered:   # idempotent: a repeat id is not sent again
+            self.delivered[message_id] = to
+        if self.failures:
+            self.failures -= 1
+            raise TimeoutError("gateway timeout (reply lost)")
+        return f"sent to {to}"
+
+
+class SenderDecorator(Sender):                 # holds a Sender AND is a Sender
+    def __init__(self, inner: Sender) -&gt; None:
+        self.inner = inner
+
+
+class Retrying(SenderDecorator):
+    def __init__(self, inner: Sender, attempts: int = 3, base_s: float = 0.01,
+                 sleep=time.sleep) -&gt; None:
+        super().__init__(inner)
+        self.attempts, self.base_s, self.sleep = attempts, base_s, sleep
+
+    def send(self, to: str, text: str, message_id: str) -&gt; str:
+        for n in range(self.attempts):
+            try:
+                return self.inner.send(to, text, message_id)   # same id on every attempt
+            except TimeoutError:               # retry only transient errors, only with an id
+                if n == self.attempts - 1:
+                    raise
+                self.sleep(random.uniform(0, self.base_s * 2 ** n))   # full jitter
+
+
+class Metered(SenderDecorator):
+    def __init__(self, inner: Sender, counter: Counter) -&gt; None:
+        super().__init__(inner)
+        self.counter = counter
+
+    def send(self, to: str, text: str, message_id: str) -&gt; str:
+        try:
+            out = self.inner.send(to, text, message_id)
+            self.counter["ok"] += 1
+            return out
+        except Exception:
+            self.counter["error"] += 1
+            raise
+
+
+# ---------- the same idea as a Python function decorator ----------
+def retry(attempts: int = 3, on: tuple = (TimeoutError,)):
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            for n in range(attempts):
+                try:
+                    return fn(*args, **kwargs)
+                except on:
+                    if n == attempts - 1:
+                        raise
+        return wrapper
+    return deco
+
+
+if __name__ == "__main__":
+    calls = Counter()
+    sms = FlakySmsSender(failures=2)
+    sender = Metered(Retrying(sms, sleep=lambda s: None), calls)
+    assert sender.send("+1", "otp 4821", message_id="m-1") == "sent to +1"
+    assert calls == Counter(ok=1)              # metrics see ONE logical send
+    assert len(sms.delivered) == 1             # 3 attempts, 1 SMS: the id made retry safe
+
+    calls2 = Counter()
+    outer_retry = Retrying(Metered(FlakySmsSender(failures=2), calls2), sleep=lambda s: None)
+    outer_retry.send("+1", "otp", message_id="m-2")
+    assert calls2 == Counter(error=2, ok=1)    # order matters: now every attempt is counted
+
+    attempts = []
+
+    @retry(attempts=3)
+    def flaky() -&gt; str:
+        attempts.append(1)
+        if len(attempts) &lt; 3:
+            raise TimeoutError
+        return "ok"
+
+    assert flaky() == "ok" and len(attempts) == 3 and flaky.__name__ == "flaky"
+    print("decorator: all checks passed")</code></pre>
+      </figure>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Stack (outer first)</th><th scope="col">One send, two timeouts then success</th><th scope="col">Metrics show</th></tr></thead>
+          <tbody>
+            <tr><th scope="row"><code>Metered(Retrying(sms))</code></th><td>Metered → Retrying → 3 attempts → ok</td><td>ok = 1: one logical send</td></tr>
+            <tr><th scope="row"><code>Retrying(Metered(sms))</code></th><td>Retrying → 3 × (Metered → attempt)</td><td>error = 2, ok = 1: every attempt</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The demo shows why <span class="hl">order matters</span>. <code>Metered(Retrying(sender))</code> counts one logical send. <code>Retrying(Metered(sender))</code> counts every attempt: two errors and one success. Both are useful; I pick based on whether the dashboard wants user-visible failures or upstream error rate.</p>
+      <p>The retry uses exponential backoff with <strong>full jitter</strong>, and only retries <code>TimeoutError</code>, because retrying a validation error just repeats it. A timeout doesn't mean "not sent": the SMS may already be on the phone. So every attempt carries the same <code>message_id</code> and the vendor dedupes on it; the demo makes three attempts and delivers one SMS. <strong>A timeout on a non-idempotent call needs an idempotency key before you retry it.</strong> A Python <code>@decorator</code> is the same idea for functions; I use it for cross-cutting concerns on a single function and the class form when the wrapper needs its own state or configuration.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 3 min</span></p>
+      <ul>
+        <li><b>Why say this</b>The ordering example is the detail interviewers remember. It shows you've run this in production.</li>
+        <li><b>Seniority signal</b>"Retry only transient failures, with jittered backoff, and only with an idempotency key, because a timeout may have succeeded."</li>
+        <li><b>Also mention</b>Java I/O is the textbook decorator: <code>new BufferedReader(new InputStreamReader(stream))</code>.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Proxy: the same call, with a gatekeeper</h3>
+      <p>Three proxies, one interface. A <strong>virtual proxy</strong> delays building the expensive client until the first call, with double-checked locking. A <strong>caching proxy</strong> returns a fresh-enough answer from memory, with a TTL and an injected clock so the test doesn't sleep. A <strong>protection proxy</strong> checks the caller before letting the call through. They chain because each one holds "a <code>ProfileService</code>", real or not.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>proxy.py · runnable: <code>python3 proxy.py</code></figcaption>
+        <pre><code>"""Proxy: same interface as the real object, but controls ACCESS to it.
+
+Three kinds in one file: virtual (lazy), caching (TTL + size bound) and protection (auth).
+
+Run:  python3 proxy.py
+"""
+import threading
+import time
+from collections import OrderedDict
+from abc import ABC, abstractmethod
+from typing import Callable
+
+
+class ProfileService(ABC):
+    @abstractmethod
+    def get_profile(self, user_id: int) -&gt; dict: ...
+
+
+class RemoteProfileService(ProfileService):
+    """The real subject: expensive to create (connection pool) and to call."""
+    instances = 0
+
+    def __init__(self) -&gt; None:
+        RemoteProfileService.instances += 1
+        self.calls = 0
+
+    def get_profile(self, user_id: int) -&gt; dict:
+        self.calls += 1
+        return {"id": user_id, "name": f"user{user_id}"}
+
+
+class LazyProxy(ProfileService):               # virtual proxy: create on first use
+    def __init__(self, factory: Callable[[], ProfileService]) -&gt; None:
+        self._factory, self._real, self._lock = factory, None, threading.Lock()
+
+    def _target(self) -&gt; ProfileService:
+        if self._real is None:
+            with self._lock:
+                if self._real is None:
+                    self._real = self._factory()
+        return self._real
+
+    def get_profile(self, user_id: int) -&gt; dict:
+        return self._target().get_profile(user_id)
+
+
+class CachingProxy(ProfileService):            # caching proxy: answer from memory if fresh
+    """TTL plus a size bound (LRU eviction): without the bound it is a memory leak."""
+
+    def __init__(self, real: ProfileService, ttl_s: float, maxsize: int = 10_000,
+                 clock: Callable[[], float] = time.monotonic) -&gt; None:
+        self._real, self._ttl, self._max, self._clock = real, ttl_s, maxsize, clock
+        self._cache: OrderedDict[int, tuple[float, dict]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get_profile(self, user_id: int) -&gt; dict:
+        now = self._clock()
+        with self._lock:
+            hit = self._cache.get(user_id)
+            if hit and hit[0] &gt; now:
+                self._cache.move_to_end(user_id)  # recently used
+                return hit[1]
+            self._cache.pop(user_id, None)        # expired: drop it now
+        value = self._real.get_profile(user_id)   # call outside the lock
+        with self._lock:
+            self._cache[user_id] = (now + self._ttl, value)
+            self._cache.move_to_end(user_id)
+            while len(self._cache) &gt; self._max:
+                self._cache.popitem(last=False)   # evict the least recently used
+        return value
+
+
+class AccessProxy(ProfileService):             # protection proxy: check the caller first
+    def __init__(self, real: ProfileService, caller: str, allowed: set[str]) -&gt; None:
+        self._real, self._caller, self._allowed = real, caller, allowed
+
+    def get_profile(self, user_id: int) -&gt; dict:
+        if self._caller not in self._allowed:
+            raise PermissionError(f"{self._caller} may not read profiles")
+        return self._real.get_profile(user_id)
+
+
+if __name__ == "__main__":
+    t = [0.0]
+    lazy = LazyProxy(RemoteProfileService)
+    assert RemoteProfileService.instances == 0          # nothing built yet
+    cached = CachingProxy(lazy, ttl_s=60, clock=lambda: t[0])
+    svc = AccessProxy(cached, caller="support-tool", allowed={"support-tool"})
+
+    assert svc.get_profile(7)["name"] == "user7"
+    assert svc.get_profile(7)["name"] == "user7"
+    real = lazy._target()
+    assert RemoteProfileService.instances == 1 and real.calls == 1   # 2nd call was cached
+    t[0] = 61.0
+    svc.get_profile(7)
+    assert real.calls == 2                                           # TTL expired
+    small = CachingProxy(RemoteProfileService(), ttl_s=60, maxsize=2, clock=lambda: t[0])
+    for uid in (1, 2, 1, 3):                                         # 3 evicts 2, the LRU
+        small.get_profile(uid)
+    assert list(small._cache) == [1, 3]
+    try:
+        AccessProxy(cached, caller="batch-job", allowed={"support-tool"}).get_profile(7)
+        raise AssertionError("expected PermissionError")
+    except PermissionError:
+        pass
+    print("proxy: all checks passed")</code></pre>
+      </figure>
+      <p>The caching proxy has both a TTL and a <strong>size bound</strong>: an <code>OrderedDict</code> in LRU order, evicting the oldest entry past <code>maxsize</code>, and an expired entry is dropped when it is read. Notice it calls the real service <strong>outside its lock</strong>. Holding a lock across a network call would serialise every cache miss. The cost is that two threads can miss on the same key at once and both call through; if that matters, I add <strong>request coalescing</strong>: one in-flight call per key, and later callers wait for its result.</p>
+      <p>Other proxies you already use: an ORM's lazy-loaded relation, a gRPC client stub (a <strong>remote proxy</strong>), and at HLD scale a CDN or a sidecar like Envoy.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Naming the proxy kinds (virtual, caching, protection, remote) makes the intent difference from Decorator concrete.</li>
+        <li><b>Seniority signal</b>The lock-scope point and request coalescing.</li>
+        <li><b>Common mistake</b>A caching proxy with no expiry or size bound: a memory leak with a pattern name.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Facade: one door into a subsystem</h3>
+      <p>Placing an order touches inventory, payments, shipping and notifications, in that order, and if payment is declined the stock reservation must be released. Every caller getting that right is how bugs happen. The facade owns the sequence and the <strong>compensation</strong>; the web handler makes one call.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>facade.py · runnable: <code>python3 facade.py</code></figcaption>
+        <pre><code>"""Facade: one simple entry point over a subsystem of several classes.
+
+Run:  python3 facade.py
+"""
+from dataclasses import dataclass
+
+
+class OutOfStock(Exception):
+    pass
+
+
+class PaymentDeclined(Exception):
+    pass
+
+
+# ---------- the subsystem: each part is fine on its own, but the order of calls matters ----------
+class Inventory:
+    def __init__(self, stock: dict[str, int]) -&gt; None:
+        self.stock = stock
+
+    def reserve(self, sku: str, qty: int) -&gt; None:
+        if self.stock.get(sku, 0) &lt; qty:
+            raise OutOfStock(sku)
+        self.stock[sku] -= qty
+
+    def release(self, sku: str, qty: int) -&gt; None:
+        self.stock[sku] += qty
+
+
+class Payments:
+    def charge(self, card: str, cents: int) -&gt; str:
+        if card.endswith("0000"):
+            raise PaymentDeclined(card)
+        return f"pay_{cents}"
+
+
+class Shipping:
+    def book(self, sku: str, address: str) -&gt; str:
+        return f"ship_{sku}_{address[:3]}"
+
+
+class Notifications:
+    def __init__(self) -&gt; None:
+        self.sent: list[str] = []
+
+    def email(self, to: str, text: str) -&gt; None:
+        self.sent.append(f"{to}: {text}")
+
+
+@dataclass(frozen=True)
+class Receipt:
+    payment_ref: str
+    shipment_ref: str
+
+
+# ---------- the facade: knows the order and the compensation; callers do not ----------
+class CheckoutFacade:
+    def __init__(self, inv: Inventory, pay: Payments, ship: Shipping, notify: Notifications) -&gt; None:
+        self._inv, self._pay, self._ship, self._notify = inv, pay, ship, notify
+
+    def place_order(self, email: str, sku: str, qty: int, cents: int, card: str, address: str) -&gt; Receipt:
+        self._inv.reserve(sku, qty)
+        try:
+            pay_ref = self._pay.charge(card, cents)
+        except PaymentDeclined:
+            self._inv.release(sku, qty)          # undo step 1 if step 2 fails
+            raise
+        ship_ref = self._ship.book(sku, address)
+        self._notify.email(email, f"order confirmed, {ship_ref}")
+        return Receipt(pay_ref, ship_ref)
+
+
+if __name__ == "__main__":
+    inv, notes = Inventory({"KB-01": 3}), Notifications()
+    shop = CheckoutFacade(inv, Payments(), Shipping(), notes)
+    r = shop.place_order("a@shop.example", "KB-01", 2, 9_900, "4242424242424242", "Pune")
+    assert r == Receipt("pay_9900", "ship_KB-01_Pun") and inv.stock["KB-01"] == 1
+    try:
+        shop.place_order("b@shop.example", "KB-01", 1, 4_950, "4000000000000000", "Goa")
+    except PaymentDeclined:
+        pass
+    assert inv.stock["KB-01"] == 1, "reservation must be released"
+    assert notes.sent == ["a@shop.example: order confirmed, ship_KB-01_Pun"]
+    print("facade: all checks passed")</code></pre>
+      </figure>
+      <p>A facade doesn't hide the subsystem; an admin tool can still call <code>Inventory</code> directly. If the facade starts collecting business rules of its own, it's turning into a god class, and I split it by use case.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>The release-on-decline line is a small saga (a sequence of local steps where each failure runs a compensating step, here "release the stock"). It links LLD to the <a href="distributed-transactions.html">distributed transactions</a> answer.</li>
+        <li><b>Common mistake</b>Confusing Facade with Adapter. A facade simplifies many objects; an adapter converts one.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Composite: trees without type checks</h3>
+      <p><code>File</code> and <code>Directory</code> both extend <code>Node</code>. A directory's <code>size()</code> is the sum of its children's, whatever they are, so there's no <code>isinstance</code> anywhere. <code>walk()</code> is a generator that yields paths, and <code>find()</code> on the base class works on any subtree for free. The guard in <code>add()</code> rejects duplicate names and cycles, which are the two ways a tree stops being a tree.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>composite.py · runnable: <code>python3 composite.py</code></figcaption>
+        <pre><code>"""Composite: a tree where a leaf and a group answer the same questions.
+
+Run:  python3 composite.py
+"""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from typing import Callable, Iterator
+
+
+class Node(ABC):
+    def __init__(self, name: str) -&gt; None:
+        if not name or "/" in name:
+            raise ValueError("bad name")
+        self.name = name
+
+    @abstractmethod
+    def size(self) -&gt; int: ...
+
+    @abstractmethod
+    def walk(self, prefix: str = "") -&gt; Iterator[tuple[str, Node]]: ...
+
+    def find(self, pred: Callable[[Node], bool]) -&gt; list[str]:
+        return [path for path, n in self.walk() if pred(n)]
+
+
+class File(Node):                              # leaf
+    def __init__(self, name: str, size: int) -&gt; None:
+        super().__init__(name)
+        self._size = size
+
+    def size(self) -&gt; int:
+        return self._size
+
+    def walk(self, prefix: str = "") -&gt; Iterator[tuple[str, Node]]:
+        yield prefix + self.name, self
+
+
+class Directory(Node):                         # composite: holds Nodes, IS a Node
+    def __init__(self, name: str) -&gt; None:
+        super().__init__(name)
+        self._children: dict[str, Node] = {}
+
+    def add(self, child: Node) -&gt; Directory:
+        if child.name in self._children:
+            raise FileExistsError(child.name)
+        if child is self or (isinstance(child, Directory) and self in (n for _, n in child.walk())):
+            raise ValueError("would create a cycle")
+        self._children[child.name] = child
+        return self
+
+    def size(self) -&gt; int:                     # recursion replaces "if isinstance(..., File)"
+        return sum(c.size() for c in self._children.values())
+
+    def walk(self, prefix: str = "") -&gt; Iterator[tuple[str, Node]]:
+        path = prefix + self.name + "/"
+        yield path, self
+        for c in self._children.values():
+            yield from c.walk(path)
+
+
+if __name__ == "__main__":
+    src = Directory("src").add(File("app.py", 1200)).add(File("db.py", 800))
+    root = Directory("repo").add(src).add(File("README.md", 300))
+    assert src.size() == 2000 and root.size() == 2300
+    assert root.find(lambda n: isinstance(n, File) and n.size() &gt; 500) == \
+        ["repo/src/app.py", "repo/src/db.py"]
+    for bad in (lambda: src.add(File("app.py", 1)), lambda: src.add(root)):
+        try:
+            bad()
+            raise AssertionError("expected an error")
+        except (FileExistsError, ValueError):
+            pass
+    print("composite: all checks passed")</code></pre>
+      </figure>
+      <p>One design choice to say aloud: I put <code>add()</code> only on <code>Directory</code>, not on <code>Node</code>. That's the <strong>safe</strong> composite: a file can't be given children. The <strong>transparent</strong> version puts <code>add()</code> on the base so callers never check types, at the cost of a leaf that must raise, which breaks Liskov.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>"Design a file system" and "design an org chart" are this pattern. The cycle check is the edge case they probe.</li>
+        <li><b>Seniority signal</b>Safe vs transparent composite, tied back to LSP.</li>
+        <li><b>Also mention</b>For deep trees, cache sizes on each directory and update ancestors on change, instead of recomputing.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. WHEN I'D USE IT ===================== -->
+<section class="phase" id="p-use" aria-labelledby="h-use">
+  <div class="phase-head"><span class="phase-tag">3 · When I'd use it in a design</span><h2 id="h-use">Signals in LLD prompts</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul>
+        <li><strong>"Support two payment providers" or "SMS through any vendor"</strong>: one adapter per vendor behind my interface. Switching vendors, or failing over between them, is configuration.</li>
+        <li><strong>"Add retries", "log every call", "measure latency"</strong>: decorators around the client, assembled once. In the <a href="logger.html">logging framework</a> question, formatters and filters wrap appenders the same way.</li>
+        <li><strong>"It's slow" or "only admins may"</strong>: a caching or protection proxy, so callers and the real service both stay unchanged.</li>
+        <li><strong>"Expose a simple API" or "one call to check out"</strong>: a facade, usually the application service layer.</li>
+        <li><strong>"Folders", "menus", "org chart", "bundles of products"</strong>: composite. A bundle's price is the sum of its items, minus a discount, and a bundle can contain bundles.</li>
+      </ul>
+      <p>The cost of every wrapper is one more hop in a stack trace and one more object to configure. I wrap where a requirement names the concern, not "for flexibility".</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Matching phrases to patterns is the reflex the round tests.</li>
+        <li><b>Common mistake</b>Using inheritance for cross-cutting concerns: <code>LoggingRetryingSmsSender</code>. That's the class explosion decorators prevent.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. COMPARE ===================== -->
+<section class="phase" id="p-compare" aria-labelledby="h-compare">
+  <div class="phase-head"><span class="phase-tag">4 · Compare</span><h2 id="h-compare">Side by side</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <thead><tr><th scope="col">Pattern</th><th scope="col">Interface to the client</th><th scope="col">Wraps</th><th scope="col">Intent</th><th scope="col">Who assembles it</th><th scope="col">Real examples</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Adapter</th><td><span class="mark meh">Different</span> from the wrapped one</td><td>One object</td><td>Make it fit</td><td>Wiring code</td><td>Vendor SDK wrapper, anti-corruption layer</td></tr>
+        <tr class="pick"><th scope="row">Decorator</th><td><span class="mark good">Same</span></td><td>One object, stackable</td><td>Add behaviour</td><td>Client or wiring code, by choice</td><td>Retry, metrics, Java I/O streams, Python function decorators (<code>@retry</code>, <code>@lru_cache</code>)</td></tr>
+        <tr><th scope="row">Proxy</th><td><span class="mark good">Same</span></td><td>One object</td><td>Control access</td><td>Usually hidden from the client</td><td>Lazy ORM relations, gRPC stubs, caching layer</td></tr>
+        <tr><th scope="row">Facade</th><td><span class="mark meh">New, simpler</span></td><td>A subsystem</td><td>Make it easy</td><td>The subsystem's owner</td><td>Service layer, SDK "client" classes</td></tr>
+        <tr><th scope="row">Composite</th><td><span class="mark good">Same</span> for leaf and group</td><td>Children, recursively</td><td>Treat part and whole alike</td><td>Whoever builds the tree</td><td>File systems, UI trees, bundles, ASTs</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="beat">
+    <div class="say">
+      <p>The row I'd defend in depth is Decorator, because it's the one I use most: cross-cutting concerns as wrappers, in an order I choose and can test one layer at a time.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul><li><b>Why say this</b>Picking one pattern to defend invites the deep follow-up you're ready for.</li><li><b>Draw now</b>Add an "interface: same / different" column to your 2 × 2 grid from minute 1.</li></ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Decorator and Proxy have the same diagram. So what's the difference?</summary><div class="ans"><p>Intent and control. A decorator adds behaviour and the caller deliberately stacks them; the real call always happens. A proxy controls access: it may delay the call, skip it with a cached answer, or refuse it. A proxy usually manages its subject's lifecycle; a decorator is handed one.</p></div></details>
+    <details><summary>How is a Python @decorator related to the Decorator pattern?</summary><div class="ans"><p>Same idea, applied to functions: a callable that wraps a callable with the same signature and adds behaviour. <code>functools.wraps</code> keeps the name and docstring. The class pattern is better when the wrapper needs configuration or state, like a retry policy or counters.</p></div></details>
+    <details><summary>Object adapter or class adapter?</summary><div class="ans"><p>Object adapter, holding the adaptee, nearly always. It works with subclasses of the adaptee, keeps the adaptee's methods off my interface, and lets me inject a fake in tests. A class adapter needs multiple inheritance and exposes everything the vendor class has.</p></div></details>
+    <details><summary>Isn't a Facade just a god class?</summary><div class="ans"><p>It becomes one if it holds business rules. A facade should only sequence calls and handle compensation. When it grows past a handful of use cases, I split it into one facade or application service per use case, such as checkout, returns and cancellations.</p></div></details>
+    <details><summary>How would you avoid the thundering herd in the caching proxy?</summary><div class="ans"><p>Request coalescing: keep a map of key to in-flight future, so the first miss calls the service and later misses wait on the same future. Add a little jitter to the TTL so popular keys don't expire together. That's the same fix as cache stampede protection in HLD.</p></div></details>
+    <details><summary>Composite: how do you compute size fast on a huge tree?</summary><div class="ans"><p>Cache each directory's total and update the ancestors on every add, remove or resize: O(depth) per change instead of O(n) per query. With parent pointers that's easy. For concurrent writers I'd lock per subtree root or accept eventually consistent totals.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"Decorator and Proxy are basically the same thing."</p><p class="yes">"Same shape, different intent: a decorator adds behaviour and always calls through; a proxy decides whether to call."</p></li>
+    <li><p class="no">"I'll call the vendor SDK from the checkout service."</p><p class="yes">"The checkout depends on PaymentGateway; one adapter per vendor translates units and status codes."</p></li>
+    <li><p class="no">"I'll subclass the sender to add retries."</p><p class="yes">"Retries are a decorator with jittered backoff on transient errors only; I choose the order with metrics."</p></li>
+    <li><p class="no">"I'll check if it's a file or a folder and handle each."</p><p class="yes">"File and Directory share Node, so size and search recurse with no type checks."</p></li>
+    <li><p class="no">"The facade hides the subsystem."</p><p class="yes">"The facade sequences the calls and the compensation; the subsystem stays available to callers who need it."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>If the interface changes, it's an Adapter for one object or a Facade for a whole subsystem.</li>
+      <li>If it stays the same, a Decorator adds behaviour and a Proxy controls access; the diagram is the same, the intent isn't.</li>
+      <li>Adapters keep vendors behind my interface; decorators stack retries and metrics, and their order changes what's counted.</li>
+      <li>Proxies are lazy, caching, protection or remote; a caching proxy needs a TTL, a bound and coalescing.</li>
+      <li>Composite makes a leaf and a group share one interface, so trees recurse without type checks.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="creational.html"><small>← Previous</small><span class="title">Creational patterns</span></a>
+  <a class="next" href="behavioral.html"><small>Next →</small><span class="title">Behavioral patterns</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('shapes-svg');
+  function g(id) { return document.getElementById(id); }
+  function box(parent, o) { o.parent = parent; return SD.classBox(svg, o); }
+  function rel(a, b, o, parent) { o.parent = parent; return SD.relate(svg, a, b, o); }
+  function note(parent, x, y, t) { SD.svgEl('text', { 'class': 'sd-ann', x: x, y: y, text: t }, parent); }
+  function mid(b) { return b.y + b.h / 2; }
+
+  // 1. Adapter
+  var p = g('v-adapter');
+  var co = box(p, { x: 20, y: 40, w: 170, name: 'CheckoutService', fields: [] });
+  var pg = box(p, { x: 260, y: 30, w: 320, name: 'PaymentGateway', kind: 'interface', methods: ['+charge(token, money, key) ChargeResult'] });
+  var ad = box(p, { x: 260, y: 180, w: 320, name: 'LegacyPayAdapter', focal: true, fields: ['-_client: LegacyPayClient'], methods: ['+charge(token, money, key) ChargeResult'] });
+  var lc = box(p, { x: 640, y: 180, w: 220, name: 'LegacyPayClient', stereo: '«vendor SDK»', methods: ['+make_payment(...) dict'] });
+  rel(co, pg, { kind: 'assoc', from: 'right', to: 'left', tt: (mid(co) - pg.y) / pg.h }, p);
+  rel(ad, pg, { kind: 'implement', from: 'top', to: 'bottom' }, p);
+  rel(ad, lc, { kind: 'assoc', from: 'right', ft: (mid(lc) - ad.y) / ad.h, to: 'left', label: 'translates' }, p);
+  note(p, 640, 100, 'Money(12.34, INR) → 1234, 356');
+  note(p, 640, 120, '"00" → ChargeResult(ok=True)');
+
+  // 2. Decorator
+  p = g('v-decorator');
+  var s = box(p, { x: 300, y: 20, w: 240, name: 'Sender', kind: 'interface', methods: ['+send(to, text, id) str'] });
+  var real = box(p, { x: 40, y: 150, w: 190, name: 'FlakySmsSender', methods: ['+send(to, text, id) str'] });
+  var dec = box(p, { x: 320, y: 150, w: 200, name: 'SenderDecorator', kind: 'abstract', fields: ['inner: Sender'] });
+  var rt = box(p, { x: 590, y: 108, w: 260, name: 'Retrying', fields: ['attempts, base_s'], methods: ['+send(): retry with jitter'] });
+  var mt = box(p, { x: 590, y: 206, w: 260, name: 'Metered', fields: ['counter: Counter'], methods: ['+send(): count ok / error'] });
+  rel(real, s, { kind: 'implement', from: 'top', to: 'left', tt: 0.7, via: [[135, s.y + s.h * 0.7]] }, p);
+  rel(dec, s, { kind: 'implement', from: 'top', ft: 0.3, to: 'bottom', tt: (380 - 300) / 240 }, p);
+  rel(dec, s, { kind: 'aggregate', from: 'top', ft: 0.7, to: 'bottom', tt: (460 - 300) / 240, label: 'inner' }, p);
+  rel(rt, dec, { kind: 'inherit', from: 'left', to: 'right', tt: 0.35, elbow: 'h' }, p);
+  rel(mt, dec, { kind: 'inherit', from: 'left', to: 'right', tt: 0.75, elbow: 'h' }, p);
+  note(p, 40, 290, 'Metered(Retrying(FlakySmsSender())): each layer is-a Sender and has-a Sender.');
+
+  // 3. Proxy
+  p = g('v-proxy');
+  var cl = box(p, { x: 20, y: 40, w: 150, name: 'SupportTool', fields: [] });
+  var ps = box(p, { x: 230, y: 30, w: 520, name: 'ProfileService', kind: 'interface', methods: ['+get_profile(user_id) dict'] });
+  var rr = box(p, { x: 20, y: 200, w: 190, name: 'RemoteProfileService', fields: ['slow, costly to create'] });
+  var lz = box(p, { x: 230, y: 200, w: 190, name: 'LazyProxy', fields: ['-_real: ProfileService'] });
+  var cp = box(p, { x: 440, y: 200, w: 190, name: 'CachingProxy', focal: true, fields: ['-_real: ProfileService', '-_cache: key → (exp, v)'] });
+  var ap = box(p, { x: 650, y: 200, w: 200, name: 'AccessProxy', fields: ['-_real: ProfileService', '-_allowed: set[str]'] });
+  rel(cl, ps, { kind: 'assoc', from: 'right', to: 'left', tt: (mid(cl) - ps.y) / ps.h }, p);
+  [rr, lz, cp, ap].forEach(function (b) { rel(b, ps, { kind: 'implement', from: 'top', to: 'bottom', tt: Math.min(0.95, Math.max(0.05, (b.cx - ps.x) / ps.w)), elbow: 'v' }, p); });
+  rel(ap, ps, { kind: 'assoc', from: 'right', to: 'right', ft: 0.5, tt: 0.6, via: [[870, ap.y + ap.h * 0.5], [870, ps.y + ps.h * 0.6]] }, p);
+  note(p, 20, 292, 'Each proxy holds the ProfileService it guards, so they chain: AccessProxy(CachingProxy(LazyProxy(...))).');
+
+  // 4. Facade
+  p = g('v-facade');
+  var wh = box(p, { x: 20, y: 110, w: 160, name: 'OrderHandler', stereo: '«web»', fields: [] });
+  var fc = box(p, { x: 250, y: 100, w: 250, name: 'CheckoutFacade', focal: true, methods: ['+place_order(...) Receipt'] });
+  var zone = SD.svgEl('g', { 'class': 'sd-zone', transform: 'translate(580 8)' }, p);
+  SD.svgEl('rect', { width: 290, height: 284, rx: 8 }, zone);
+  SD.svgEl('text', { x: 10, y: 18, text: 'Subsystem' }, zone);
+  var names = [['Inventory', '+reserve, +release'], ['Payments', '+charge'], ['Shipping', '+book'], ['Notifications', '+email']];
+  names.forEach(function (n, i) {
+    var b = box(p, { x: 640, y: 36 + i * 64, w: 200, name: n[0], methods: [n[1]] });
+    rel(fc, b, { kind: 'assoc', from: 'right', ft: 0.2 + i * 0.2, to: 'left', elbow: 'h' }, p);
+    SD.svgEl('text', { 'class': 'sd-elabel end', x: 634, y: b.y + 18, text: String(i + 1) }, p);
+  });
+  rel(wh, fc, { kind: 'assoc', from: 'right', to: 'left', tt: (mid(wh) - fc.y) / fc.h, label: '1 call' }, p);
+  note(p, 250, 230, 'Declined payment → release the reservation.');
+
+  // 5. Composite
+  p = g('v-composite');
+  var node = box(p, { x: 300, y: 20, w: 260, name: 'Node', kind: 'abstract', fields: ['name: str'], methods: ['+size() int', '+walk() Iterator', '+find(pred) list[str]'] });
+  var fl = box(p, { x: 120, y: 180, w: 200, name: 'File', stereo: '«leaf»', fields: ['-_size: int'], methods: ['+size() int'] });
+  var dr = box(p, { x: 520, y: 180, w: 240, name: 'Directory', stereo: '«composite»', focal: true, fields: ['-_children: dict[str, Node]'], methods: ['+add(child) Directory', '+size() = Σ children'] });
+  rel(fl, node, { kind: 'inherit', from: 'top', to: 'bottom', tt: 0.2, elbow: 'v' }, p);
+  rel(dr, node, { kind: 'inherit', from: 'top', ft: 0.3, to: 'bottom', tt: 0.8, elbow: 'v' }, p);
+  rel(dr, node, { kind: 'compose', from: 'right', ft: 0.4, to: 'right', tt: 0.5, via: [[800, dr.y + dr.h * 0.4], [800, node.y + node.h * 0.5]], m2: '*', label: 'children' }, p);
+})();
+</script>
+</body>
+</html>

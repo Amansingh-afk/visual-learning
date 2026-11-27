@@ -1,0 +1,1141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gradient descent · Visual ML notes</title>
+<meta name="description" content="Gradient descent, learning rate, SGD, mini-batches, momentum and Adam, explained with a ball rolling downhill.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="index.html" aria-current="page">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Machine learning</a></li>
+    <li aria-current="page">Gradient descent</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<!-- ============ HERO ============ -->
+<header class="hero">
+  <p class="kicker">Machine learning · Topic 8 of 16 · Gradient descent &amp; classification</p>
+  <h1>Gradient descent, SGD &amp; momentum</h1>
+  <p class="big-idea">To find the lowest point of a hill you cannot see, <em>feel the slope under your feet and take a small step downhill. Repeat.</em> That one idea trains almost every model in machine learning.</p>
+  <div class="hero-meta"><span>About 20 minutes</span><span>Needs: what a slope (derivative) is</span></div>
+</header>
+
+<!-- ============ 1. IN PLAIN WORDS ============ -->
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>You are on a hillside in thick fog. You cannot see the valley. But you can feel which way the ground tilts under your feet. So you take one step in the steepest downhill direction. Then you feel the slope again, and take another step. You never need a map of the whole hill. You only need the slope where you stand.</p>
+  </div>
+
+  <p>Training a model means choosing its settings so that it makes as few mistakes as possible. We measure "how many mistakes" with one number, and we want that number as small as possible. Gradient descent is the fog-walker's plan, applied to that number.</p>
+
+  <ul>
+    <li>The <strong>hill</strong> is the <span class="t">loss function</span>: a score of how badly the model fits the data. Lower is better.</li>
+    <li>Your <strong>position</strong> is the model's <span class="t">parameters</span>: the numbers the model is allowed to adjust (often written <span class="m"><i>θ</i></span>, "theta").</li>
+    <li>The <strong>slope</strong> under your feet is the <span class="t">gradient</span>: which way, and how steeply, the loss goes up.</li>
+    <li>Your <strong>stride length</strong> is the <span class="t">learning rate</span> (written <span class="m"><i>η</i></span>, "eta"). Pick it badly and you either crawl or fly off the hill.</li>
+  </ul>
+</section>
+
+<!-- ============ 2. VIZ 1: one parameter ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Roll the ball down a one-dimensional hill</h3>
+    <p>The curve is the loss. The orange ball is the current guess. Each step moves it by <span class="m">−<i>η</i> × slope</span>. Drag the ball to choose a start.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="Loss curve with a ball taking gradient descent steps. The trail shows each step."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">loss curve L(θ)</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">current guess</span></li>
+    <li class="c-violet"><span class="swatch"></span><span class="c-muted">slope (tangent)</span></li>
+    <li class="c-accent"><span class="swatch dash"></span><span class="c-muted">steps taken</span></li>
+  </ul>
+
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v1-fn-label">Hill</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-fn-label">
+        <input type="radio" name="v1-fn" id="v1-fn-bowl" value="bowl" checked><label for="v1-fn-bowl">One bowl</label>
+        <input type="radio" name="v1-fn" id="v1-fn-two" value="two"><label for="v1-fn-two">Two valleys</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v1-eta">Learning rate <span class="m"><i>η</i></span></label>
+      <input type="range" id="v1-eta" min="0.01" max="1.1" step="0.01" value="0.25">
+      <output id="v1-eta-out" for="v1-eta"></output>
+    </div>
+    <div class="control grow">
+      <label for="v1-start">Start <span class="m"><i>θ</i><sub>0</sub></span></label>
+      <input type="range" id="v1-start" min="-2" max="8" step="0.05" value="0">
+      <output id="v1-start-out" for="v1-start"></output>
+    </div>
+    <div class="btn-row">
+      <button class="btn" type="button" id="v1-step">Step</button>
+      <button class="btn primary" type="button" id="v1-run">Run</button>
+      <button class="btn" type="button" id="v1-reset">Reset</button>
+    </div>
+  </div>
+
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Step t</span><span class="v" id="v1-t">0</span></div>
+    <div class="readout accent"><span class="k">θ (position)</span><span class="v" id="v1-theta">0</span></div>
+    <div class="readout"><span class="k">Loss L(θ)</span><span class="v" id="v1-loss">0</span></div>
+    <div class="readout"><span class="k">Slope L′(θ)</span><span class="v" id="v1-slope">0</span></div>
+    <div class="readout"><span class="k">Next move −η·L′</span><span class="v" id="v1-move">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Tiny strides.</strong> Set <span class="m"><i>η</i> = 0.01</span> and press Run. The ball creeps. It still gets there, but slowly.</span><button class="btn small" type="button" data-try="tiny">Set it up</button></li>
+    <li><span><strong>A perfect jump.</strong> On the bowl, <span class="m"><i>η</i> = 0.5</span> lands exactly on the bottom in one step. Press Step once.</span><button class="btn small" type="button" data-try="perfect">Set it up</button></li>
+    <li><span><strong>Overshoot.</strong> With <span class="m"><i>η</i> = 0.75</span> the ball jumps over the bottom, lands on the other side, and zig-zags in.</span><button class="btn small" type="button" data-try="zigzag">Set it up</button></li>
+    <li><span><strong>Blow-up.</strong> With <span class="m"><i>η</i> = 1.05</span> every jump lands higher than the last. The ball flies off the chart.</span><button class="btn small" type="button" data-try="blowup">Set it up</button></li>
+    <li><span><strong>The start decides the finish.</strong> Pick "Two valleys", start at <span class="m"><i>θ</i><sub>0</sub> = 0.05</span>, Run. Then start at 0.10 and Run again. Tiny change, different valley.</span><button class="btn small" type="button" data-try="valleys">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Bowl:</strong> <span class="m">L(<i>θ</i>) = (<i>θ</i> − 3)<sup>2</sup></span>, lowest at <span class="m"><i>θ</i> = 3</span>. <strong>Two valleys:</strong> <span class="m">L(<i>θ</i>) = (<i>θ</i><sup>2</sup> − 1)<sup>2</sup> + 0.3<i>θ</i></span>, with a deep valley near −1.036 and a shallower one near 0.960.</figcaption>
+</figure>
+
+<!-- ============ 3. WHAT IS HAPPENING ============ -->
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Start somewhere.</strong> Pick a first guess for the parameter, <span class="m"><i>θ</i><sub>0</sub></span>. Often it is 0 or a small random number.</li>
+    <li><strong>Measure the slope.</strong> Work out the <span class="t">derivative</span> of the loss at the current point. Its sign says which way is uphill. Its size says how steep it is.</li>
+    <li><strong>Step the other way.</strong> Move against the slope, by learning rate times slope. Steep ground gives a big step. Nearly flat ground gives a tiny step.</li>
+    <li><strong>Repeat.</strong> Each round is one <span class="t">iteration</span> (or step). As you near the bottom the slope shrinks, so the steps shrink on their own.</li>
+    <li><strong>Stop.</strong> Stop when the steps become tiny, when the loss stops changing, or when you run out of your step budget.</li>
+  </ol>
+
+  <p>In the bowl you saw five moods, all from one setting. On this bowl every step multiplies the distance to the bottom by the same number, <span class="m">1 − 2<i>η</i></span>. That number decides everything:</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th class="num"><i>η</i></th><th class="num">factor 1 − 2<i>η</i></th><th>What the ball does</th><th>Positions from <i>θ</i><sub>0</sub> = 0</th></tr></thead>
+      <tbody>
+        <tr><td class="num">0.01</td><td class="num">0.98</td><td>crawls</td><td>0, 0.06, 0.1188, 0.1764, 0.2329, …</td></tr>
+        <tr><td class="num">0.25</td><td class="num">0.5</td><td>slides in from one side, fast</td><td>0, 1.5, 2.25, 2.625, 2.8125, …</td></tr>
+        <tr><td class="num">0.5</td><td class="num">0</td><td>lands on the bottom in one step</td><td>0, 3, 3, 3, …</td></tr>
+        <tr><td class="num">0.75</td><td class="num">−0.5</td><td>overshoots, swaps sides, still settles</td><td>0, 4.5, 2.25, 3.375, 2.8125, …</td></tr>
+        <tr><td class="num">1.0</td><td class="num">−1</td><td>bounces forever</td><td>0, 6, 0, 6, …</td></tr>
+        <tr><td class="num">1.05</td><td class="num">−1.1</td><td>blows up</td><td>0, 6.3, −0.63, 6.993, −1.3923, …</td></tr>
+      </tbody>
+      <caption>Gradient descent on L(θ) = (θ − 3)², bottom at θ = 3. It settles only when the factor is between −1 and 1, which means 0 &lt; η &lt; 1.</caption>
+    </table>
+  </div>
+</section>
+
+<!-- ============ 4. VIZ 2: two parameters and optimizers ============ -->
+<section class="story" aria-labelledby="s-2d">
+  <h2 id="s-2d"><span class="num">03</span>Two parameters: a long, narrow valley</h2>
+  <p>Real models have many parameters. With two, the loss is a landscape seen from above. The rings below are <span class="t">contour lines</span>: every point on one ring has the same loss, like height lines on a hiking map. This valley is steep across (up and down) and gentle along (left and right).</p>
+  <p>That shape is a problem for one fixed stride. A stride that suits the gentle direction is too big for the steep one, so the ball zig-zags. The variants below are ways around it.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Race down the ravine with different optimizers</h3>
+    <p>Loss <span class="m">L = <i>θ</i><sub>1</sub><sup>2</sup> + 5<i>θ</i><sub>2</sub><sup>2</sup></span>, lowest at the centre. Drag the hollow start point. The previous run stays as a faint dashed ghost so you can compare.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Contour map of an elongated bowl with the optimizer's path drawn from the start point toward the centre."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-accent"><span class="swatch"></span><span class="c-muted">this run</span></li>
+    <li class="c-muted"><span class="swatch dash"></span><span class="c-muted">previous run</span></li>
+    <li class="c-violet"><span class="swatch"></span><span class="c-muted">downhill direction −∇L</span></li>
+  </ul>
+  <div class="viz-stage">
+    <svg id="v2-loss" role="img" aria-label="Loss against step number for this run and the previous run."></svg>
+  </div>
+
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-m-label">Method</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-m-label">
+        <input type="radio" name="v2-m" id="v2-m-gd" value="gd" checked><label for="v2-m-gd">GD</label>
+        <input type="radio" name="v2-m" id="v2-m-sgd" value="sgd"><label for="v2-m-sgd">SGD</label>
+        <input type="radio" name="v2-m" id="v2-m-mom" value="mom"><label for="v2-m-mom">Momentum</label>
+        <input type="radio" name="v2-m" id="v2-m-adam" value="adam"><label for="v2-m-adam">Adam</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v2-eta">Learning rate <span class="m"><i>η</i></span></label>
+      <input type="range" id="v2-eta" min="0.01" max="0.3" step="0.01" value="0.05">
+      <output id="v2-eta-out" for="v2-eta"></output>
+    </div>
+    <div class="btn-row">
+      <button class="btn" type="button" id="v2-step">Step</button>
+      <button class="btn primary" type="button" id="v2-run">Run</button>
+      <button class="btn" type="button" id="v2-reset">Reset</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Step t</span><span class="v" id="v2-t">0</span></div>
+    <div class="readout"><span class="k">θ₁</span><span class="v" id="v2-a">0</span></div>
+    <div class="readout"><span class="k">θ₂</span><span class="v" id="v2-b">0</span></div>
+    <div class="readout accent"><span class="k">Loss</span><span class="v" id="v2-loss-v">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Zig-zag.</strong> Plain GD with <span class="m"><i>η</i> = 0.15</span>. It bounces across the narrow direction while drifting along the long one.</span><button class="btn small" type="button" data-try2="zig">Set it up</button></li>
+    <li><span><strong>Past the limit.</strong> GD with <span class="m"><i>η</i> = 0.21</span>. The steep direction needs <span class="m"><i>η</i> &lt; 0.2</span>, so the ball explodes upward.</span><button class="btn small" type="button" data-try2="explode">Set it up</button></li>
+    <li><span><strong>Heavy ball.</strong> Run GD with a timid <span class="m"><i>η</i> = 0.01</span>. It uses its whole 300-step budget without arriving. Then switch to Momentum and Run again: it arrives in about 170 steps.</span><button class="btn small" type="button" data-try2="heavy">Set it up</button></li>
+    <li><span><strong>Noisy steps.</strong> SGD with <span class="m"><i>η</i> = 0.05</span>. It heads the right way on average but never fully settles: it jitters around the bottom.</span><button class="btn small" type="button" data-try2="noisy">Set it up</button></li>
+    <li><span><strong>Equal strides.</strong> Adam with <span class="m"><i>η</i> = 0.1</span>. It scales each direction separately, so it walks almost straight at the centre.</span><button class="btn small" type="button" data-try2="adam">Set it up</button></li>
+  </ul>
+  <figcaption>SGD here adds random noise to each gradient to imitate using one random example per step (seeded, so the run is repeatable). Momentum uses <span class="m"><i>β</i> = 0.9</span>. Adam uses <span class="m"><i>β</i><sub>1</sub> = 0.9, <i>β</i><sub>2</sub> = 0.999</span>.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-variants">
+  <h3 id="s-variants">What each method does differently</h3>
+  <ol class="steps">
+    <li><strong>Batch gradient descent</strong> uses every training example to compute each step. The direction is exact, but each step is expensive on big data.</li>
+    <li><strong>Stochastic gradient descent (SGD)</strong> uses one random example per step. Each step is cheap and a bit wrong, but right on average. With a fixed learning rate it never fully settles: it keeps jittering near the bottom.</li>
+    <li><strong>Mini-batch gradient descent</strong> uses a small random group (say 32 examples). It sits in between: fairly accurate, fairly cheap, and it suits GPUs well. This is how big models are trained.</li>
+    <li><strong>Momentum</strong> gives the ball memory. Pushes that keep pointing the same way add up, so it speeds up along the valley. Pushes that flip left and right cancel out, so the zig-zag calms down.</li>
+    <li><strong>Adam</strong> keeps two running averages for each parameter: the average push (like momentum) and the average squared push (how big pushes usually are there). Dividing one by the square root of the other gives every parameter a stride of a similar size.</li>
+  </ol>
+</section>
+
+<!-- ============ 5. KEY TERMS ============ -->
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">04</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Loss function</dt><dd>One number that says how badly the model fits the data. Training tries to make it small.</dd></div>
+    <div><dt>Parameters (θ)</dt><dd>The numbers the model can adjust, such as weights. Gradient descent changes these.</dd></div>
+    <div><dt>Gradient (∇L)</dt><dd>The list of slopes, one per parameter. It points in the direction where the loss rises fastest.</dd></div>
+    <div><dt>Gradient descent (GD)</dt><dd>Repeatedly step against the gradient to lower the loss.</dd></div>
+    <div><dt>Learning rate (η)</dt><dd>How big each step is, as a multiple of the gradient. The most important setting.</dd></div>
+    <div><dt>Iteration / step</dt><dd>One update of the parameters.</dd></div>
+    <div><dt>Convergence</dt><dd>The steps settle down at a point where the slope is (almost) zero.</dd></div>
+    <div><dt>Divergence</dt><dd>The steps grow and the loss explodes, usually because η is too big.</dd></div>
+    <div><dt>Convex loss</dt><dd>A single bowl with no false bottoms. Any valley you reach is the lowest one.</dd></div>
+    <div><dt>Global vs local minimum</dt><dd>The lowest point overall vs the lowest point nearby. On a non-convex loss GD can get stuck in a local one.</dd></div>
+    <div><dt>Stationary point</dt><dd>Any point where the gradient is zero: a minimum, a maximum, or a flat saddle.</dd></div>
+    <div><dt>Stopping criterion</dt><dd>The rule for when to stop: small gradient, small change in loss or parameters, or a maximum number of steps.</dd></div>
+    <div><dt>Loss curve</dt><dd>A plot of loss against step number. Rising or jumpy means η is too big; nearly flat means too small.</dd></div>
+    <div><dt>Hessian (H)</dt><dd>The table of second derivatives. It measures how sharply the loss curves in each direction.</dd></div>
+    <div><dt>Design matrix X</dt><dd>The training inputs stacked as rows, with a leading column of 1s for the intercept.</dd></div>
+    <div><dt>Gradient ascent</dt><dd>θ ← θ + η∇ℓ: step uphill to maximise something, such as a log-likelihood.</dd></div>
+    <div><dt>Cost per step</dt><dd>Batch GD: about O(<i>nd</i>) work per step (all <i>n</i> examples, <i>d</i> features). SGD: O(<i>d</i>).</dd></div>
+    <div><dt>Chain rule</dt><dd>The slope of a function of a function is the product of the slopes: (f∘g)′ = f′(g) × g′.</dd></div>
+    <div><dt>Feature scaling</dt><dd>Rescaling input features to a similar range (for example mean 0, spread 1) so one η suits every parameter.</dd></div>
+    <div><dt>Batch GD</dt><dd>Each step uses the whole training set. Exact but slow per step.</dd></div>
+    <div><dt>Stochastic GD (SGD)</dt><dd>Each step uses one random example. Cheap, noisy, right on average.</dd></div>
+    <div><dt>Mini-batch GD</dt><dd>Each step uses a small random group of B examples. The usual choice in practice.</dd></div>
+    <div><dt>Batch size (B)</dt><dd>How many examples go into one step.</dd></div>
+    <div><dt>Epoch</dt><dd>One full pass through the training data.</dd></div>
+    <div><dt>Unbiased gradient</dt><dd>A random estimate whose average equals the true gradient. SGD's gradient is one.</dd></div>
+    <div><dt>Learning-rate schedule</dt><dd>A plan for shrinking η over time, such as η<sub>t</sub> = η<sub>0</sub> / (1 + kt), so SGD can settle.</dd></div>
+    <div><dt>Momentum</dt><dd>Keep a running "velocity" of past gradients and step along it, like a heavy rolling ball.</dd></div>
+    <div><dt>Adam</dt><dd>Momentum plus RMSProp plus a bias correction. The common default optimizer.</dd></div>
+  </dl>
+  <details class="more">
+  <summary>For later reading: 5 more optimizer terms</summary>
+  <dl class="terms">
+    <div><dt>Nesterov momentum</dt><dd>Momentum that measures the gradient at the point it is about to reach, so it brakes earlier.</dd></div>
+    <div><dt>AdaGrad</dt><dd>Gives each parameter its own step size by dividing by the root of its summed squared gradients. Steps keep shrinking.</dd></div>
+    <div><dt>RMSProp</dt><dd>Like AdaGrad, but uses a fading average of squared gradients, so steps do not shrink to nothing.</dd></div>
+    <div><dt>Bias correction</dt><dd>Adam's fix for its averages starting at zero, which would make early steps too small or too big.</dd></div>
+    <div><dt>Newton's method</dt><dd>Uses the curvature (Hessian) to jump straight to the bottom of a local bowl. Very fast, but costly for many parameters.</dd></div>
+  </dl>
+  </details>
+</section>
+
+<!-- ============ 6. THE MATHS, GENTLY ============ -->
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">05</span>The maths, gently</h2>
+
+  <h3>The one-line rule</h3>
+  <p>Everything above is this single update, repeated:</p>
+  <div class="math"><i>θ</i><sub><i>t</i>+1</sub> = <i>θ</i><sub><i>t</i></sub> − <i>η</i> ∇L(<i>θ</i><sub><i>t</i></sub>)</div>
+  <dl class="where">
+    <div><dt><i>θ</i><sub><i>t</i></sub></dt><dd>the parameters after <i>t</i> steps (a list of numbers)</dd></div>
+    <div><dt><i>t</i></dt><dd>the step counter: 0, 1, 2, …</dd></div>
+    <div><dt><i>η</i></dt><dd>the learning rate, a small positive number you choose</dd></div>
+    <div><dt>L</dt><dd>the loss function</dd></div>
+    <div><dt>∇L(<i>θ</i><sub><i>t</i></sub>)</dt><dd>the gradient: the slope of L in each parameter direction, measured at the current point</dd></div>
+    <div><dt>−</dt><dd>the minus sign means "go downhill, against the slope"</dd></div>
+  </dl>
+  <p>With one parameter, the gradient is the ordinary derivative L′(<i>θ</i>).</p>
+
+  <h3>Why the bowl has a speed limit</h3>
+  <p>Take L(<i>θ</i>) = (<i>θ</i> − 3)<sup>2</sup>. Its slope is L′(<i>θ</i>) = 2(<i>θ</i> − 3). Put that into the rule and subtract 3 from both sides:</p>
+  <div class="math"><i>θ</i><sub><i>t</i>+1</sub> − 3 = (1 − 2<i>η</i>)(<i>θ</i><sub><i>t</i></sub> − 3)</div>
+  <dl class="where">
+    <div><dt><i>θ</i><sub><i>t</i></sub> − 3</dt><dd>how far the ball is from the bottom (which sits at 3)</dd></div>
+    <div><dt>1 − 2<i>η</i></dt><dd>the factor that distance gets multiplied by on every step</dd></div>
+  </dl>
+  <p>Multiplying again and again by a number shrinks to zero only if that number lies between −1 and 1. So gradient descent settles exactly when <span class="m">|1 − 2<i>η</i>| &lt; 1</span>, that is <span class="m">0 &lt; <i>η</i> &lt; 1</span>. The table in section 02 shows each case.</p>
+
+  <p>The 1 in "<i>η</i> &lt; 1" came from how sharply the bowl curves. The second derivative is L″ = 2, and 1 = 2 / L″. With many parameters the curvature lives in the <strong>Hessian</strong> <i>H</i>, and the general rule for a bowl is:</p>
+  <div class="math">0 &lt; <i>η</i> &lt; 2 / <i>λ</i><sub>max</sub>(<i>H</i>)</div>
+  <dl class="where">
+    <div><dt><i>H</i></dt><dd>the Hessian: the table of second derivatives ∂<sup>2</sup>L / ∂<i>θ</i><sub><i>j</i></sub>∂<i>θ</i><sub><i>k</i></sub></dd></div>
+    <div><dt><i>λ</i><sub>max</sub>(<i>H</i>)</dt><dd>its largest eigenvalue (topic 2). In plain words: how sharply the most steeply curving direction bends. For the ravine below it is 10.</dd></div>
+  </dl>
+  <p>For the ravine L = <i>θ</i><sub>1</sub><sup>2</sup> + 5<i>θ</i><sub>2</sub><sup>2</sup>, the Hessian is diagonal with entries 2 and 10. So <i>λ</i><sub>max</sub> = 10 and the limit is <i>η</i> &lt; 2/10 = 0.2. That is why 0.15 zig-zags but works, and 0.21 explodes. Along <i>θ</i><sub>2</sub> the factor is 1 − 10<i>η</i>: −0.5 at <i>η</i> = 0.15, but −1.1 at <i>η</i> = 0.21.</p>
+
+  <h3>Gradient descent for linear regression</h3>
+  <p>Here is the rule on a real model. A line <i>ŷ</i> = <i>θ</i><sub>0</sub> + <i>θ</i><sub>1</sub><i>x</i> is fitted by making the average squared error small (topic 5). Stack the inputs into the <strong>design matrix</strong> X: one row per example, with a 1 in front for the intercept.</p>
+  <div class="math left">L(<i>θ</i>) = (1/<i>n</i>) ‖X<i>θ</i> − <i>y</i>‖<sup>2</sup><br>∇L(<i>θ</i>) = (2/<i>n</i>) X<sup>T</sup>(X<i>θ</i> − <i>y</i>) = (2/<i>n</i>) Σ<sub><i>i</i></sub> (<i>ŷ</i><sub><i>i</i></sub> − <i>y</i><sub><i>i</i></sub>) x̃<sub><i>i</i></sub></div>
+  <dl class="where">
+    <div><dt>X</dt><dd>the design matrix, <i>n</i> × (<i>d</i> + 1): row <i>i</i> is x̃<sub><i>i</i></sub> = (1, <i>x</i><sub><i>i</i></sub>)</dd></div>
+    <div><dt><i>y</i></dt><dd>the list of true answers</dd></div>
+    <div><dt>X<i>θ</i> − <i>y</i></dt><dd>the list of errors <i>ŷ</i><sub><i>i</i></sub> − <i>y</i><sub><i>i</i></sub>, one per example</dd></div>
+    <div><dt>X<sup>T</sup>(…)</dt><dd>adds up "error × features" over all examples</dd></div>
+  </dl>
+  <p>In words: each example pushes the weights by its error times its features. Worked step on the dots (1, 2), (2, 4), (3, 5), starting at <i>θ</i> = (0, 0) with <i>η</i> = 0.1. The errors are (−2, −4, −5). X<sup>T</sup> times them is (−11, −25), so ∇L = (2/3)(−11, −25) ≈ (−7.33, −16.67). The new <i>θ</i> is (0, 0) − 0.1 × ∇L ≈ (0.733, 1.667). The loss falls from 15 to about 0.234 in one step.</p>
+  <p><strong>Cost of one step.</strong> The full gradient touches every number in X: about <i>n</i> × <i>d</i> operations, written O(<i>nd</i>). An SGD step uses one example, so about <i>d</i> operations, O(<i>d</i>). For example 3 alone the gradient is 2 × (0 − 5) × (1, 3) = (−10, −30).</p>
+  <p><strong>Gradient ascent.</strong> To make something <em>bigger</em>, such as a log-likelihood ℓ (topic 4), flip the sign and step uphill: <span class="m"><i>θ</i> ← <i>θ</i> + <i>η</i> ∇ℓ(<i>θ</i>)</span>.</p>
+  <p><strong>The chain rule, as a refresher.</strong> To get slopes of a function inside a function, multiply the slopes: the slope of f(g(<i>θ</i>)) is f′(g(<i>θ</i>)) × g′(<i>θ</i>). For one example, the slope of (<i>wx</i> − <i>y</i>)<sup>2</sup> with respect to <i>w</i> is 2(<i>wx</i> − <i>y</i>) × <i>x</i>. That is where "error × feature" comes from.</p>
+
+  <h3>Stochastic and mini-batch steps</h3>
+  <p>The loss is usually an average over <i>n</i> training examples: L(<i>θ</i>) = (1/<i>n</i>) Σ<sub><i>i</i></sub> L<sup>(<i>i</i>)</sup>(<i>θ</i>). SGD picks one example <i>i</i> at random and steps using only its gradient:</p>
+  <div class="math"><i>θ</i> ← <i>θ</i> − <i>η</i> ∇L<sup>(<i>i</i>)</sup>(<i>θ</i>)</div>
+  <dl class="where">
+    <div><dt>L<sup>(<i>i</i>)</sup></dt><dd>the loss on example number <i>i</i> alone</dd></div>
+    <div><dt>←</dt><dd>"replace with": overwrite <i>θ</i> by the new value</dd></div>
+    <div><dt><i>n</i></dt><dd>the number of training examples</dd></div>
+  </dl>
+  <p>Each example is picked with probability 1/<i>n</i>, so the average of the random gradient is exactly the full gradient: <span class="m">E[∇L<sup>(<i>I</i>)</sup>] = (1/<i>n</i>) Σ<sub><i>i</i></sub> ∇L<sup>(<i>i</i>)</sup> = ∇L</span>. Here E[·] means "average over the random pick". So SGD is right on average, even though one step can go the wrong way.</p>
+  <p>A <strong>mini-batch</strong> averages the gradients of <i>B</i> random examples instead of one. <i>B</i> = 1 is SGD and <i>B</i> = <i>n</i> is batch GD. With <i>n</i> = 100 and <i>B</i> = 5 there are 100 / 5 = 20 updates per epoch.</p>
+
+  <h3>Momentum</h3>
+  <div class="math left"><i>v</i><sub><i>t</i>+1</sub> = <i>β</i> <i>v</i><sub><i>t</i></sub> + ∇L(<i>θ</i><sub><i>t</i></sub>)<br><i>θ</i><sub><i>t</i>+1</sub> = <i>θ</i><sub><i>t</i></sub> − <i>η</i> <i>v</i><sub><i>t</i>+1</sub></div>
+  <dl class="where">
+    <div><dt><i>v</i></dt><dd>the velocity: a running total of recent gradients, starting at <i>v</i><sub>0</sub> = 0</dd></div>
+    <div><dt><i>β</i></dt><dd>how much of the old velocity to keep, between 0 and 1 (typically 0.9). <i>β</i> = 0 gives plain GD.</dd></div>
+  </dl>
+  <p>If the gradient keeps the same value <i>g</i>, the velocity grows toward <i>g</i> + <i>βg</i> + <i>β</i><sup>2</sup><i>g</i> + … = <i>g</i> / (1 − <i>β</i>). With <i>β</i> = 0.9 that is up to 10 times bigger steps.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th class="num"><i>t</i></th><th class="num"><i>θ</i><sub><i>t</i></sub></th><th class="num">gradient 2(<i>θ</i><sub><i>t</i></sub> − 3)</th><th class="num"><i>v</i><sub><i>t</i>+1</sub></th><th class="num"><i>θ</i><sub><i>t</i>+1</sub> (momentum)</th><th class="num"><i>θ</i><sub><i>t</i>+1</sub> (plain GD)</th></tr></thead>
+      <tbody>
+        <tr><td class="num">0</td><td class="num">0</td><td class="num">−6</td><td class="num">−6</td><td class="num">0.06</td><td class="num">0.06</td></tr>
+        <tr><td class="num">1</td><td class="num">0.06</td><td class="num">−5.88</td><td class="num">−11.28</td><td class="num">0.1728</td><td class="num">0.1188</td></tr>
+        <tr><td class="num">2</td><td class="num">0.1728</td><td class="num">−5.6544</td><td class="num">−15.8064</td><td class="num">0.3309</td><td class="num">0.1764</td></tr>
+      </tbody>
+      <caption>Bowl (θ − 3)², start θ₀ = 0, η = 0.01, β = 0.9. Plain GD's column follows its own path (0, 0.06, 0.1188, 0.1764). Momentum is already almost twice as far after three steps.</caption>
+    </table>
+  </div>
+
+  <h3>Adam</h3>
+  <p>In one sentence: Adam steps along the average recent push, divided by the typical size of the push, so every parameter gets a sensible step size.</p>
+  <details class="more">
+  <summary>The four Adam formulas and a worked first step</summary>
+  <div class="math left"><i>m</i><sub><i>t</i></sub> = <i>β</i><sub>1</sub> <i>m</i><sub><i>t</i>−1</sub> + (1 − <i>β</i><sub>1</sub>) <i>g</i><sub><i>t</i></sub><br><i>v</i><sub><i>t</i></sub> = <i>β</i><sub>2</sub> <i>v</i><sub><i>t</i>−1</sub> + (1 − <i>β</i><sub>2</sub>) <i>g</i><sub><i>t</i></sub><sup>2</sup><br><i>m̂</i> = <i>m</i><sub><i>t</i></sub> / (1 − <i>β</i><sub>1</sub><sup><i>t</i></sup>),&nbsp;&nbsp; <i>v̂</i> = <i>v</i><sub><i>t</i></sub> / (1 − <i>β</i><sub>2</sub><sup><i>t</i></sup>)<br><i>θ</i><sub><i>t</i>+1</sub> = <i>θ</i><sub><i>t</i></sub> − <i>η</i> <i>m̂</i> / (√<i>v̂</i> + <i>ε</i>)</div>
+  <dl class="where">
+    <div><dt><i>g</i><sub><i>t</i></sub></dt><dd>the gradient at step <i>t</i> (all operations are done separately for each parameter)</dd></div>
+    <div><dt><i>m</i><sub><i>t</i></sub></dt><dd>running average of gradients: the direction (first moment)</dd></div>
+    <div><dt><i>v</i><sub><i>t</i></sub></dt><dd>running average of squared gradients: the typical size (second moment)</dd></div>
+    <div><dt><i>β</i><sub>1</sub>, <i>β</i><sub>2</sub></dt><dd>how slowly the averages forget; defaults 0.9 and 0.999</dd></div>
+    <div><dt><i>m̂</i>, <i>v̂</i></dt><dd>bias-corrected averages (both averages start at 0, which drags them low early on)</dd></div>
+    <div><dt><i>ε</i></dt><dd>a tiny number such as 10<sup>−8</sup>, so we never divide by zero</dd></div>
+  </dl>
+  <p>Worked first step with <i>g</i> = 2: <i>m</i> = 0.1 × 2 = 0.2 and <i>v</i> = 0.001 × 4 = 0.004. Corrected: <i>m̂</i> = 0.2 / 0.1 = 2 and <i>v̂</i> = 0.004 / 0.001 = 4. The step is <i>η</i> × 2 / √4 = <i>η</i>. Without the correction it would be <i>η</i> × 0.2 / √0.004 ≈ 3.16<i>η</i>, a distorted first step.</p>
+  </details>
+  <p>Two cousins: <strong>AdaGrad</strong> divides by the root of the <em>sum</em> of all past squared gradients (so steps keep shrinking). <strong>RMSProp</strong> uses a fading <em>average</em> instead, like <i>v</i> above, so steps stay a useful size.</p>
+
+  <h3>Newton's method, briefly</h3>
+  <div class="math"><i>θ</i><sub><i>t</i>+1</sub> = <i>θ</i><sub><i>t</i></sub> − <i>H</i><sup>−1</sup> ∇L(<i>θ</i><sub><i>t</i></sub>)<span class="eq-note">one parameter: <i>θ</i> − L′(<i>θ</i>) / L″(<i>θ</i>)</span></div>
+  <dl class="where">
+    <div><dt><i>H</i><sup>−1</sup></dt><dd>the inverse of the Hessian: "divide by the curvature"</dd></div>
+  </dl>
+  <p>Newton fits a little parabola at the current point and jumps to its bottom. On the bowl, L′/L″ = 2(<i>θ</i> − 3)/2, so one step lands on 3 from anywhere. That is the same as GD with <i>η</i> = 0.5. The catch: with <i>d</i> parameters, <i>H</i> is a <i>d</i> × <i>d</i> table and inverting it costs about <i>d</i><sup>3</sup> operations. That is why large models use Adam instead.</p>
+
+  <h3>Feature scaling</h3>
+  <p>If one feature is in thousands (house size) and another in single digits (bedrooms), the loss valley becomes extremely long and narrow, like our ravine but worse. Standardise each feature first:</p>
+  <div class="math"><i>x</i>′<sub><i>j</i></sub> = (<i>x</i><sub><i>j</i></sub> − <i>x̄</i><sub><i>j</i></sub>) / <i>s</i><sub><i>j</i></sub></div>
+  <dl class="where">
+    <div><dt><i>x</i><sub><i>j</i></sub></dt><dd>feature number <i>j</i></dd></div>
+    <div><dt><i>x̄</i><sub><i>j</i></sub></dt><dd>its average over the training data</dd></div>
+    <div><dt><i>s</i><sub><i>j</i></sub></dt><dd>its standard deviation (typical spread)</dd></div>
+  </dl>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>Do not standardise the constant 1 column used for the intercept. And reuse the training <i>x̄</i><sub><i>j</i></sub> and <i>s</i><sub><i>j</i></sub> on new data. A tiny change in loss only says "stop computing". It does not prove the model is good.</p>
+  </div>
+</section>
+
+<!-- ============ 7. REMEMBER ============ -->
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">06</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>Update rule: <span class="m"><i>θ</i> ← <i>θ</i> − <i>η</i> ∇L(<i>θ</i>)</span>. Step against the slope.</li>
+      <li>Learning rate: too small crawls, too big blows up. For a bowl, <span class="m"><i>η</i> &lt; 2 / <i>λ</i><sub>max</sub>(<i>H</i>)</span>; for (<i>θ</i> − 3)<sup>2</sup> that is <i>η</i> &lt; 1.</li>
+      <li>Convex loss: GD finds the global minimum. Non-convex: where you start decides where you end.</li>
+      <li>Batch = all data per step; SGD = one example; mini-batch = <i>B</i> examples. SGD needs a shrinking η to fully settle.</li>
+      <li>Momentum adds memory (<i>β</i> ≈ 0.9). Adam = momentum + RMSProp + bias correction (<i>β</i><sub>1</sub> = 0.9, <i>β</i><sub>2</sub> = 0.999).</li>
+      <li>Standardise features so one learning rate suits every parameter.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ 8. GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">07</span>Go deeper</h2>
+  <p>Everything on this page, worked through by hand, collected in one place, with the traps people fall into.</p>
+
+  <!-- 1. Worked examples -->
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" role="group" id="ws1" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: four steps down the bowl</h4>
+      <p>Loss <span class="m">L(<i>θ</i>) = (<i>θ</i> − 3)<sup>2</sup></span>, start <span class="m"><i>θ</i><sub>0</sub> = 0</span>, learning rate <span class="m"><i>η</i> = 0.25</span>.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="The bowl-shaped loss curve with the ball's position after the current step and the earlier positions as faded dots."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">L(<i>θ</i>) = (<i>θ</i> − 3)<sup>2</sup>, so L′(<i>θ</i>) = 2(<i>θ</i> − 3). At the start, L(0) = (0 − 3)<sup>2</sup> = 9.</div>
+          <p class="step-why">We wrote down the hill and its slope formula. The ball sits at 0, and the loss there is 9.</p></li>
+        <li><div class="step-work">Slope at the start: L′(0) = 2(0 − 3) = −6.</div>
+          <p class="step-why">The slope is negative, so the ground goes down to the right. The bottom must be to the right of 0.</p></li>
+        <li><div class="step-work"><i>θ</i><sub>1</sub> = <i>θ</i><sub>0</sub> − <i>η</i> × L′(<i>θ</i><sub>0</sub>) = 0 − 0.25 × (−6) = 1.5. Loss L(1.5) = 2.25.</div>
+          <p class="step-why">We stepped against the slope. Minus a negative number is a plus, so the ball moved right by 1.5. The loss fell from 9 to 2.25.</p></li>
+        <li><div class="step-work">L′(1.5) = 2(1.5 − 3) = −3, so <i>θ</i><sub>2</sub> = 1.5 − 0.25 × (−3) = 2.25. Loss 0.5625.</div>
+          <p class="step-why">Same recipe again. The ground is flatter here (slope −3, not −6), so the step is smaller: 0.75.</p></li>
+        <li><div class="step-work">L′(2.25) = −1.5, so <i>θ</i><sub>3</sub> = 2.25 − 0.25 × (−1.5) = 2.625. Loss 0.140625.</div>
+          <p class="step-why">The steps shrink on their own as the slope flattens. Nobody had to change <i>η</i>.</p></li>
+        <li><div class="step-work">Fourth step: L′(2.625) = −0.75, so <i>θ</i><sub>4</sub> = 2.625 + 0.1875 = 2.8125. Loss 0.03515625. &nbsp;Distances to the bottom: 3, 1.5, 0.75, 0.375, 0.1875. Each is × 0.5 = 1 − 2<i>η</i>.</div>
+          <p class="step-why">On this bowl every step multiplies the distance to 3 by the same factor, 1 − 2 × 0.25 = 0.5. That is the "speed limit" rule from the maths section.</p></li>
+        <li><div class="step-work">After <i>t</i> steps the distance is 3 × 0.5<sup><i>t</i></sup>. It first drops below 0.01 at <i>t</i> = 9 (3 × 0.5<sup>9</sup> ≈ 0.0059).</div>
+          <p class="step-why">We used the pattern to pick a stopping point. If "within 0.01 of the bottom" is good enough, nine steps do the job.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" role="group" id="ws2" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: one gradient step for a straight line</h4>
+      <p>Three dots (1, 2), (2, 4), (3, 5). Line <span class="m"><i>ŷ</i> = <i>θ</i><sub>0</sub> + <i>θ</i><sub>1</sub><i>x</i></span>, start <span class="m"><i>θ</i> = (0, 0)</span>, <span class="m"><i>η</i> = 0.1</span>, loss = average squared error.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="Three data points with the current fitted line and red error bars from the line to each point."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">X = rows (1, 1), (1, 2), (1, 3); &nbsp;<i>y</i> = (2, 4, 5); &nbsp;<i>θ</i> = (0, 0).</div>
+          <p class="step-why">We stacked the inputs into the design matrix X. The leading 1 in each row lets <i>θ</i><sub>0</sub> act as the intercept. The starting line is flat at height 0.</p></li>
+        <li><div class="step-work">Predictions X<i>θ</i> = (0, 0, 0). Errors <i>ŷ</i> − <i>y</i> = (−2, −4, −5).</div>
+          <p class="step-why">The flat line guesses 0 for every dot, so every guess is too low. Negative errors mean "the line should go up".</p></li>
+        <li><div class="step-work">Loss = (1/3)(2<sup>2</sup> + 4<sup>2</sup> + 5<sup>2</sup>) = (4 + 16 + 25) / 3 = 15.</div>
+          <p class="step-why">We squared each error and averaged. That one number, 15, is how bad the flat line is.</p></li>
+        <li><div class="step-work">X<sup>T</sup>(errors) = (−2 − 4 − 5, &nbsp;1×(−2) + 2×(−4) + 3×(−5)) = (−11, −25).</div>
+          <p class="step-why">Each dot pushes each weight by "its error × its feature". The first entry adds the errors (feature 1). The second weights them by <i>x</i>, so the dot at <i>x</i> = 3 pushes hardest. Why this shape? The slope of (error)<sup>2</sup> is 2 × error × (slope of the error), and the slope of dot <i>i</i>'s error in <i>θ</i><sub><i>j</i></sub> is feature <i>j</i> of dot <i>i</i>. Adding "error × feature" over all dots is exactly X<sup>T</sup>(errors).</p></li>
+        <li><div class="step-work">∇L = (2/3) × (−11, −25) ≈ (−7.33, −16.67).</div>
+          <p class="step-why">The 2 comes from the slope of a square, the 1/3 from averaging over 3 dots. Both entries are negative: raising either weight lowers the loss.</p></li>
+        <li><div class="step-work"><i>θ</i><sub>new</sub> = (0, 0) − 0.1 × (−7.33, −16.67) ≈ (0.733, 1.667).</div>
+          <p class="step-why">One step against the gradient. The intercept rose to 0.733 and the slope to 1.667. The line now tilts up through the dots.</p></li>
+        <li><div class="step-work">New predictions (2.4, 4.067, 5.733); new loss = (0.4<sup>2</sup> + 0.067<sup>2</sup> + 0.733<sup>2</sup>) / 3 ≈ 0.234.</div>
+          <p class="step-why">One step cut the loss from 15 to about 0.234. More steps would keep shaving it toward the least-squares best fit.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <!-- 2. Formula map -->
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>The update rule</h4>
+      <div class="math"><i>θ</i><sub><i>t</i>+1</sub> = <i>θ</i><sub><i>t</i></sub> − <i>η</i> ∇L(<i>θ</i><sub><i>t</i></sub>)</div>
+      <dl class="where">
+        <div><dt><i>θ</i><sub><i>t</i></sub></dt><dd>parameters after <i>t</i> steps</dd></div>
+        <div><dt><i>η</i></dt><dd>learning rate (step size)</dd></div>
+        <div><dt>∇L</dt><dd>gradient: slope of the loss in every direction</dd></div>
+      </dl>
+      <p class="use-when">you want to lower any differentiable loss and there is no formula for the answer.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Shrink factor on the bowl</h4>
+      <div class="math"><i>θ</i><sub><i>t</i>+1</sub> − 3 = (1 − 2<i>η</i>)(<i>θ</i><sub><i>t</i></sub> − 3)</div>
+      <dl class="where">
+        <div><dt><i>θ</i><sub><i>t</i></sub> − 3</dt><dd>distance from the bottom of L = (<i>θ</i> − 3)<sup>2</sup></dd></div>
+        <div><dt>1 − 2<i>η</i></dt><dd>what that distance is multiplied by each step</dd></div>
+      </dl>
+      <p class="use-when">you want to predict crawl, one-jump, zig-zag or blow-up on a simple bowl without running it.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Learning-rate limit</h4>
+      <div class="math">0 &lt; <i>η</i> &lt; 2 / <i>λ</i><sub>max</sub>(<i>H</i>)</div>
+      <dl class="where">
+        <div><dt><i>H</i></dt><dd>Hessian: table of second derivatives (curvature)</dd></div>
+        <div><dt><i>λ</i><sub>max</sub></dt><dd>its largest eigenvalue: the sharpest bend</dd></div>
+      </dl>
+      <p class="use-when">you need the largest safe <i>η</i> on a bowl-shaped loss (ravine: 2/10 = 0.2).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Linear regression loss and gradient</h4>
+      <div class="math left">L(<i>θ</i>) = (1/<i>n</i>) ‖X<i>θ</i> − <i>y</i>‖<sup>2</sup><br>∇L(<i>θ</i>) = (2/<i>n</i>) X<sup>T</sup>(X<i>θ</i> − <i>y</i>)</div>
+      <dl class="where">
+        <div><dt>X</dt><dd>design matrix: one row per example, leading 1</dd></div>
+        <div><dt><i>y</i></dt><dd>true answers</dd></div>
+        <div><dt><i>n</i></dt><dd>number of examples</dd></div>
+        <div><dt>‖·‖<sup>2</sup></dt><dd>sum of squares of the entries</dd></div>
+      </dl>
+      <p class="use-when">you train a line or plane by gradient descent (Example 2).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Stochastic step and why it works</h4>
+      <div class="math left"><i>θ</i> ← <i>θ</i> − <i>η</i> ∇L<sup>(<i>i</i>)</sup>(<i>θ</i>)<br>E[∇L<sup>(<i>I</i>)</sup>] = (1/<i>n</i>) Σ<sub><i>i</i></sub> ∇L<sup>(<i>i</i>)</sup> = ∇L</div>
+      <dl class="where">
+        <div><dt>L<sup>(<i>i</i>)</sup></dt><dd>loss on example <i>i</i> alone</dd></div>
+        <div><dt><i>I</i></dt><dd>the example picked at random, each with chance 1/<i>n</i></dd></div>
+        <div><dt>E[·]</dt><dd>average over that random pick</dd></div>
+      </dl>
+      <p class="use-when">the data set is large and a full gradient per step is too slow.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Mini-batch step</h4>
+      <div class="math"><i>θ</i> ← <i>θ</i> − <i>η</i> (1/<i>B</i>) Σ<sub><i>i</i> ∈ batch</sub> ∇L<sup>(<i>i</i>)</sup>(<i>θ</i>)<span class="eq-note">updates per epoch = <i>n</i> / <i>B</i> (for example 100 / 5 = 20)</span></div>
+      <dl class="where">
+        <div><dt><i>B</i></dt><dd>batch size: examples per step (<i>B</i> = 1 is SGD, <i>B</i> = <i>n</i> is batch GD)</dd></div>
+        <div><dt>epoch</dt><dd>one full pass through the data</dd></div>
+      </dl>
+      <p class="use-when">you train on a GPU: the usual default.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Learning-rate schedule <small>(extra: used mostly in deep learning)</small></h4>
+      <div class="math"><i>η</i><sub><i>t</i></sub> = <i>η</i><sub>0</sub> / (1 + <i>kt</i>)</div>
+      <dl class="where">
+        <div><dt><i>η</i><sub>0</sub></dt><dd>starting learning rate</dd></div>
+        <div><dt><i>k</i></dt><dd>how fast it decays</dd></div>
+      </dl>
+      <p class="use-when">SGD jitters near the bottom and you want it to settle.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Momentum</h4>
+      <div class="math left"><i>v</i><sub><i>t</i>+1</sub> = <i>β</i> <i>v</i><sub><i>t</i></sub> + ∇L(<i>θ</i><sub><i>t</i></sub>)<br><i>θ</i><sub><i>t</i>+1</sub> = <i>θ</i><sub><i>t</i></sub> − <i>η</i> <i>v</i><sub><i>t</i>+1</sub><span class="eq-note">steady gradient <i>g</i>: velocity tends to <i>g</i> / (1 − <i>β</i>), 10<i>g</i> for <i>β</i> = 0.9</span></div>
+      <dl class="where">
+        <div><dt><i>v</i></dt><dd>velocity: running total of recent gradients, <i>v</i><sub>0</sub> = 0</dd></div>
+        <div><dt><i>β</i></dt><dd>how much old velocity to keep (about 0.9)</dd></div>
+      </dl>
+      <p class="use-when">plain GD zig-zags in a narrow valley or crawls along a gentle slope.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Adam <small>(extra: used mostly in deep learning)</small></h4>
+      <div class="math left"><i>m</i><sub><i>t</i></sub> = <i>β</i><sub>1</sub> <i>m</i><sub><i>t</i>−1</sub> + (1 − <i>β</i><sub>1</sub>) <i>g</i><sub><i>t</i></sub><br><i>v</i><sub><i>t</i></sub> = <i>β</i><sub>2</sub> <i>v</i><sub><i>t</i>−1</sub> + (1 − <i>β</i><sub>2</sub>) <i>g</i><sub><i>t</i></sub><sup>2</sup><br><i>m̂</i> = <i>m</i><sub><i>t</i></sub> / (1 − <i>β</i><sub>1</sub><sup><i>t</i></sup>), &nbsp;<i>v̂</i> = <i>v</i><sub><i>t</i></sub> / (1 − <i>β</i><sub>2</sub><sup><i>t</i></sup>)<br><i>θ</i><sub><i>t</i>+1</sub> = <i>θ</i><sub><i>t</i></sub> − <i>η</i> <i>m̂</i> / (√<i>v̂</i> + <i>ε</i>)</div>
+      <dl class="where">
+        <div><dt><i>g</i><sub><i>t</i></sub></dt><dd>gradient at step <i>t</i> (per parameter)</dd></div>
+        <div><dt><i>m</i>, <i>v</i></dt><dd>running averages of the gradient and of its square</dd></div>
+        <div><dt><i>m̂</i>, <i>v̂</i></dt><dd>bias-corrected versions (both start at 0)</dd></div>
+        <div><dt><i>β</i><sub>1</sub>, <i>β</i><sub>2</sub>, <i>ε</i></dt><dd>0.9, 0.999 and a tiny number such as 10<sup>−8</sup></dd></div>
+      </dl>
+      <p class="use-when">you want one sensible default that gives every parameter a similar step size.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Newton's method <small>(extra: used mostly in deep learning)</small></h4>
+      <div class="math"><i>θ</i><sub><i>t</i>+1</sub> = <i>θ</i><sub><i>t</i></sub> − <i>H</i><sup>−1</sup> ∇L(<i>θ</i><sub><i>t</i></sub>)<span class="eq-note">one parameter: <i>θ</i> − L′(<i>θ</i>) / L″(<i>θ</i>)</span></div>
+      <dl class="where">
+        <div><dt><i>H</i><sup>−1</sup></dt><dd>inverse Hessian: "divide by the curvature"</dd></div>
+      </dl>
+      <p class="use-when">there are few parameters and you want very fast steps (cost grows like <i>d</i><sup>3</sup>).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Gradient ascent</h4>
+      <div class="math"><i>θ</i> ← <i>θ</i> + <i>η</i> ∇ℓ(<i>θ</i>)</div>
+      <dl class="where">
+        <div><dt>ℓ</dt><dd>something to make bigger, such as a log-likelihood</dd></div>
+        <div><dt>+</dt><dd>step uphill instead of down</dd></div>
+      </dl>
+      <p class="use-when">you maximise instead of minimise (logistic regression by maximum likelihood).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Feature scaling</h4>
+      <div class="math"><i>x</i>′<sub><i>j</i></sub> = (<i>x</i><sub><i>j</i></sub> − <i>x̄</i><sub><i>j</i></sub>) / <i>s</i><sub><i>j</i></sub></div>
+      <dl class="where">
+        <div><dt><i>x̄</i><sub><i>j</i></sub></dt><dd>training average of feature <i>j</i></dd></div>
+        <div><dt><i>s</i><sub><i>j</i></sub></dt><dd>its standard deviation (typical spread)</dd></div>
+      </dl>
+      <p class="use-when">features live on very different scales (thousands vs single digits).</p>
+    </li>
+  </ul>
+
+  <!-- 3. Common mistakes -->
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"A bigger learning rate is always faster"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Double <i>η</i> and you reach the bottom in half the steps.</p></div>
+        <div class="mistake-right"><p>Only up to a limit. On (<i>θ</i> − 3)<sup>2</sup>, <i>η</i> = 0.5 is perfect, <i>η</i> = 1 bounces forever and <i>η</i> = 1.05 blows up.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Two small bowls. Left: with learning rate 0.25 the steps slide into the bottom. Right: with learning rate 1.05 the steps jump from side to side and climb higher each time."></svg>
+        <figcaption>Left <i>η</i> = 0.25: settles. Right <i>η</i> = 1.05: each jump lands higher.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"The gradient points downhill, so add it"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Update with <i>θ</i> + <i>η</i>∇L to go down.</p></div>
+        <div class="mistake-right"><p>The gradient points <em>uphill</em>, the way the loss grows fastest. Subtract it to minimise. Add it only to maximise (gradient ascent).</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Gradient descent always finds the best answer"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Wherever GD stops is the lowest point there is.</p></div>
+        <div class="mistake-right"><p>That is only guaranteed for a convex loss (one bowl). With two valleys, starting at 0.05 or at 0.10 (with <i>η</i> = 0.05) lands you in different valleys: the hump between them sits near <i>θ</i> ≈ 0.075.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk3-svg" role="img" aria-label="A curve with a deep valley on the left and a shallower valley on the right. A start just left of the hump rolls into the deep valley; a start just right of it rolls into the shallow one."></svg>
+        <figcaption>L = (<i>θ</i><sup>2</sup> − 1)<sup>2</sup> + 0.3<i>θ</i>: two nearby starts, two different finishes.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"The loss stopped changing, so the model is good"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>A flat loss curve proves the model is accurate.</p></div>
+        <div class="mistake-right"><p>It only says "stop computing". You may be in a poor local valley, or the model may simply be a bad fit. Check the result on data it has not seen.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"SGD with a fixed learning rate settles exactly"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Run SGD long enough and it stops at the bottom, like batch GD.</p></div>
+        <div class="mistake-right"><p>Each step uses a noisy gradient, so with a fixed <i>η</i> it keeps jittering near the bottom. Shrink <i>η</i> over time, for example <i>η</i><sub><i>t</i></sub> = <i>η</i><sub>0</sub> / (1 + <i>kt</i>).</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <!-- 4. Where this leads -->
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="logistic-regression.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Logistic regression &amp; GDA</span><span class="lead-why">The first model here with no formula for the answer. Gradient steps are how it is trained.</span></a></li>
+    <li><a class="lead-card" href="mle-convexity.html"><span class="lead-kicker">Look back</span><span class="lead-title">Maximum likelihood &amp; convexity</span><span class="lead-why">Why a convex loss means any valley you reach is the lowest one.</span></a></li>
+    <li><a class="lead-card" href="../dl/optimizers.html"><span class="lead-kicker">Deep learning</span><span class="lead-title">Optimizers: SGD, momentum, RMSProp, Adam</span><span class="lead-why">The same ideas, scaled up to training neural networks with millions of parameters.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="ridge-lasso.html"><small>← Previous</small><span class="title">Ridge &amp; LASSO regularization</span></a>
+  <a class="next" href="logistic-regression.html"><small>Next →</small><span class="title">Logistic regression &amp; GDA</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ================= VIZ 1: one-parameter gradient descent ================= */
+  var FN = {
+    bowl: {
+      L: function (t) { return (t - 3) * (t - 3); },
+      dL: function (t) { return 2 * (t - 3); },
+      x: [-3, 9], y: [-2, 40], start: [-2, 8, 0.05], s0: 0,
+      marks: [{ x: 3, text: 'bottom θ = 3' }]
+    },
+    two: {
+      L: function (t) { return Math.pow(t * t - 1, 2) + 0.3 * t; },
+      dL: function (t) { return 4 * t * (t * t - 1) + 0.3; },
+      x: [-2, 2], y: [-0.6, 3], start: [-1.9, 1.9, 0.05], s0: 0.05,
+      marks: [{ x: -1.0356, text: 'deep valley' }, { x: 0.9601, text: 'shallow valley' }]
+    }
+  };
+
+  var svg1 = V.$('#v1-svg');
+  var P1 = null, curveEl, trailG, tangentEl, ball, startMark, offLabel, marksG;
+  var s1 = { fn: 'bowl', eta: 0.25, path: [0], done: false };
+
+  function build1() {
+    V.clear(svg1);
+    var f = FN[s1.fn];
+    P1 = V.plot(svg1, { w: 640, h: 340, m: { t: 16, r: 16, b: 36, l: 44 }, x: f.x, y: f.y });
+    V.axes(P1.layer('axes', true), P1.xs, P1.ys, { xTicks: 8, yTicks: 5, xLabel: 'parameter θ', yLabel: 'loss L(θ)' });
+    marksG = P1.layer('marks');
+    f.marks.forEach(function (mk) {
+      var x = P1.xs(mk.x);
+      V.svg('line', { x1: x, x2: x, y1: P1.y1, y2: P1.y0, 'class': 'leader' }, marksG);
+      V.svg('text', { x: x + 4, y: P1.y1 + 12, 'class': 'ann', text: mk.text }, marksG);
+    });
+    curveEl = V.svg('path', { 'class': 'curve s-blue', d: V.fnPath(f.L, P1.xs, P1.ys, f.x[0], f.x[1], 400) }, P1.layer('curve'));
+    trailG = P1.layer('trail');
+    tangentEl = V.svg('line', { 'class': 'curve thin s-violet' }, P1.layer('tangent'));
+    var top = P1.layer('top');
+    startMark = V.svg('circle', { r: 5, 'class': 'f-surface s-ink2', 'stroke-width': 1.5 }, top);
+    ball = V.svg('g', {}, P1.layer('ball', true));
+    V.svg('circle', { r: 16, 'class': 'ring' }, ball);
+    V.svg('circle', { r: 8, 'class': 'f-accent' }, ball);
+    offLabel = V.svg('text', { 'class': 'ann', 'text-anchor': 'middle', x: (P1.x0 + P1.x1) / 2, y: P1.y1 + 32 }, P1.layer('note', true));
+    V.drag(ball, {
+      svg: svg1,
+      label: 'Starting point. Drag, or use left and right arrow keys, to move it.',
+      keyStep: 6,
+      getPos: function () { var t = s1.path[s1.path.length - 1]; return { x: P1.xs(t), y: 0 }; },
+      onMove: function (p) {
+        var lo = FN[s1.fn].start[0], hi = FN[s1.fn].start[1];
+        var t = V.clamp(Math.round(P1.xs.invert(p.x) / 0.05) * 0.05, lo, hi);
+        start1.set(+t.toFixed(2));
+      }
+    });
+  }
+
+  function cur1() { return s1.path[s1.path.length - 1]; }
+
+  function draw1() {
+    var f = FN[s1.fn], xs = P1.xs, ys = P1.ys;
+    V.clear(trailG);
+    var arrow = V.arrowMarker(svg1, 'accent', 6);
+    for (var i = 0; i + 1 < s1.path.length && i < 400; i++) {
+      var a = s1.path[i], b = s1.path[i + 1];
+      if (!isFinite(b) || Math.abs(b) > 1e6) break;
+      V.svg('line', { x1: xs(a), y1: ys(f.L(a)), x2: xs(b), y2: ys(f.L(b)), 'class': 'curve thin dashed s-accent', 'stroke-opacity': 0.75, 'marker-end': arrow }, trailG);
+      V.svg('circle', { cx: xs(a), cy: ys(f.L(a)), r: 3, 'class': 'f-accent', 'fill-opacity': 0.5 }, trailG);
+    }
+    var t0 = s1.path[0];
+    V.attr(startMark, { cx: xs(t0), cy: ys(f.L(t0)) });
+
+    var t = cur1(), L = f.L(t), g = f.dL(t);
+    var inView = isFinite(t) && t >= f.x[0] && t <= f.x[1] && L <= f.y[1];
+    ball.style.display = inView ? '' : 'none';
+    tangentEl.style.display = inView ? '' : 'none';
+    if (inView) {
+      ball.setAttribute('transform', 'translate(' + xs(t).toFixed(2) + ',' + ys(L).toFixed(2) + ')');
+      // tangent: direction (1, g) in data space -> pixels, fixed 70px half-length
+      var kx = (xs(1) - xs(0)), ky = (ys(1) - ys(0));
+      var dx = kx, dy = ky * g, n = Math.sqrt(dx * dx + dy * dy) || 1;
+      dx = dx / n * 70; dy = dy / n * 70;
+      V.attr(tangentEl, { x1: xs(t) - dx, y1: ys(L) - dy, x2: xs(t) + dx, y2: ys(L) + dy });
+    }
+    V.text(offLabel, inView ? '' : 'The ball has flown off the chart: the steps keep growing.');
+
+    V.text('#v1-t', s1.path.length - 1);
+    V.text('#v1-theta', Math.abs(t) > 1e4 ? V.num(t, 3) : V.fmt(t, 4));
+    V.text('#v1-loss', Math.abs(L) > 1e4 ? V.num(L, 3) : V.fmt(L, 4));
+    V.text('#v1-slope', Math.abs(g) > 1e4 ? V.num(g, 3) : V.fmt(g, 4));
+    V.text('#v1-move', Math.abs(g * s1.eta) > 1e4 ? V.num(-s1.eta * g, 3) : V.fmt(-s1.eta * g, 4));
+    verdict1();
+  }
+
+  function verdict1() {
+    var el = V.$('#v1-verdict'), eta = s1.eta, msg, cls = '';
+    if (s1.fn === 'bowl') {
+      var k = 1 - 2 * eta;
+      var ks = 'Each step multiplies the distance to the bottom by 1 − 2η = ' + V.fmt(k, 2) + '. ';
+      if (Math.abs(eta - 0.5) < 1e-9) { msg = ks + 'Factor 0: one step lands exactly on the bottom.'; cls = 'good'; }
+      else if (Math.abs(eta - 1) < 1e-9) { msg = ks + 'Factor −1: it bounces between two points forever.'; cls = 'bad'; }
+      else if (k > 0.9) { msg = ks + 'Barely below 1: it crawls.'; }
+      else if (k > 0) { msg = ks + 'It slides in from one side.'; cls = 'good'; }
+      else if (k > -1) { msg = ks + 'Negative: it overshoots and swaps sides, but still settles.'; cls = 'good'; }
+      else { msg = ks + 'Bigger than 1 in size: every jump lands further away. It blows up.'; cls = 'bad'; }
+    } else {
+      var t = cur1();
+      if (s1.done && Math.abs(t + 1.0356) < 0.01) { msg = 'Settled in the deep valley at θ ≈ −1.036 (the global minimum).'; cls = 'good'; }
+      else if (s1.done && Math.abs(t - 0.9601) < 0.01) { msg = 'Settled in the shallow valley at θ ≈ 0.960. The slope is zero here too, so GD cannot tell a better valley exists.'; cls = 'bad'; }
+      else if (s1.done && !isFinite(t)) { msg = 'It blew up. Try a smaller η.'; cls = 'bad'; }
+      else msg = 'The hump near θ ≈ 0.075 is the watershed: start left of it and you roll into the deep valley; start right of it and you end in the shallow one.';
+    }
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+
+  function step1() {
+    if (s1.done) return false;
+    var f = FN[s1.fn], t = cur1();
+    var nt = t - s1.eta * f.dL(t);
+    s1.path.push(nt);
+    var n = s1.path.length - 1;
+    if (!isFinite(nt) || Math.abs(nt) > 1e6) s1.done = true;
+    else if (Math.abs(nt - t) < 1e-6) s1.done = true;
+    else if (n >= 400) s1.done = true;
+    draw1();
+    return !s1.done;
+  }
+
+  function reset1() {
+    run1.stop();
+    s1.path = [start1.get()];
+    s1.done = false;
+    draw1();
+  }
+
+  var run1 = V.ticker(step1, 0.12).onStop(function () { V.text('#v1-run', 'Run'); });
+
+  var eta1 = V.bindSlider('#v1-eta', { out: '#v1-eta-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s1.eta = v; reset1(); } });
+  var start1 = V.bindSlider('#v1-start', { out: '#v1-start-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function () { reset1(); } });
+
+  function setFn1(name, startVal) {
+    s1.fn = name;
+    var st = FN[name].start, inp = V.$('#v1-start');
+    inp.min = st[0]; inp.max = st[1]; inp.step = st[2];
+    build1();
+    start1.set(startVal === undefined ? FN[name].s0 : startVal, true);
+    reset1();
+  }
+  var fn1 = V.bindRadios('v1-fn', function (v) { setFn1(v); });
+
+  V.$('#v1-step').addEventListener('click', function () { run1.stop(); step1(); });
+  V.$('#v1-reset').addEventListener('click', reset1);
+  V.$('#v1-run').addEventListener('click', function () {
+    if (run1.running()) { run1.stop(); return; }
+    if (s1.done) reset1();
+    if (V.reducedMotion()) { while (step1()) { /* jump to the end */ } return; }
+    V.text('#v1-run', 'Pause');
+    run1.start();
+  });
+
+  var TRY1 = {
+    tiny: { fn: 'bowl', eta: 0.01, start: 0 },
+    perfect: { fn: 'bowl', eta: 0.5, start: 0 },
+    zigzag: { fn: 'bowl', eta: 0.75, start: 0 },
+    blowup: { fn: 'bowl', eta: 1.05, start: 0 },
+    valleys: { fn: 'two', eta: 0.05, start: 0.05 }
+  };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY1[b.getAttribute('data-try')];
+      run1.stop();
+      fn1.set(p.fn, true);
+      eta1.set(p.eta, true); s1.eta = p.eta;
+      setFn1(p.fn, p.start);
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+
+  s1.eta = eta1.get();
+  setFn1('bowl', 0);
+
+  /* ================= VIZ 2: two parameters, four optimizers ================= */
+  var svg2 = V.$('#v2-svg'), svgL = V.$('#v2-loss');
+  var W2 = 640, H2 = 400, M2 = { t: 16, r: 16, b: 36, l: 40 };
+  var iw = W2 - M2.l - M2.r, ih = H2 - M2.t - M2.b;
+  var XR = 5.5, YR = XR * ih / iw;                       // equal scale on both axes
+  var P2 = V.plot(svg2, { w: W2, h: H2, m: M2, x: [-XR, XR], y: [-YR, YR] });
+  V.axes(P2.layer('axes', true), P2.xs, P2.ys, { xTicks: 10, yTicks: 6, xLabel: 'θ₁', yLabel: 'θ₂', origin: true });
+  var kx2 = P2.xs(1) - P2.xs(0), ky2 = P2.ys(0) - P2.ys(1);
+  var contG = P2.layer('contours');
+  [0.5, 2, 5, 10, 18, 30, 45, 65, 90].forEach(function (c, i) {
+    V.svg('ellipse', {
+      cx: P2.xs(0), cy: P2.ys(0), rx: Math.sqrt(c) * kx2, ry: Math.sqrt(c / 5) * ky2,
+      'class': i === 0 ? 'fs-green s-green thin' : 'f-none s-line thin'
+    }, contG);
+  });
+  V.svg('text', { x: P2.xs(0) + 6, y: P2.ys(0) - 6, 'class': 'ann', text: 'minimum' }, contG);
+  var ghostG = P2.layer('ghost'), pathG = P2.layer('path');
+  var gradEl = V.svg('line', { 'class': 'curve s-violet', 'marker-end': V.arrowMarker(svg2, 'violet', 7) }, P2.layer('grad'));
+  var curDot = V.svg('circle', { r: 7, 'class': 'f-accent' }, P2.layer('cur'));
+  var startH = V.svg('g', {}, P2.layer('start', true));
+  V.svg('circle', { r: 16, 'class': 'ring' }, startH);
+  V.svg('circle', { r: 7, 'class': 'f-surface s-ink', 'stroke-width': 2 }, startH);
+
+  var PL = V.plot(svgL, { w: W2, h: 150, m: { t: 12, r: 16, b: 30, l: 40 }, x: [0, 60], y: [0, 40] });
+  var lossAx = PL.layer('axes', true), lossGhost = PL.layer('ghost'), lossCur = PL.layer('cur');
+
+  var s2 = { method: 'gd', eta: 0.05, start: [-4.5, 2.2], path: [], losses: [], ghost: null, ghostLoss: null, done: false, opt: null, rng: null };
+
+  function L2(p) { return p[0] * p[0] + 5 * p[1] * p[1]; }
+  function G2(p) { return [2 * p[0], 10 * p[1]]; }
+
+  function newOpt() {
+    s2.rng = V.rng(7);
+    return { v: [0, 0], m: [0, 0], s: [0, 0], t: 0 };
+  }
+
+  function step2() {
+    if (s2.done) return false;
+    var p = s2.path[s2.path.length - 1], g = G2(p), o = s2.opt, eta = s2.eta, np;
+    o.t += 1;
+    if (s2.method === 'gd') {
+      np = [p[0] - eta * g[0], p[1] - eta * g[1]];
+    } else if (s2.method === 'sgd') {
+      var noisy = [g[0] + V.gauss(s2.rng, 0, 4), g[1] + V.gauss(s2.rng, 0, 4)];
+      np = [p[0] - eta * noisy[0], p[1] - eta * noisy[1]];
+    } else if (s2.method === 'mom') {
+      o.v = [0.9 * o.v[0] + g[0], 0.9 * o.v[1] + g[1]];
+      np = [p[0] - eta * o.v[0], p[1] - eta * o.v[1]];
+    } else {
+      var b1 = 0.9, b2 = 0.999;
+      np = [0, 0];
+      for (var j = 0; j < 2; j++) {
+        o.m[j] = b1 * o.m[j] + (1 - b1) * g[j];
+        o.s[j] = b2 * o.s[j] + (1 - b2) * g[j] * g[j];
+        var mh = o.m[j] / (1 - Math.pow(b1, o.t)), vh = o.s[j] / (1 - Math.pow(b2, o.t));
+        np[j] = p[j] - eta * mh / (Math.sqrt(vh) + 1e-8);
+      }
+    }
+    s2.path.push(np);
+    var Lnew = L2(np);
+    s2.losses.push(Lnew);
+    var stepLen = Math.hypot(np[0] - p[0], np[1] - p[1]);
+    if (!isFinite(Lnew) || Lnew > 1e6) s2.done = 'diverged';
+    else if (s2.method !== 'sgd' && Lnew < 1e-6 && stepLen < 1e-4) s2.done = 'converged';
+    else if (o.t >= (s2.method === 'sgd' ? 150 : 300)) s2.done = 'budget';
+    draw2();
+    return !s2.done;
+  }
+
+  function drawPath(g, path, cls, withDots) {
+    V.clear(g);
+    var pts = [];
+    for (var i = 0; i < path.length; i++) {
+      var q = path[i];
+      if (!isFinite(q[0]) || !isFinite(q[1]) || Math.abs(q[0]) > 1e4 || Math.abs(q[1]) > 1e4) break;
+      pts.push([P2.xs(q[0]), P2.ys(q[1])]);
+    }
+    if (pts.length > 1) V.svg('path', { d: V.path(pts), 'class': cls }, g);
+    if (withDots) pts.forEach(function (pt, i) { if (i) V.svg('circle', { cx: pt[0], cy: pt[1], r: 2.5, 'class': 'f-accent', 'fill-opacity': 0.6 }, g); });
+  }
+
+  function drawLoss() {
+    var n = Math.max(60, s2.losses.length - 1, s2.ghostLoss ? s2.ghostLoss.length - 1 : 0);
+    var top = s2.losses[0] * 1.1;
+    PL.xs = V.scale([0, n], [PL.x0, PL.x1]);
+    PL.ys = V.scale([0, top], [PL.y0, PL.y1]);
+    V.axes(lossAx, PL.xs, PL.ys, { xTicks: 6, yTicks: 3, xLabel: 'step', yLabel: 'loss' });
+    function line(g, arr, cls) {
+      V.clear(g);
+      var pts = [];
+      for (var i = 0; i < arr.length; i++) { var y = Math.min(arr[i], top * 3); if (!isFinite(y)) y = top * 3; pts.push([PL.xs(i), PL.ys(y)]); }
+      if (pts.length > 1) V.svg('path', { d: V.path(pts), 'class': cls }, g);
+    }
+    line(lossGhost, s2.ghostLoss || [], 'curve thin dashed s-muted');
+    line(lossCur, s2.losses, 'curve s-accent');
+  }
+
+  function draw2() {
+    drawPath(ghostG, s2.ghost || [], 'curve thin dashed s-muted', false);
+    drawPath(pathG, s2.path, 'curve thin s-accent', true);
+    startH.setAttribute('transform', 'translate(' + P2.xs(s2.start[0]) + ',' + P2.ys(s2.start[1]) + ')');
+    var p = s2.path[s2.path.length - 1];
+    var inView = isFinite(p[0]) && isFinite(p[1]) && Math.abs(p[0]) <= XR && Math.abs(p[1]) <= YR;
+    curDot.style.display = inView ? '' : 'none';
+    gradEl.style.display = inView && L2(p) > 1e-4 ? '' : 'none';
+    if (inView) {
+      V.attr(curDot, { cx: P2.xs(p[0]), cy: P2.ys(p[1]) });
+      var g = G2(p), gx = -g[0] * kx2, gy = g[1] * ky2, n = Math.hypot(gx, gy) || 1; // pixel direction of −∇L
+      V.attr(gradEl, { x1: P2.xs(p[0]), y1: P2.ys(p[1]), x2: P2.xs(p[0]) + gx / n * 44, y2: P2.ys(p[1]) + gy / n * 44 });
+    }
+    drawLoss();
+    var t = s2.path.length - 1, L = L2(p);
+    V.text('#v2-t', t);
+    V.text('#v2-a', Math.abs(p[0]) > 1e4 ? V.num(p[0], 3) : V.fmt(p[0], 3));
+    V.text('#v2-b', Math.abs(p[1]) > 1e4 ? V.num(p[1], 3) : V.fmt(p[1], 3));
+    V.text('#v2-loss-v', L > 1e4 ? V.num(L, 3) : V.fmt(L, 4));
+    verdict2(t);
+  }
+
+  function verdict2(t) {
+    var el = V.$('#v2-verdict'), msg = '', cls = '', eta = s2.eta, m = s2.method;
+    if (s2.done === 'diverged') { msg = 'Diverged after ' + t + ' steps: the loss exploded.'; cls = 'bad'; }
+    else if (s2.done === 'converged') { msg = 'Reached the bottom in ' + t + ' steps.'; cls = 'good'; }
+    else if (m === 'gd') {
+      var k = 1 - 10 * eta;
+      msg = 'Plain GD. Along the steep θ₂ direction each step multiplies the distance by 1 − 10η = ' + V.fmt(k, 2) + '. ';
+      if (eta >= 0.2 - 1e-9) { msg += 'That is −1 or beyond, so it cannot settle (needs η < 0.2).'; cls = 'bad'; }
+      else if (k < 0) msg += 'Negative, so it zig-zags across the valley.';
+      else msg += 'Positive, so no zig-zag. Along θ₁ the factor is 1 − 2η = ' + V.fmt(1 - 2 * eta, 2) + '.';
+      if (s2.done === 'budget') msg += ' Used the full budget of ' + t + ' steps without reaching the bottom.';
+    }
+    else if (m === 'sgd') msg = 'SGD: right on average, but each step is noisy. With a fixed η it keeps jittering around the bottom (a noise floor).' + (s2.done === 'budget' ? ' Stopped after ' + t + ' steps.' : '');
+    else if (m === 'mom') msg = 'Momentum (β = 0.9): pushes that agree add up, pushes that flip cancel out.' + (s2.done === 'budget' ? ' Used the full budget of ' + t + ' steps.' : '');
+    else msg = 'Adam: each direction gets its own step size, so both coordinates move at a similar pace.' + (s2.done === 'budget' ? ' Used the full budget of ' + t + ' steps.' : '');
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+
+  function reset2(keepGhost) {
+    run2.stop();
+    if (keepGhost && s2.path.length > 1) { s2.ghost = s2.path; s2.ghostLoss = s2.losses; }
+    s2.path = [s2.start.slice()];
+    s2.losses = [L2(s2.start)];
+    s2.opt = newOpt();
+    s2.done = false;
+    draw2();
+  }
+
+  var run2 = V.ticker(step2, 0.05).onStop(function () { V.text('#v2-run', 'Run'); });
+
+  var eta2 = V.bindSlider('#v2-eta', { out: '#v2-eta-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s2.eta = v; reset2(true); } });
+  var meth2 = V.bindRadios('v2-m', function (v) { s2.method = v; reset2(true); });
+
+  V.drag(startH, {
+    svg: svg2,
+    label: 'Start point. Drag, or use arrow keys, to move it.',
+    keyStep: 8,
+    getPos: function () { return { x: P2.xs(s2.start[0]), y: P2.ys(s2.start[1]) }; },
+    onMove: function (p) {
+      s2.start = [V.clamp(P2.xs.invert(p.x), -XR + 0.2, XR - 0.2), V.clamp(P2.ys.invert(p.y), -YR + 0.2, YR - 0.2)];
+      reset2(false);
+    }
+  });
+
+  V.$('#v2-step').addEventListener('click', function () { run2.stop(); step2(); });
+  V.$('#v2-reset').addEventListener('click', function () { reset2(true); });
+  V.$('#v2-run').addEventListener('click', function () {
+    if (run2.running()) { run2.stop(); return; }
+    if (s2.done) reset2(true);
+    if (V.reducedMotion()) { while (step2()) { /* jump to the end */ } return; }
+    V.text('#v2-run', 'Pause');
+    run2.start();
+  });
+
+  var TRY2 = {
+    zig: { m: 'gd', eta: 0.15 },
+    explode: { m: 'gd', eta: 0.21 },
+    heavy: { m: 'gd', eta: 0.01 },
+    noisy: { m: 'sgd', eta: 0.05 },
+    adam: { m: 'adam', eta: 0.1 }
+  };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY2[b.getAttribute('data-try2')];
+      meth2.set(p.m, true); s2.method = p.m;
+      eta2.set(p.eta, true); s2.eta = p.eta;
+      s2.start = [-4.5, 2.2];
+      reset2(true);
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+
+  s2.eta = eta2.get();
+  reset2(false);
+})();
+/* ================= GO DEEPER: worked-example steppers and mistake pictures ================= */
+(function () {
+  'use strict';
+
+  /* ---- Example 1: the bowl, one figure state per step ---- */
+  var bowl = function (t) { return (t - 3) * (t - 3); };
+  var svgA = V.$('#ws1-svg');
+  var PA = V.plot(svgA, { w: 320, h: 230, m: { t: 18, r: 12, b: 34, l: 36 }, x: [-0.5, 6.5], y: [0, 10] });
+  V.axes(PA.layer('axes', true), PA.xs, PA.ys, { xTicks: 7, yTicks: 5, xLabel: 'θ', yLabel: 'L(θ)' });
+  V.svg('path', { 'class': 'curve s-blue', d: V.fnPath(bowl, PA.xs, PA.ys, -0.5, 6.5, 200) }, PA.layer('curve'));
+  var tanA = V.svg('line', { 'class': 'curve thin s-violet' }, PA.layer('tan'));
+  var trailA = PA.layer('trail');
+  var ballA = V.svg('circle', { r: 7, 'class': 'f-accent' }, PA.layer('ball'));
+  // what the figure shows after each step: visited positions, and whether to draw the tangent
+  var POS = [0, 1.5, 2.25, 2.625, 2.8125];
+  var theta9 = 3 - 3 * Math.pow(0.5, 9);
+  var STATE_A = [
+    { pts: [0], tan: false },
+    { pts: [0], tan: true },
+    { pts: [0, 1.5], tan: false },
+    { pts: POS.slice(0, 3), tan: false },
+    { pts: POS.slice(0, 4), tan: false },
+    { pts: POS, tan: false },
+    { pts: POS.concat([theta9]), tan: false }
+  ];
+  function drawA(i) {
+    var st = STATE_A[i], pts = st.pts, cur = pts[pts.length - 1];
+    V.clear(trailA);
+    for (var j = 0; j < pts.length - 1; j++) {
+      V.svg('line', { x1: PA.xs(pts[j]), y1: PA.ys(bowl(pts[j])), x2: PA.xs(pts[j + 1]), y2: PA.ys(bowl(pts[j + 1])), 'class': 'curve thin dashed s-accent' }, trailA);
+      V.svg('circle', { cx: PA.xs(pts[j]), cy: PA.ys(bowl(pts[j])), r: 4, 'class': 'f-muted' }, trailA);
+    }
+    V.attr(ballA, { cx: PA.xs(cur), cy: PA.ys(bowl(cur)) });
+    if (st.tan) {
+      var s = 2 * (cur - 3), a = cur - 0.9, b = cur + 0.9;
+      V.attr(tanA, { x1: PA.xs(a), y1: PA.ys(bowl(cur) + s * (a - cur)), x2: PA.xs(b), y2: PA.ys(bowl(cur) + s * (b - cur)), visibility: null });
+    } else V.attr(tanA, { visibility: 'hidden' });
+    V.text('#ws1-cap', 'θ = ' + V.num(cur, 4) + ', loss = ' + V.num(bowl(cur), 4) + (st.tan ? ', slope = ' + V.fmt(2 * (cur - 3), 0) : ''));
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Example 2: one gradient step for a straight line ---- */
+  var DX = [1, 2, 3], DY = [2, 4, 5];
+  var svgB = V.$('#ws2-svg');
+  var PB = V.plot(svgB, { w: 320, h: 230, m: { t: 18, r: 12, b: 34, l: 36 }, x: [0, 4], y: [-0.5, 6.5] });
+  V.axes(PB.layer('axes', true), PB.xs, PB.ys, { xTicks: 4, yTicks: 6, xLabel: 'x', yLabel: 'y' });
+  var ghostB = V.svg('line', { 'class': 'curve thin dashed s-line' }, PB.layer('ghost'));
+  var resB = PB.layer('res');
+  var lineB = V.svg('line', { 'class': 'curve s-accent' }, PB.layer('line'));
+  var dotsB = PB.layer('dots');
+  DX.forEach(function (x, i) { V.svg('circle', { cx: PB.xs(x), cy: PB.ys(DY[i]), r: 5, 'class': 'f-blue' }, dotsB); });
+  // gradient step computed here, so the figure always matches the text
+  var th0 = [0, 0], n = DX.length;
+  var err0 = DX.map(function (x, i) { return th0[0] + th0[1] * x - DY[i]; });
+  var grad = [V.sum(err0) * 2 / n, V.sum(err0.map(function (e, i) { return e * DX[i]; })) * 2 / n];
+  var th1 = [th0[0] - 0.1 * grad[0], th0[1] - 0.1 * grad[1]];
+  function mse(th) { return V.mean(DX.map(function (x, i) { var e = th[0] + th[1] * x - DY[i]; return e * e; })); }
+  function setLine(el, th) { V.attr(el, { x1: PB.xs(0), y1: PB.ys(th[0]), x2: PB.xs(4), y2: PB.ys(th[0] + 4 * th[1]) }); }
+  function drawB(i) {
+    var th = i >= 5 ? th1 : th0;
+    setLine(lineB, th);
+    if (i >= 5) { setLine(ghostB, th0); V.attr(ghostB, { visibility: null }); } else V.attr(ghostB, { visibility: 'hidden' });
+    V.clear(resB);
+    if (i >= 1 && i !== 5) {
+      DX.forEach(function (x, k) {
+        V.svg('line', { x1: PB.xs(x), x2: PB.xs(x), y1: PB.ys(th[0] + th[1] * x), y2: PB.ys(DY[k]), 'class': 'curve thin s-red' }, resB);
+      });
+    }
+    V.text('#ws2-cap', 'Line: ŷ = ' + V.fmt(th[0], 3) + ' + ' + V.fmt(th[1], 3) + 'x, loss = ' + V.num(mse(th), 3));
+  }
+  V.stepper('#ws2', { onStep: drawB });
+
+  /* ---- Mistake picture 1: settle vs blow up on the bowl ---- */
+  function gdPath(eta, start, k) { var p = [start], t = start; for (var j = 0; j < k; j++) { t = t - eta * 2 * (t - 3); p.push(t); } return p; }
+  var svgM1 = V.$('#mk1-svg');
+  V.attr(svgM1, { viewBox: '0 0 420 150' });
+  [{ eta: 0.25, ox: 0 }, { eta: 1.05, ox: 214 }].forEach(function (c) {
+    var g = V.svg('g', { transform: 'translate(' + c.ox + ',0)' }, svgM1);
+    var xs = V.scale([-2, 8], [8, 198]), ys = V.scale([0, 30], [140, 10]);
+    V.svg('path', { 'class': 'curve thin s-blue', d: V.fnPath(bowl, xs, ys, -2, 8, 120, 0, 30) }, g);
+    var p = gdPath(c.eta, 0, 4).map(function (t) { return [xs(t), ys(Math.min(bowl(t), 30))]; });
+    V.svg('path', { 'class': 'curve thin dashed s-accent', d: V.path(p) }, g);
+    p.forEach(function (q, j) { V.svg('circle', { cx: q[0], cy: q[1], r: j === p.length - 1 ? 5 : 3, 'class': j === p.length - 1 ? 'f-accent' : 'f-muted' }, g); });
+    V.svg('text', { x: 103, y: 22, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'η = ' + c.eta }, g);
+  });
+
+  /* ---- Mistake picture 3: two starts, two valleys ---- */
+  var two = function (t) { return Math.pow(t * t - 1, 2) + 0.3 * t; };
+  var dTwo = function (t) { return 4 * t * (t * t - 1) + 0.3; };
+  var svgM3 = V.$('#mk3-svg');
+  V.attr(svgM3, { viewBox: '0 0 420 184' });
+  var xs3 = V.scale([-1.5, 1.5], [10, 410]), ys3 = V.scale([-0.4, 2.2], [150, 10]);
+  V.svg('path', { 'class': 'curve thin s-blue', d: V.fnPath(two, xs3, ys3, -1.5, 1.5, 200, -0.4, 2.2) }, svgM3);
+  [0.05, 0.10].forEach(function (s, j) {
+    var t = s, pts = [];
+    for (var k = 0; k < 400; k++) { if (k % 4 === 0) pts.push([xs3(t), ys3(two(t))]); t -= 0.05 * dTwo(t); }
+    pts.push([xs3(t), ys3(two(t))]);
+    V.svg('path', { 'class': 'curve thin dashed ' + (j ? 's-muted' : 's-accent'), d: V.path(pts) }, svgM3);
+    V.svg('circle', { cx: xs3(s), cy: ys3(two(s)), r: 4, 'class': 'f-surface s-ink2' }, svgM3);
+    V.svg('circle', { cx: xs3(t), cy: ys3(two(t)), r: 5, 'class': j ? 'f-muted' : 'f-accent' }, svgM3);
+    V.svg('text', { x: xs3(t), y: ys3(two(t)) + 22, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'start ' + V.fmt(s, 2) + ' → ' + V.fmt(t, 3) }, svgM3);
+  });
+})();
+</script>
+</body>
+</html>

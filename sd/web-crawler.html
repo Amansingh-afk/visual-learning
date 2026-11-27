@@ -1,0 +1,705 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web crawler · System design</title>
+<meta name="description" content="Design a web crawler, answered as you would say it in a 45-minute system design interview: the URL frontier with priority and per-host politeness, robots.txt, URL and content deduplication with Bloom filters and SimHash, recrawl scheduling and trade-offs.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Web crawler</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · HLD question 14 of 16</p>
+  <h1>Design a web crawler</h1>
+  <p class="big-idea">A loop (fetch, parse, find links, fetch again) whose real design lives in one component: <em>the URL frontier, which decides what to fetch next and when each host may be hit again</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: mid to senior</span><span>Uses: <a href="messaging.html">queues</a>, <a href="sharding.html">partitioning</a>, <a href="back-of-envelope.html">estimation</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a web crawler that collects billions of pages for a search engine and keeps them fresh.</p>
+    <p class="sd-q-meta">Easy to draw as a loop; the depth is politeness, deduplication and prioritising an infinite web.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Can you design a frontier that balances priority (fetch important pages first) and politeness (never hammer one host)?</li>
+      <li>Do you handle the web's hostility: duplicates, spider traps, robots.txt, slow and broken servers?</li>
+      <li>Can you partition the work across machines without coordination on every URL?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before I draw anything, let me fix the purpose, because a crawler for search, for an archive and for price monitoring are different. I'll assume <strong>a general search engine</strong>.</p>
+      <ul class="req">
+        <li><b>F1</b> Start from seed URLs, fetch pages, extract links, and keep discovering.</li>
+        <li><b>F2</b> Store the raw HTML and metadata for the indexing pipeline.</li>
+        <li><b>F3</b> Revisit pages: news sites often, static pages rarely.</li>
+        <li><b>F4</b> HTML only for now.</li>
+        <li class="out"><b>—</b> Out of scope: indexing and ranking, rendering JavaScript-heavy pages (a separate headless-browser tier), images and video.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> Scale: <strong>4 billion pages a month</strong>, growing.</li>
+        <li><b>N2</b> <span class="hl">Politeness: never overload a site</span>; obey robots.txt and crawl-delay; identify ourselves.</li>
+        <li><b>N3</b> Robustness: survive malformed HTML, slow servers, spider traps and duplicates.</li>
+        <li><b>N4</b> Freshness: important, fast-changing pages are refetched within hours.</li>
+        <li><b>N5</b> Extensible: new content types and processing steps plug in later.</li>
+      </ul>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+  <ul>
+    <li><b>Why say this</b>Politeness is the requirement that shapes the frontier; say it with emphasis.</li>
+    <li><b>Draw now</b>Requirements; circle N2 and N4.</li>
+    <li><b>Seniority signal</b>Naming JavaScript rendering as a separate, expensive tier.</li>
+    <li><b>Common mistake</b>"BFS from seeds with a queue" and nothing about politeness or freshness.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Let me size fetch rate, bandwidth, storage and the "seen URLs" set.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Assumptions: 30-day month. ≈ 100 KB of HTML per page, 4:1 compression in storage. ≈ 50 links per page. 20 billion known URLs, Bloom filter at 1% false positives. Each host fetched at most once every 2 s. Average fetch takes about 1 s.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Fetch rate</td><td>4 × 10<sup>9</sup> ÷ (30 × 86,400 s)</td><td>≈ 1,540 pages/s</td></tr>
+            <tr><td>Download bandwidth</td><td>1,543 × 100 KB</td><td>≈ 154 MB/s ≈ 1.2 Gbps</td></tr>
+            <tr><td>Storage per month</td><td>4 × 10<sup>9</sup> × 100 KB ÷ 4</td><td>100 TB (400 TB raw)</td></tr>
+            <tr class="total"><td>Storage per year</td><td>100 TB × 12</td><td>1.2 PB</td></tr>
+            <tr><td>Links discovered</td><td>1,543 × 50</td><td>≈ 77,000 /s to dedupe</td></tr>
+            <tr><td>Bloom filter</td><td>−n ln p ÷ (ln 2)<sup>2</sup>, n = 2 × 10<sup>10</sup>, p = 0.01</td><td>≈ 24 GB, 7 hashes</td></tr>
+            <tr><td>Hosts busy at once</td><td>1,543 /s × 2 s per host</td><td>≥ 3,100 hosts in rotation</td></tr>
+            <tr><td>Open connections</td><td>1,543 /s × 1 s</td><td>≈ 1,500 in flight</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The bandwidth and fetch rate are moderate: a few dozen machines with async I/O. Two numbers matter more. <strong>77,000 discovered links a second</strong> must be checked against 20 billion known URLs, which is why I'll use a 24 GB Bloom filter in memory, partitioned across nodes, before touching the URL database. And politeness means at least <strong>3,100 different hosts</strong> must be in rotation at any moment, so the frontier must spread work across hosts, not just pop a queue.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+  <ul>
+    <li><b>Why say this</b>The Bloom filter size and the "3,100 hosts in rotation" number both drive the frontier design.</li>
+    <li><b>Draw now</b>The table; box "77k links/s" and "≥ 3,100 hosts".</li>
+    <li><b>Seniority signal</b>Computing the Bloom filter size from the formula instead of guessing.</li>
+    <li><b>Common mistake</b>Sizing only storage and forgetting that dedupe and politeness are the real limits.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The contracts that matter</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>A crawler has no public API, so the contracts worth writing down are between our components and with the web servers we visit. The important one is how we fetch: honour robots.txt, identify ourselves, and use <strong>conditional GETs</strong>, so a refetch of an unchanged page costs a 304 and a few hundred bytes.</p>
+<figure class="sd-code" data-lang="http">
+  <figcaption>Internal frontier call, robots.txt, and a conditional refetch</figcaption>
+  <pre><code>// The crawler has no public API; these are its internal contracts.
+
+POST /internal/frontier/urls                       // parser -&gt; frontier (batched)
+{ "urls": [ { "url": "https://shop.example/p/1", "priority": 1, "discovered_from": "https://shop.example/" } ] }
+
+GET https://shop.example/robots.txt                // fetched once a day per host, cached
+User-agent: *
+Disallow: /cart
+Crawl-delay: 2
+
+GET https://shop.example/p/1                       // conditional refetch: 304 costs almost nothing
+User-Agent: ExampleBot/2.1 (+https://crawler.example/about)
+If-None-Match: "a41f9c"
+If-Modified-Since: Mon, 23 Nov 2026 10:00:00 GMT
+Accept-Encoding: gzip, br
+
+HTTP/1.1 304 Not Modified</code></pre>
+</figure>
+      <p>Downstream, each fetched page is one message on Kafka: URL, fetch time, status, headers, and a pointer to the body in object storage. The indexer, the link extractor and anything we add later (N5) are independent consumer groups.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+  <ul>
+    <li><b>Why say this</b>Shows you know how polite, efficient crawling works on the wire.</li>
+    <li><b>Draw now</b>A tiny robots.txt and the If-None-Match header.</li>
+    <li><b>Seniority signal</b>Conditional GETs to make refreshes cheap; a real User-Agent with a contact URL.</li>
+    <li><b>Common mistake</b>Inventing a REST API for a system that doesn't have users.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Schema and the choice of store</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Three kinds of state. <strong>URL state</strong>: tens of billions of rows, written constantly, read by key: a wide-column store such as Bigtable or Cassandra, partitioned by <strong>host</strong>. <strong>Host state</strong>: robots rules, crawl delay, DNS answer, error streak. <strong>Page bodies</strong>: compressed WARC files in object storage.</p>
+<figure class="sd-code" data-lang="sql">
+  <figcaption>URL and host state (logical schema)</figcaption>
+  <pre><code>-- URL state: one row per known URL, in a wide-column store (Bigtable / Cassandra / RocksDB shards),
+-- partitioned by hash(host) so one crawler node owns a host and its politeness.
+CREATE TABLE urls (
+  host_hash      BIGINT       NOT NULL,     -- partition key
+  url_hash       BINARY(16)   NOT NULL,     -- MD5 of the normalised URL
+  url            TEXT         NOT NULL,
+  status         VARCHAR(10)  NOT NULL,     -- QUEUED | FETCHED | ERROR | BLOCKED (robots) | GONE
+  last_fetch     TIMESTAMP,
+  next_fetch     TIMESTAMP,                 -- set by the recrawl scheduler from the change rate
+  etag           VARCHAR(128),
+  content_hash   BINARY(8),                 -- SimHash of the last version
+  change_rate    REAL,                      -- estimated changes per day
+  priority       REAL,                      -- link-based importance, freshness need
+  PRIMARY KEY (host_hash, url_hash)
+);
+
+CREATE TABLE hosts (
+  host           VARCHAR(255) PRIMARY KEY,
+  robots_txt     TEXT,
+  robots_fetched TIMESTAMP,
+  crawl_delay_s  REAL         NOT NULL DEFAULT 1.0,
+  ip             VARBINARY(16),             -- cached DNS answer
+  error_streak   INT          NOT NULL DEFAULT 0   -- back off hosts that keep failing
+);
+
+-- Page bodies are not here: they go to object storage as WARC files (zstd),
+-- keyed by (url_hash, fetch_time); the urls row points at the latest one.</code></pre>
+</figure>
+      <p>Partitioning by host is the key choice. The crawler node that owns a host owns all its URLs, its robots.txt and its politeness timer, so politeness needs <strong>no cross-node coordination</strong>. The cost: a huge site lands on one node, so very large hosts get split by URL prefix across a few nodes, each with a share of the host's rate.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+  <ul>
+    <li><b>Why say this</b>Partition by host is what makes politeness local and cheap.</li>
+    <li><b>Draw now</b>urls (host_hash, url_hash) and hosts tables, with "partition = host" written above.</li>
+    <li><b>Seniority signal</b>Storing change_rate and next_fetch per URL for the recrawl scheduler.</li>
+    <li><b>Common mistake</b>Partitioning URLs by hash(url), which scatters one host across every node and makes politeness a distributed lock.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>The crawler is a loop. I'll draw it clockwise: frontier, fetch, store, parse, filter, and back into the frontier.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Web crawler: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 440" role="img" aria-label="Seed URLs enter the URL frontier, which hands URLs to async fetchers. Fetchers use a DNS and robots.txt cache and download pages from the web. Fetched pages go to Kafka and to a content store. A parser consumes them, checks content near-duplicates with a SimHash index, and sends extracted links through a URL filter and a seen-URL Bloom filter; new URLs go back into the frontier. A recrawl scheduler re-queues known URLs by their change rate, and every component is partitioned by host across crawler nodes.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 60)"><rect width="104" height="48" rx="6"/><text class="sd-t" x="52" y="21">Seed URLs</text><text class="sd-ts" x="52" y="37">curated lists</text></g>
+        <g class="sd-svc focal" transform="translate(160 56)"><rect width="144" height="56" rx="6"/><text class="sd-t" x="72" y="25">URL frontier</text><text class="sd-ts" x="72" y="42">priority · politeness</text></g>
+        <path class="sd-arrow" d="M120 84 H160"/>
+      </g>
+      <g data-step="2">
+        <g class="sd-svc" transform="translate(384 56)"><rect width="136" height="56" rx="6"/><text class="sd-t" x="68" y="25">Fetchers</text><text class="sd-ts" x="68" y="42">async HTTP · many</text></g>
+        <g class="sd-cache" transform="translate(384 168)"><rect width="136" height="48" rx="6"/><text class="sd-t" x="68" y="21">DNS + robots</text><text class="sd-ts" x="68" y="37">cached per host</text></g>
+        <g class="sd-ext" transform="translate(608 56)"><rect width="120" height="56" rx="6"/><text class="sd-t" x="60" y="25">The web</text><text class="sd-ts" x="60" y="42">billions of hosts</text></g>
+        <path class="sd-arrow focal" d="M304 84 H384"/>
+        <path class="sd-arrow" d="M440 112 V168"/>
+        <path class="sd-arrow focal both" d="M520 76 H608"/>
+        <text class="sd-elabel mid" x="564" y="68">GET</text>
+        <g class="sd-num" transform="translate(344 72)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(428 140)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(564 88)"><circle r="9"/><text>3</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-queue" transform="translate(608 176)"><rect width="128" height="44" rx="6"/><line x1="100" y1="8" x2="100" y2="36"/><line x1="110" y1="8" x2="110" y2="36"/><line x1="120" y1="8" x2="120" y2="36"/><text class="sd-t" x="50" y="20">Kafka</text><text class="sd-ts" x="50" y="35">pages.fetched</text></g>
+        <g class="sd-store" transform="translate(760 150)"><path d="M0 12 V84 A52 12 0 0 0 104 84 V12"/><ellipse cx="52" cy="12" rx="52" ry="12"/><text class="sd-t" x="52" y="50">Content</text><text class="sd-ts" x="52" y="66">S3 · WARC</text><text class="sd-ts" x="52" y="80">zstd</text></g>
+        <path class="sd-arrow async" d="M520 100 H560 V198 H608"/>
+        <path class="sd-arrow" d="M736 198 H760"/>
+      </g>
+      <g data-step="4">
+        <g class="sd-svc" transform="translate(608 296)"><rect width="128" height="52" rx="6"/><text class="sd-t" x="64" y="23">Parser</text><text class="sd-ts" x="64" y="40">links · text</text></g>
+        <g class="sd-cache" transform="translate(760 296)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">SimHash</text><text class="sd-ts" x="52" y="40">near-dupes</text></g>
+        <g class="sd-svc" transform="translate(384 296)"><rect width="136" height="52" rx="6"/><text class="sd-t" x="68" y="23">URL filter</text><text class="sd-ts" x="68" y="40">normalise · traps</text></g>
+        <g class="sd-cache" transform="translate(160 296)"><rect width="144" height="52" rx="6"/><text class="sd-t" x="72" y="23">Seen-URL filter</text><text class="sd-ts" x="72" y="40">Bloom 24 GB + KV</text></g>
+        <path class="sd-arrow" d="M672 220 V296"/>
+        <path class="sd-arrow" d="M736 322 H760"/>
+        <path class="sd-arrow" d="M608 322 H520"/>
+        <path class="sd-arrow" d="M384 322 H304"/>
+        <path class="sd-arrow focal" d="M232 296 V112"/>
+        <text class="sd-elabel start" x="240" y="208">new URLs only</text>
+        <g class="sd-num" transform="translate(660 258)"><circle r="9"/><text>4</text></g>
+        <g class="sd-num" transform="translate(748 336)"><circle r="9"/><text>5</text></g>
+        <g class="sd-num" transform="translate(564 310)"><circle r="9"/><text>6</text></g>
+        <g class="sd-num" transform="translate(344 310)"><circle r="9"/><text>7</text></g>
+        <g class="sd-num" transform="translate(220 240)"><circle r="9"/><text>8</text></g>
+      </g>
+      <g data-step="5">
+        <g class="sd-svc" transform="translate(16 176)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Recrawl</text><text class="sd-ts" x="60" y="40">by change rate</text></g>
+        <path class="sd-arrow" d="M136 202 H184 V112"/>
+        <g class="sd-zone" transform="translate(148 20)"><rect width="728" height="344" rx="8"/><text x="10" y="18">One crawler node: owns a consistent-hash range of hosts</text></g>
+        <g class="sd-note" transform="translate(160 392)"><rect width="360" height="22" rx="3"/><text x="8" y="15">links for hosts owned by other nodes are forwarded in batches</text></g>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Frontier"><b>Frontier.</b> Seed URLs enter the frontier, which decides what to fetch next (priority) and when each host may be fetched again (politeness).</li>
+      <li data-title="Fetch"><b>Fetch.</b> (1) Fetchers take URLs whose host is ready. (2) They resolve DNS and check robots.txt from a per-host cache, because a DNS lookup can take longer than the fetch. (3) They download with async I/O, thousands of connections per box, with timeouts and a size cap.</li>
+      <li data-title="Store"><b>Store.</b> Each response is compressed into WARC files in object storage and announced on Kafka, so the indexer and the parser consume independently.</li>
+      <li data-title="Parse and loop back"><b>Parse and loop back.</b> (4) The parser extracts text and links. (5) A SimHash check drops near-duplicate pages. (6) Links are normalised and filtered for traps. (7) The seen-URL Bloom filter drops known URLs. (8) Only new URLs go back into the frontier.</li>
+      <li data-title="Recrawl and partitioning"><b>Recrawl and partitioning.</b> A scheduler re-queues known URLs when they're due, based on how often they change. Everything inside the dashed box runs per node, and each node owns a slice of hosts.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync</li><li><i class="async"></i>async</li><li><i class="focal"></i>the crawl loop</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>With the numbers: 1,540 fetches a second across, say, 20 nodes is about 77 per node per second, with around 75 connections open on each. That's light; the frontier, not the fetcher, is the interesting component. Discovered links are routed to the node that owns their host, batched every second or so, so cross-node traffic is a few large messages rather than 77,000 small ones.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+  <ul>
+    <li><b>Why say this</b>The loop plus "partitioned by host" covers scale; the numbers show it's not a big fleet.</li>
+    <li><b>Draw now</b>Clockwise loop, numbered 1-8; then the dashed node boundary.</li>
+    <li><b>Seniority signal</b>DNS caching, size caps and timeouts on fetch; link routing to the owning node in batches.</li>
+    <li><b>Common mistake</b>A central queue that every fetcher pulls from, with no notion of hosts.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The hard parts are <strong>the frontier</strong>, <strong>deduplication</strong>, and <strong>freshness and traps</strong>. The frontier first.</p>
+      <h3>Deep dive A: the URL frontier</h3>
+      <p>I'd use the design from the Mercator crawler. Two layers of queues:</p>
+      <ul>
+        <li><strong>Front queues</strong> by priority: say 3 to 10 levels, based on link importance (a PageRank-like score) and freshness need. A biased random pick takes from higher-priority queues more often without starving the rest.</li>
+        <li><strong>Back queues</strong>: one per host, a few hundred to a few thousand per node. A URL moves from a front queue to its host's back queue.</li>
+        <li>A <strong>min-heap</strong> keyed by "earliest time this host may be fetched again". A fetcher pops the top host only if its time has come, takes one URL, and pushes the host back with time = now + delay.</li>
+      </ul>
+      <p>The delay is the larger of robots.txt's crawl-delay and an <strong>adaptive</strong> delay of about 10 times the host's last response time, so a struggling server automatically gets fewer requests.</p>
+      <p class="stage">The politeness core: a host is only popped when its next allowed time has come. (about 22 lines: per-host queues and a heap of next-allowed times.)</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard: <code>frontier_core.py</code> · runnable</figcaption>
+        <pre><code>import heapq
+import time
+from collections import deque
+
+
+class Frontier:
+    """Per-host FIFO queues plus a min-heap of (next allowed fetch time, host)."""
+
+    def __init__(self, delay_s=1.0):
+        self.queues, self.heap, self.delay = {}, [], delay_s
+
+    def add(self, host, url):
+        if host not in self.queues:
+            self.queues[host] = deque()
+            heapq.heappush(self.heap, (0.0, host))      # a new host may be fetched at once
+        self.queues[host].append(url)
+
+    def pop(self, now=None):
+        now = time.monotonic() if now is None else now
+        while self.heap and self.heap[0][0] &lt;= now:
+            _, host = heapq.heappop(self.heap)
+            q = self.queues[host]
+            if q:
+                heapq.heappush(self.heap, (now + self.delay, host))   # politeness gap
+                return q.popleft()
+            del self.queues[host]                        # drained: forget the host
+        return None                                      # nothing is due yet
+
+
+if __name__ == "__main__":
+    f = Frontier(delay_s=1.0)
+    for u in ("a.example/1", "a.example/2"):
+        f.add("a.example", u)
+    f.add("b.example", "b.example/1")
+    got = [f.pop(now=0.0), f.pop(now=0.0), f.pop(now=0.0)]
+    assert sorted(got[:2]) == ["a.example/1", "b.example/1"] and got[2] is None
+    assert f.pop(now=1.0) == "a.example/2"</code></pre>
+      </figure>
+<figure class="sd-code" data-lang="python" data-collapse="36">
+  <figcaption>frontier.py · runnable: <code>python3 frontier.py</code> (3 hosts, one slow; checks no host is hit inside its delay)</figcaption>
+  <pre><code>"""Mercator-style URL frontier: priority front queues, one back queue per host, a politeness heap."""
+from __future__ import annotations
+
+import heapq
+import random
+from collections import deque
+from urllib.parse import urlsplit
+
+DEFAULT_DELAY_S = 1.0
+
+
+class Frontier:
+    def __init__(self, priorities: int = 3, back_queues: int = 64, seed: int = 0) -&gt; None:
+        self.front: list[deque[str]] = [deque() for _ in range(priorities)]   # 0 = most important
+        self.back: dict[str, deque[str]] = {}           # host -&gt; its URLs, at most `back_queues` hosts
+        self.max_back = back_queues
+        self.heap: list[tuple[float, str]] = []         # (earliest next fetch, host)
+        self.delay: dict[str, float] = {}               # per-host delay: robots crawl-delay or adaptive
+        self.rng = random.Random(seed)
+
+    def add(self, url: str, priority: int) -&gt; None:
+        self.front[priority].append(url)
+
+    def _pull_front(self) -&gt; str | None:
+        """Biased pick: higher-priority queues are chosen more often, lower ones never starve."""
+        weights = [2 ** (len(self.front) - i) if q else 0 for i, q in enumerate(self.front)]
+        if not any(weights):
+            return None
+        q = self.rng.choices(self.front, weights=weights)[0]
+        return q.popleft()
+
+    def _refill(self, now: float) -&gt; None:
+        while len(self.back) &lt; self.max_back:
+            url = self._pull_front()
+            if url is None:
+                return
+            host = urlsplit(url).hostname or ""
+            if host in self.back:
+                self.back[host].append(url)               # host already has a queue: join it
+            else:
+                self.back[host] = deque([url])
+                heapq.heappush(self.heap, (now, host))
+
+    def next_url(self, now: float) -&gt; str | None:
+        """Return a URL whose host may be fetched now, or None if every host is still cooling down."""
+        self._refill(now)
+        if not self.heap or self.heap[0][0] &gt; now:
+            return None
+        ready_at, host = heapq.heappop(self.heap)
+        url = self.back[host].popleft()
+        if self.back[host]:
+            heapq.heappush(self.heap, (now + self.delay.get(host, DEFAULT_DELAY_S), host))
+        else:
+            del self.back[host]                           # frees a slot for a new host
+        return url
+
+    def record_fetch(self, host: str, seconds: float) -&gt; None:
+        """Adaptive politeness: wait 10x the last response time, at least the default."""
+        self.delay[host] = max(DEFAULT_DELAY_S, 10 * seconds)
+
+
+if __name__ == "__main__":
+    f = Frontier(back_queues=8)
+    for i in range(5):
+        f.add(f"https://news.example/a/{i}", priority=0)
+        f.add(f"https://shop.example/p/{i}", priority=1)
+        f.add(f"https://blog.example/post/{i}", priority=2)
+    f.record_fetch("shop.example", 0.4)                   # slow host: 4 s between fetches
+
+    last: dict[str, float] = {}
+    fetched: list[tuple[float, str]] = []
+    now = 0.0
+    while len(fetched) &lt; 15 and now &lt; 60:
+        url = f.next_url(now)
+        if url is None:
+            now += 0.1                                    # all hosts cooling down: wait a tick
+            continue
+        host = urlsplit(url).hostname
+        gap = now - last.get(host, -1e9)
+        assert gap &gt;= f.delay.get(host, DEFAULT_DELAY_S) - 1e-9, f"impolite to {host}"
+        last[host] = now
+        fetched.append((round(now, 1), url))
+    assert len(fetched) == 15
+    shop = [t for t, u in fetched if "shop" in u]
+    assert all(b - a &gt;= 4.0 - 1e-9 for a, b in zip(shop, shop[1:])), "slow host gets a longer delay"
+    print(fetched[:6])
+    print(f"ok: 15 URLs over {now:.1f} s, never two hits to one host inside its delay")</code></pre>
+</figure>
+      <p>In production, the queues live on local disk (RocksDB) with in-memory buffers at the head and tail, since a node holds hundreds of millions of queued URLs. Nodes checkpoint them so a restart resumes rather than re-crawls.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 25-31</span></p>
+  <ul>
+    <li><b>Why say this</b>Front queues for priority, back queues plus a heap for politeness is the textbook answer, and it's what interviewers hope to hear.</li>
+    <li><b>Draw now</b>Three front queues → router → per-host back queues → heap of (next time, host).</li>
+    <li><b>Seniority signal</b>Adaptive delay from response time; disk-backed queues.</li>
+    <li><b>Common mistake</b>One FIFO queue plus "sleep 1 second between requests", which serialises the whole crawler.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: two kinds of duplicate</h3>
+      <p><strong>Duplicate URLs</strong>: the same page under many spellings. First I normalise: lower-case scheme and host, drop the fragment, the default port and tracking parameters, sort query parameters. Then a <strong>Bloom filter</strong> answers "seen before?" in memory. It never gives a false negative; at 1% false positives we skip 1 in 100 new URLs by mistake, which is acceptable for a crawl that comes round again. A positive goes to the URL table only when we need certainty.</p>
+      <p><strong>Duplicate content</strong>: about a third of the web is near-copies (mirrors, printer versions, session ids). An exact hash catches only identical bytes. <strong>SimHash</strong> gives similar documents 64-bit fingerprints that differ in a few bits, so "near-duplicate" means Hamming distance of 3 or less. Finding all fingerprints within 3 bits uses the trick of splitting the 64 bits into blocks and indexing each block, so any match within 3 bits shares at least one block exactly.</p>
+<figure class="sd-code" data-lang="python" data-collapse="36">
+  <figcaption>dedupe.py · runnable: <code>python3 dedupe.py</code> (normalisation, Bloom filter false-positive rate, SimHash distances)</figcaption>
+  <pre><code>"""Two kinds of duplicate: URLs seen before (normalise + Bloom filter) and near-identical pages (SimHash)."""
+from __future__ import annotations
+
+import hashlib
+import math
+import random
+import re
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+TRACKING = {"utm_source", "utm_medium", "utm_campaign", "gclid", "fbclid"}
+
+
+def normalise(url: str) -&gt; str:
+    """Same page, one spelling: lower-case scheme/host, drop default port, fragment, tracking params."""
+    s = urlsplit(url.strip())
+    host = (s.hostname or "").lower()
+    if s.port and not ((s.scheme == "http" and s.port == 80) or (s.scheme == "https" and s.port == 443)):
+        host = f"{host}:{s.port}"
+    query = urlencode(sorted((k, v) for k, v in parse_qsl(s.query) if k not in TRACKING))
+    return urlunsplit((s.scheme.lower(), host, s.path or "/", query, ""))
+
+
+class Bloom:
+    """No false negatives; false positives at rate p. 20 B URLs at 1% needs ≈ 24 GB and 7 hashes."""
+
+    def __init__(self, n: int, p: float) -&gt; None:
+        self.m = math.ceil(-n * math.log(p) / math.log(2) ** 2)
+        self.k = max(1, round(self.m / n * math.log(2)))
+        self.bits = bytearray((self.m + 7) // 8)
+
+    def _positions(self, item: str):
+        d = hashlib.blake2b(item.encode(), digest_size=16).digest()
+        h1, h2 = int.from_bytes(d[:8], "big"), int.from_bytes(d[8:], "big")
+        return ((h1 + i * h2) % self.m for i in range(self.k))      # double hashing
+
+    def add(self, item: str) -&gt; None:
+        for p in self._positions(item):
+            self.bits[p &gt;&gt; 3] |= 1 &lt;&lt; (p &amp; 7)
+
+    def __contains__(self, item: str) -&gt; bool:
+        return all(self.bits[p &gt;&gt; 3] &amp; (1 &lt;&lt; (p &amp; 7)) for p in self._positions(item))
+
+
+def simhash(text: str, bits: int = 64) -&gt; int:
+    """Similar documents get fingerprints that differ in only a few bits."""
+    words = re.findall(r"\w+", text.lower())
+    shingles = [" ".join(words[i:i + 3]) for i in range(max(1, len(words) - 2))]
+    v = [0] * bits
+    for sh in shingles:
+        h = int.from_bytes(hashlib.blake2b(sh.encode(), digest_size=8).digest(), "big")
+        for b in range(bits):
+            v[b] += 1 if h &gt;&gt; b &amp; 1 else -1
+    return sum(1 &lt;&lt; b for b in range(bits) if v[b] &gt; 0)
+
+
+def hamming(a: int, b: int) -&gt; int:
+    return (a ^ b).bit_count()
+
+
+if __name__ == "__main__":
+    a = normalise("HTTPS://Shop.Example:443/p/1?utm_source=x&amp;b=2&amp;a=1#reviews")
+    assert a == "https://shop.example/p/1?a=1&amp;b=2", a
+
+    seen = Bloom(n=100_000, p=0.01)
+    for i in range(100_000):
+        seen.add(f"https://site.example/page/{i}")
+    assert all(f"https://site.example/page/{i}" in seen for i in range(0, 100_000, 997))
+    fp = sum(f"https://other.example/{i}" in seen for i in range(20_000)) / 20_000
+    assert fp &lt; 0.02, fp
+    print(f"bloom: {seen.m / 8 / 1024:.0f} KiB, k={seen.k}, measured false positives {fp:.2%}")
+
+    rnd = random.Random(3)
+    vocab = "city council budget vote housing transport park school river bridge tax road".split()
+    words = [rnd.choice(vocab) + str(rnd.randrange(50)) for _ in range(600)]   # a 600-word article
+    body = " ".join(words)
+    edited = words[:]
+    edited[100], edited[400] = "Wednesday", "amended"                        # a mirror with small edits
+    mirror = " ".join(edited) + " Copyright 2026 Example Mirror."
+    other = " ".join(rnd.choice(vocab) + str(rnd.randrange(50)) for _ in range(600))
+    d_near, d_far = hamming(simhash(body), simhash(mirror)), hamming(simhash(body), simhash(other))
+    print("simhash distance: near-duplicate", d_near, "| unrelated", d_far)
+    assert d_near &lt;= 3 &lt; d_far, "near-duplicate threshold: 3 bits of 64"
+    print("ok")</code></pre>
+</figure>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 31-35</span></p>
+  <ul>
+    <li><b>Why say this</b>Normalise + Bloom for URLs and SimHash for content cover both duplicate types precisely.</li>
+    <li><b>Draw now</b>Two lanes: "URL → normalise → Bloom" and "page → SimHash → Hamming ≤ 3?".</li>
+    <li><b>Seniority signal</b>Accepting Bloom false positives knowingly, and the block-index trick for SimHash search.</li>
+    <li><b>Common mistake</b>An exact MD5 of the page as the only content check.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: freshness, traps and hostile servers</h3>
+      <ul>
+        <li><strong>Recrawl by change rate.</strong> Each refetch tells us whether the page changed (SimHash or ETag). I estimate a change rate per URL and schedule the next fetch around it, weighted by importance: a news front page every few minutes, a static "about" page every few months. Conditional GETs make no-change refetches nearly free.</li>
+        <li><strong>Spider traps.</strong> Infinite calendars, session ids in URLs, <code>/a/b/a/b/a/b</code> paths. Limits: URL length, path depth, pages per host per day, and a cap on URLs differing only in one query parameter.</li>
+        <li><strong>Hostile or broken servers.</strong> Connect and read timeouts, a maximum body size (for example 10 MB), and a per-host error streak that backs the host off exponentially.</li>
+      </ul>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+  <ul>
+    <li><b>Why say this</b>Freshness is what makes a crawler useful for search; traps are what make naive crawlers die.</li>
+    <li><b>Seniority signal</b>Scheduling by estimated change rate × importance.</li>
+    <li><b>Common mistake</b>Recrawling everything on a fixed cycle.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>What breaks, worst first.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">A node dies</th><td>Its hosts stop being crawled</td><td>Consistent hashing of hosts to nodes; neighbours take its range; frontier checkpoints on shared storage</td></tr>
+            <tr><th scope="row">We overload a site</th><td>Site owner blocks us, reputational harm</td><td>Per-host delay in one place (the owning node), adaptive slowdown, a published contact and opt-out</td></tr>
+            <tr><th scope="row">DNS resolver slow</th><td>Fetchers stall</td><td>Local caching resolvers per node; prefetch DNS when a host enters a back queue</td></tr>
+            <tr><th scope="row">Spider trap</th><td>Millions of junk URLs</td><td>Depth, length and per-host caps; trap detection on URL patterns</td></tr>
+            <tr><th scope="row">Bloom filter lost on restart</th><td>Re-crawl of known URLs</td><td>Snapshot it periodically; rebuild from the URL table if needed</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs: <strong>Bloom filter</strong> instead of exact lookups, trading 1% missed URLs for 24 GB in RAM rather than a database read per link. <strong>Partition by host</strong>, which makes politeness local but puts giant sites on one node. <strong>Breadth vs depth</strong>: priority by importance beats plain BFS because the web is effectively infinite and we'll never finish it.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+  <ul>
+    <li><b>Why say this</b>Every mitigation leans on a choice you made earlier (host partitioning, caches, caps).</li>
+    <li><b>Seniority signal</b>Treating "being a good citizen" as a hard requirement with operational controls.</li>
+    <li><b>Common mistake</b>Ignoring DNS, which is a classic hidden bottleneck for crawlers.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up: 1,540 pages a second through a loop of frontier, fetch, store, parse and filter. The frontier uses priority front queues, per-host back queues and a heap of next-allowed times, with delays from robots.txt and response times. URLs are normalised and checked against a 24 GB Bloom filter; pages are checked for near-duplicates with SimHash. Everything is partitioned by host, so politeness needs no coordination, and a scheduler refetches pages by their change rate with conditional GETs.</p>
+      <p>Next: a JavaScript-rendering tier with headless browsers for pages that need it, sitemaps and change feeds as discovery sources, and a quality model to drop spam before it's stored.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+  <ul>
+    <li><b>Why say this</b>Frontier, dedupe, partitioning, freshness: one sentence each.</li>
+    <li><b>Common mistake</b>Forgetting to restate politeness in the summary; it's the requirement they care about.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How do you crawl pages that need JavaScript?</summary><div class="ans"><p>A separate rendering tier runs headless Chromium. It costs roughly 10 to 100 times a plain fetch, so only pages where the raw HTML is nearly empty or a site is known to need it are sent there, through their own queue with stricter politeness.</p></div></details>
+    <details><summary>Why not BFS?</summary><div class="ans"><p>BFS treats a link farm and a major news site the same, and the web is effectively infinite, so we'd spend most of the budget on junk. Priority from link importance and freshness gets the valuable pages first; BFS is fine within a single site.</p></div></details>
+    <details><summary>How do you add or remove a crawler node?</summary><div class="ans"><p>Hosts map to nodes with consistent hashing, so adding a node moves only about 1/N of hosts. The moving hosts' back queues are handed over from the shared checkpoint, and politeness timers restart conservatively.</p></div></details>
+    <details><summary>How do you handle robots.txt changing?</summary><div class="ans"><p>It's cached per host with a TTL of about a day, refetched on expiry, and applied to every URL before fetching. If robots.txt returns a 5xx, I treat the whole site as disallowed for a while, which is the polite interpretation.</p></div></details>
+    <details><summary>How would you prioritise freshness for news?</summary><div class="ans"><p>Use sitemaps and RSS feeds as change signals, give news hosts a higher front-queue priority, and estimate a short change interval for their section pages. New article URLs found there go straight into the top priority queue.</p></div></details>
+    <details><summary>What's the Bloom filter's false-positive cost here?</summary><div class="ans"><p>At 1%, we wrongly skip about 1 in 100 genuinely new URLs. Important pages are linked from many places and re-discovered, and the URL table still has the truth for recrawls, so the loss is small and bounded.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We put URLs in a queue and workers fetch them."</p><p class="yes">"A Mercator-style frontier: priority front queues, one back queue per host, and a heap of next-allowed fetch times."</p></li>
+    <li><p class="no">"We wait between requests to be polite."</p><p class="yes">"Per-host delay = max(robots crawl-delay, 10 × last response time), enforced by the node that owns the host."</p></li>
+    <li><p class="no">"We keep a set of visited URLs."</p><p class="yes">"Normalise, then a 24 GB Bloom filter for 20 billion URLs at 1% false positives, with the URL table as the exact record."</p></li>
+    <li><p class="no">"We hash pages to find duplicates."</p><p class="yes">"SimHash fingerprints; near-duplicate means Hamming distance ≤ 3 of 64, searched with block indexes."</p></li>
+    <li><p class="no">"We recrawl everything every month."</p><p class="yes">"Refetch by estimated change rate times importance, with conditional GETs so unchanged pages cost a 304."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>4 billion pages a month is about 1,540 fetches a second and 100 TB of compressed HTML a month; the loop is frontier, fetch, store, parse, filter.</li>
+      <li>The frontier has priority front queues and per-host back queues, with a heap of next-allowed times so no host is hit inside its delay.</li>
+      <li>Hosts are partitioned across nodes by consistent hashing, so politeness, robots.txt and DNS caching are all local.</li>
+      <li>URLs are normalised and checked against a 24 GB Bloom filter; pages are checked for near-duplicates with 64-bit SimHash.</li>
+      <li>Pages are refetched by change rate and importance with conditional GETs, and traps are capped by depth, length and per-host budgets.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="payment.html"><small>← Previous</small><span class="title">Design a payment system</span></a>
+  <a class="next" href="proximity.html"><small>Next →</small><span class="title">Design a nearby places service</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

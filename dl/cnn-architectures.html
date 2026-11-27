@@ -1,0 +1,1076 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CNN architectures · Visual DL notes</title>
+<meta name="description" content="From LeNet to ResNet and MobileNet, what each famous CNN fixed; reusing a pretrained network by freezing and fine-tuning; video CNNs; and finding objects with boxes, IoU and NMS.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+  .formula-map > li { min-width: 0; }   /* long formulas scroll inside their card on phones */
+  .card-note { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--paper); font-size: 0.92rem; color: var(--ink-2); min-height: 3.2em; }
+  .card-note strong { color: var(--ink); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="index.html" aria-current="page">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Deep learning &amp; generative AI</a></li>
+    <li aria-current="page">CNN architectures</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Deep learning · Topic 8 of 17 · Vision: convolutional networks</p>
+  <h1>CNN architectures, transfer learning &amp; detection</h1>
+  <p class="big-idea">Each famous CNN is <em>one engineering fix to the one before it</em>: go deeper, use small filters, mix channels cheaply, add shortcuts. Then reuse a trained network for your own task, and teach it to say <em>where</em> things are.</p>
+  <div class="hero-meta"><span>About 35 minutes core, plus optional "Numbers" boxes</span><span>Needs: convolution, pooling and parameter counting (previous topic)</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Think of car design over the years. One model proved engines could be powerful. The next made them simpler. Another made them efficient. Another added a safety feature that let them go much faster. You do not need to memorise every model's parts list. You need to know which problem each one solved.</p>
+  </div>
+  <p>Between 2012 and 2017 a series of networks won, or nearly won, the <span class="t">ImageNet</span> challenge (about 1.2 million images, 1000 classes). Each introduced an idea that is still used:</p>
+  <ul>
+    <li><strong>AlexNet</strong>: CNNs work on big real-world images if you train on GPUs with ReLU and dropout.</li>
+    <li><strong>VGG</strong>: stack many small 3×3 filters; deeper is better.</li>
+    <li><strong>GoogLeNet</strong>: look at several filter sizes at once, and use cheap 1×1 convs to keep it affordable.</li>
+    <li><strong>ResNet</strong>: very deep networks stop learning; add a <span class="t">shortcut</span> so each block learns only a small correction.</li>
+    <li><strong>DenseNet / ResNeXt</strong>: reuse features even more / split a block into many thin parallel paths.</li>
+    <li><strong>MobileNet / EfficientNet</strong>: make it small and fast enough for a phone.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1: timeline ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Explore the family tree</h3>
+    <p>Each circle is a network, in order of year (left to right). Switch the vertical axis between depth (layers) and parameters (millions, log scale). Click a circle, or Tab to it and press Enter, to read what it fixed.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="Timeline of CNN architectures by year, with depth or parameter count on the vertical axis."></svg>
+  </div>
+  <div class="card-note" id="v1-card" aria-live="polite"></div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Selected network</span><span class="v" id="v1-name">—</span></div>
+    <div class="readout"><span class="k">Depth (layers)</span><span class="v" id="v1-depth">—</span></div>
+    <div class="readout accent"><span class="k">Parameters</span><span class="v" id="v1-params">—</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v1-y-label">Vertical axis</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-y-label">
+        <input type="radio" name="v1-y" id="v1-y-depth" value="depth" checked><label for="v1-y-depth">Depth (layers)</label>
+        <input type="radio" name="v1-y" id="v1-y-params" value="params"><label for="v1-y-params">Parameters</label>
+      </div>
+    </div>
+  </div>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Deeper is not bigger.</strong> Switch to parameters. Predict first: does the deepest network have the most parameters? GoogLeNet (22 layers, about 6M) has 23 times fewer than VGG-16 (16 layers, 138M). Most of VGG's sit in one dense layer.</span><button class="btn small" type="button" data-try="params">Set it up</button></li>
+    <li><span><strong>The depth jump.</strong> Open ResNet-50. Skip connections made 50, 152 and even 1000+ layers trainable.</span><button class="btn small" type="button" data-try="resnet">Set it up</button></li>
+    <li><span><strong>Small and fast.</strong> Open MobileNet v2: about 3.4M parameters, built for phones.</span><button class="btn small" type="button" data-try="mobile">Set it up</button></li>
+  </ul>
+  <figcaption>Depth and parameter numbers as usually quoted for each network. MobileNet depths are counted as weight layers. Circle size grows with the parameter count.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-classic">
+  <h2 id="s-classic"><span class="num">02</span>What each one fixed</h2>
+  <p>Read the short story of each network first. The boxes marked "Numbers" hold the layer sizes and parameter sums; open them only if you want the detail.</p>
+  <h3>AlexNet (2012): the start of the boom</h3>
+  <p>AlexNet showed that CNNs beat hand-made features on real photos. Three things made it work: <strong>ReLU</strong> (fast training), <strong>two GPUs</strong> (enough compute) and <strong>dropout</strong> (less overfitting). Random crops and flips of the training images (<strong>data augmentation</strong>) helped too.</p>
+  <details class="more">
+  <summary>Numbers: inside AlexNet, and what an ablation study showed</summary>
+  <p>8 learnable layers (5 conv + 3 fully connected), about 60 million parameters, softmax over 1000 classes. Input 227×227×3; the first conv has 96 filters of 11×11 with stride 4, so (227 − 11)/4 + 1 = 55, giving 55×55×96. It won by a large margin thanks to <strong>ReLU</strong> (trains several times faster than sigmoid or tanh), <strong>GPU training</strong> (split over 2 GPUs, the origin of group convolution), <strong>dropout</strong> (<i>p</i> = 0.5) in the dense layers, <strong>data augmentation</strong> (random crops, flips, "Fancy PCA" colour jitter), overlapping max pooling, and Local Response Normalization (now obsolete). It used SGD + momentum + weight decay.</p>
+  <p>An <span class="t">ablation study</span> removes parts of a model to see how much each matters. Removing the top dense layer (16M parameters) raised error by only 1.1%; removing both FC6 and FC7 (about 50M) by 5.7%; removing the middle conv layers 3 and 4 (only about 1M) by 3.0%; keeping only 4 layers gave 33.5% error, against 18.2% for the full network. <strong>Lesson:</strong> most parameters live in the dense layers, but depth is what matters.</p>
+  </details>
+  <h3>ZFNet (2013)</h3>
+  <p>A tuned AlexNet. It is best known for showing what each layer learns: early layers detect edges and colours; later layers detect object parts.</p>
+  <details class="more">
+  <summary>Numbers: how ZFNet looked inside the network</summary>
+  <p>A tuned AlexNet: conv1 became 7×7 with stride 2 to keep fine detail. Best known for <strong>visualising what layers learn</strong> with a "deconvnet" that projects activations back to pixels, using <span class="t">unpooling</span> with "switches" (remembered max positions). Early layers detect edges and colours; later layers detect object parts.</p>
+  </details>
+  <h3>VGG (2014): simple and deep</h3>
+  <p>VGG uses only small 3×3 filters, stacked deep. Two 3×3 layers see as much as one 5×5 layer, with fewer weights and an extra ReLU. VGG-16 has about 138M parameters, and most of them sit in its first dense layer.</p>
+  <details class="more">
+  <summary>Numbers: VGG layer by layer</summary>
+  <p>Only 3×3 convs (stride 1, padding 1) and 2×2 max pools (stride 2). Channels 64 → 128 → 256 → 512 → 512; sizes 224 → 112 → 56 → 28 → 14 → 7; then 7×7×512 → FC 4096 → FC 4096 → FC 1000. VGG-16 has 13 conv + 3 FC layers and about 138M parameters (VGG-19 about 144M). Why 3×3? Two stacked 3×3 convs see 5×5 and three see 7×7, with fewer weights and more ReLUs: 18<i>C</i><sup>2</sup> vs 25<i>C</i><sup>2</sup> (28% fewer) and 27<i>C</i><sup>2</sup> vs 49<i>C</i><sup>2</sup> (about 45% fewer). The first FC layer alone has 7·7·512·4096 = 102,760,448 ≈ 102.8M of the 138M.</p>
+  </details>
+  <h3>Network in Network: 1×1 convs and Global Average Pooling</h3>
+  <p>A tiny MLP slid over every pixel is exactly a 1×1 convolution. <span class="t">Global Average Pooling</span> replaces the big dense layers at the end: shrinking 7×7×1024 to 1024 numbers costs 51,380,224 weights with an FC layer and 0 with GAP. GAP also works for any image size and overfits less.</p>
+  <h3>GoogLeNet / Inception (2014): several sizes at once</h3>
+  <p>Objects appear at many sizes. So an <span class="t">Inception module</span> runs 1×1, 3×3 and 5×5 filters and a max-pool side by side, and stacks the results. Cheap 1×1 convs shrink the channels first, so GoogLeNet has only about 5–7M parameters. Two <span class="t">auxiliary classifiers</span> in the middle inject extra gradient during training.</p>
+  <details class="more">
+  <summary>Numbers: Inception costs, later versions, and Highway networks</summary>
+  <p>Objects appear at many scales, so an Inception module runs 1×1, 3×3 and 5×5 convs and a 3×3 max-pool <strong>in parallel</strong> and concatenates the results along the channels (padding keeps the sizes equal). <strong>1×1 bottlenecks</strong> keep it cheap: a 5×5 conv 192 → 32 costs 153,600 weights directly, but 192 → 16 (1×1, 3,072) then 16 → 32 (5×5, 12,800) costs 15,872, about 10 times fewer. 22 layers, 9 Inception modules, GAP, only about 5–7M parameters, top-5 error about 6.7%. Two auxiliary classifiers on middle layers inject extra gradient (loss = main + 0.3·aux<sub>1</sub> + 0.3·aux<sub>2</sub>); they are removed at inference.</p>
+  <p><strong>Inception v2/v3</strong> factorise filters (5×5 → two 3×3; <i>n</i>×<i>n</i> → 1×<i>n</i> then <i>n</i>×1, so 3×3 becomes 6 weights instead of 9), avoid a <span class="t">representational bottleneck</span> (shrinking too suddenly), add BatchNorm, use RMSProp and <strong>label smoothing</strong> (<i>K</i> = 4, <i>ε</i> = 0.1 → [0.925, 0.025, 0.025, 0.025]). <strong>Inception v4 / Inception-ResNet</strong> add reduction blocks, a uniform stem and residual connections.</p>
+  <p><span class="t">Highway networks</span> came just before ResNet: <span class="m"><i>y</i> = <i>H</i>(<i>x</i>)·<i>T</i>(<i>x</i>) + <i>x</i>·(1 − <i>T</i>(<i>x</i>))</span>, where the gate <i>T</i> = σ(<i>W</i><sub>T</sub><i>x</i> + <i>b</i><sub>T</sub>) decides how much to transform and how much to copy, the same gating idea as the LSTM.</p>
+  </details>
+</section>
+
+<!-- ============ 03 RESNET ============ -->
+<section class="story" aria-labelledby="s-res">
+  <h2 id="s-res"><span class="num">03</span>ResNet: make "do nothing" easy</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Editing a draft is easier than rewriting it. Each block of a ResNet only writes the corrections, and a shortcut carries the draft forward untouched.</p>
+  </div>
+  <p><strong>The degradation problem.</strong> A 56-layer plain network had higher error than a 20-layer one <em>even on the training set</em>. So it was not overfitting: very deep plain networks are simply hard to optimise. A deeper network should never be worse, because extra layers could just copy their input. But learning "copy" is hard for a stack of layers. So make copying the default: add the input back through a <span class="t">skip connection</span> and let the layers learn only the <span class="t">residual</span>, the correction.</p>
+  <figure class="fig">
+    <svg id="res-svg" viewBox="0 0 640 200" role="img" aria-label="Residual block: x goes through conv, BN, ReLU, conv, BN to give F(x); a shortcut carries x around the block; they are added and passed through ReLU."></svg>
+    <figcaption>A basic residual block (ResNet-18/34). The output is <i>F</i>(<i>x</i>) + <i>x</i>. If the best the block can do is nothing, it just pushes <i>F</i>(<i>x</i>) toward 0.</figcaption>
+  </figure>
+  <ul>
+    <li>The shortcut gives the gradient an express lane: ∂<i>x</i><sub><i>l</i>+1</sub>/∂<i>x</i><sub><i>l</i></sub> = 1 + ∂<i>F</i>/∂<i>x</i><sub><i>l</i></sub>. The "1" lets the gradient reach every earlier block directly, even when the <i>F</i> terms are tiny. A ResNet also behaves like an ensemble of many shallower paths.</li>
+    <li>An <strong>identity shortcut</strong> adds no parameters. When channels or size change, a <span class="t">projection shortcut</span> (a 1×1 conv, often stride 2) matches shapes: the addition needs identical shapes.</li>
+  </ul>
+  <details class="more">
+  <summary>Numbers: the bottleneck block and very deep ResNets</summary>
+  <ul>
+    <li><strong>Bottleneck block</strong> (ResNet-50/101/152): 1×1 (256 → 64), 3×3 (64 → 64), 1×1 (64 → 256) = 16,384 + 36,864 + 16,384 = 69,632 weights, against 589,824 for a plain 3×3 conv 256 → 256: about 8.5 times fewer.</li>
+    <li><strong>Pre-activation ResNet (v2)</strong> reorders each block as BN → ReLU → conv, keeping the shortcut a pure identity; this allows 1000+ layers. ResNet-18 has about 11.7M parameters, ResNet-50 about 25.6M. A 152-layer ResNet won ImageNet 2015 (about 3.6% top-5 error, ensemble).</li>
+  </ul>
+  </details>
+  <h3>After ResNet</h3>
+  <p><strong>DenseNet</strong> feeds each layer <em>all</em> earlier outputs, stacked together. <strong>ResNeXt</strong> splits a block into many thin parallel paths. <span class="t">Stochastic depth</span> skips random blocks while training. All three keep the shortcut idea.</p>
+  <details class="more">
+  <summary>Numbers: DenseNet, ResNeXt and stochastic depth</summary>
+  <ul>
+    <li><strong>DenseNet (2017)</strong>: inside a dense block, each layer gets the <strong>concatenation</strong> of all previous layers' outputs and adds <i>k</i> new channels (the <span class="t">growth rate</span>). With <i>k</i><sub>0</sub> = 64, <i>k</i> = 32 and 6 layers: layer 6 receives 64 + 32·5 = 224 channels, the block outputs 64 + 6·32 = 256, and there are 6·7/2 = 21 direct connections. <span class="t">Transition layers</span> (1×1 conv + 2×2 average pool) shrink between blocks. Feature reuse and strong gradient flow with few parameters (DenseNet-121 about 8M), but high memory use. ResNet <strong>adds</strong> features; DenseNet <strong>concatenates</strong> them.</li>
+    <li><strong>ResNeXt (2017)</strong>: "split → transform → merge" over <i>C</i> parallel paths, the <span class="t">cardinality</span> (for example 32). Equivalent to a grouped 3×3 conv with 32 groups. With 128 → 128 channels and <i>K</i> = 3: 147,456 weights normally, 4,608 grouped (32 times fewer). ResNeXt-50 (25.0M) beats ResNet-50 (25.6M) at about the same compute.</li>
+    <li>Stochastic depth: randomly skip whole residual blocks in training. Block <i>l</i> survives with probability <i>p</i><sub><i>l</i></sub> = 1 − (<i>l</i>/<i>L</i>)(1 − <i>p</i><sub><i>L</i></sub>). With <i>L</i> = 4 and <i>p</i><sub><i>L</i></sub> = 0.5: 0.875, 0.75, 0.625, 0.5, so on average 2.75 of the 4 blocks are active. At test time all blocks are used, each scaled by its <i>p</i><sub><i>l</i></sub>.</li>
+  </ul>
+  </details>
+  <p>A weakness shared by all of them: pooling throws away exact spatial relationships, so a face with scrambled eyes and mouth may still be called a face.</p>
+</section>
+
+<!-- ============ VIZ 2: transfer learning ============ -->
+<section class="story" aria-labelledby="s-tl">
+  <h2 id="s-tl"><span class="num">04</span>Transfer learning: reuse a network that already knows how to see</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Someone who speaks Spanish learns Italian faster than someone starting from nothing. Most of the skills carry over; only the specifics change.</p>
+  </div>
+  <p>Training a big CNN from scratch needs millions of labelled images. <span class="t">Transfer learning</span> takes a network pretrained on ImageNet and reuses it. Early layers learn generic features (edges, colours, textures) that suit almost any image task; <strong>later layers are task-specific</strong>. The pretrained part is the <span class="t">backbone</span>; the final layer that gives your class scores is the <span class="t">head</span>.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Freeze or train each stage of ResNet-18</h3>
+    <p>Click a stage (or Tab and press Enter) to switch it between <strong>frozen</strong> (weights fixed) and <strong>training</strong>. The head is new: 512 features → 10 classes. Or pick your data situation for the usual recipe.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="ResNet-18 stages from stem to head. Frozen stages are grey; training stages are highlighted. Bars show each stage's parameter count."></svg>
+  </div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-d-label">Your data</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-d-label">
+        <input type="radio" name="v2-d" id="v2-d-ss" value="ss" checked><label for="v2-d-ss">Small, similar</label>
+        <input type="radio" name="v2-d" id="v2-d-sd" value="sd"><label for="v2-d-sd">Small, different</label>
+        <input type="radio" name="v2-d" id="v2-d-ls" value="ls"><label for="v2-d-ls">Large, similar</label>
+        <input type="radio" name="v2-d" id="v2-d-ld" value="ld"><label for="v2-d-ld">Large, different</label>
+      </div>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout accent"><span class="k">Trainable parameters</span><span class="v" id="v2-train">0</span></div>
+    <div class="readout"><span class="k">Share of all 11,181,642</span><span class="v" id="v2-share">0</span></div>
+    <div class="readout"><span class="k">Strategy</span><span class="v" id="v2-strat">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Feature extraction.</strong> Freeze the whole backbone; train only the new head: 512 × 10 + 10 = 5,130 trainable parameters out of about 11.2M.</span><button class="btn small" type="button" data-try2="fe">Set it up</button></li>
+    <li><span><strong>Fine-tune the top.</strong> Also unfreeze layer4. Now 8,398,858 parameters train, with a small learning rate (for example 10<sup>−4</sup>) so the pretrained weights are nudged, not destroyed.</span><button class="btn small" type="button" data-try2="ft">Set it up</button></li>
+    <li><span><strong>Train everything.</strong> Large and very different data (say, medical scans): fine-tune most or all layers.</span><button class="btn small" type="button" data-try2="all">Set it up</button></li>
+  </ul>
+  <figcaption><strong>ResNet-18 counts</strong> (weights + BatchNorm γ, β; convs have no bias): stem 9,536; layer1 147,968; layer2 525,568; layer3 2,099,712; layer4 8,393,728; GAP 0; new head 5,130. The original 1000-class head had 513,000, giving the familiar 11.7M total.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-tl2">
+  <h2 id="s-tl2"><span class="num">05</span>Doing transfer learning safely</h2>
+  <ol class="steps">
+    <li><strong><span class="t">Feature extraction</span> (frozen backbone).</strong> Stop all pretrained weights from updating (in PyTorch, <code>requires_grad = False</code>) and replace the final layer with a new one for your classes. Only the head trains.</li>
+    <li><strong><span class="t">Fine-tuning</span>.</strong> Also unfreeze some deeper layers (for example ResNet's layer4) and train with a very small learning rate (10<sup>−4</sup> instead of 10<sup>−2</sup> or 10<sup>−3</sup>).</li>
+    <li><strong>Match the preprocessing.</strong> Resize to the training size (224×224; small CIFAR 32×32 images are upscaled). Normalise with the ImageNet mean [0.485, 0.456, 0.406] and std [0.229, 0.224, 0.225] per R, G, B channel: a red value of 0.8 becomes (0.8 − 0.485)/0.229 = 1.376. Give 3 channels (repeat a grey image into R, G and B).</li>
+    <li><strong>Avoid the pitfalls.</strong> Fine-tuning everything on a small dataset can overfit, and big gradients from a random new head (or a high learning rate) can wreck the pretrained features. Safer: train the head first with the backbone frozen, then unfreeze gradually with a small learning rate. For very different domains, freezing may not be enough.</li>
+  </ol>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th></th><th>Your data similar to ImageNet</th><th>Your data very different</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Small dataset</strong></td><td>freeze the backbone, train only the head</td><td>freeze early layers, carefully fine-tune some later ones (risky)</td></tr>
+        <tr><td><strong>Large dataset</strong></td><td>fine-tune more layers</td><td>fine-tune most or all layers</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============ 04 EFFICIENT ============ -->
+<section class="story" aria-labelledby="s-eff">
+  <h2 id="s-eff"><span class="num">06</span>Efficient CNNs and attention modules</h2>
+  <p>Phones need small, fast networks. <strong>MobileNet</strong> swaps each conv for a cheap pair: a per-channel filter, then a 1×1 mix (about 8 times cheaper). <strong>EfficientNet</strong> grows depth, width and image size together instead of one at a time. <strong>Attention modules</strong> (SE, CBAM) learn which channels, and which places, matter most for this image.</p>
+  <details class="more">
+  <summary>Numbers: MobileNet v1/v2, EfficientNet, SE, CBAM and self-attention</summary>
+  <ul>
+    <li><strong>MobileNet v1</strong>: almost all depthwise separable blocks: 3×3 depthwise → BN → ReLU6 → 1×1 pointwise → BN → ReLU6. With 64 → 64 channels: 576 + 4,096 = 4,672 weights instead of 36,864, a ratio of 0.127 = 1/64 + 1/9, about 8 times cheaper. A <span class="t">width multiplier</span> <i>α</i> thins every layer and a <span class="t">resolution multiplier</span> <i>ρ</i> shrinks the input. About 4.2M parameters.</li>
+    <li><strong>MobileNet v2</strong>: the <span class="t">inverted residual</span> with a <span class="t">linear bottleneck</span>, narrow → wide → narrow: a 1×1 conv expands channels by <i>t</i> (usually 6), a 3×3 depthwise conv, then a 1×1 projection back down with <strong>no ReLU</strong> (ReLU in a low-dimensional space destroys information). Example: 56×56×24 → 56×56×144 → (stride 2) 28×28×144 → 28×28×32. The residual add is used only when stride is 1 and shapes match. About 3.4M parameters.</li>
+    <li><strong>EfficientNet</strong>: <span class="t">compound scaling</span> grows depth <i>d</i> = <i>α</i><sup><i>φ</i></sup>, width <i>w</i> = <i>β</i><sup><i>φ</i></sup> and resolution <i>r</i> = <i>γ</i><sup><i>φ</i></sup> together, with <i>α</i> · <i>β</i><sup>2</sup> · <i>γ</i><sup>2</sup> ≈ 2 (<i>α</i> = 1.2, <i>β</i> = 1.1, <i>γ</i> = 1.15). Width and resolution are squared because compute grows with their squares. <i>φ</i> = 1 gives 1.2 · 1.21 · 1.3225 = 1.92 ≈ 2 times the compute; <i>φ</i> = 2 gives about 3.69 ≈ 4. The B0 base was found by <span class="t">neural architecture search</span> and uses <strong>MBConv</strong> blocks (inverted residual + SE). B0 has 5.3M parameters; B7 (66M) reached about 84.3% top-1.</li>
+    <li><strong>Squeeze-and-Excitation (SE)</strong>, a <span class="t">channel attention</span> module: <em>squeeze</em> each channel to one number with GAP, <em>excite</em> through FC (<i>C</i> → <i>C</i>/<i>r</i>) → ReLU → FC → sigmoid to get a weight per channel, then <em>scale</em> each channel. With <i>C</i> = 256, <i>r</i> = 16: 2<i>C</i><sup>2</sup>/<i>r</i> = 8,192 extra weights, tiny next to a 589,824-weight conv. SENet won ImageNet 2017 (top-5 error about 2.25%).</li>
+    <li><strong>CBAM</strong>: channel attention (average- and max-pooling through a shared MLP) then <span class="t">spatial attention</span> (pool across channels, 7×7 conv, sigmoid: one weight per pixel). Which channels, and where.</li>
+    <li><strong>Self-attention in CNNs</strong> (SAGAN style): three 1×1 convs play query, key and value, so every location can look at every other; output <i>y</i> = <i>γ</i> · <i>o</i> + <i>x</i>, with <i>γ</i> learned and starting at 0.</li>
+  </ul>
+  </details>
+
+</section>
+
+<!-- ============ 07 VIDEO ============ -->
+<section class="story" aria-labelledby="s-video">
+  <h2 id="s-video"><span class="num">07</span>Video: add time as a third direction</h2>
+  <p>A video is a stack of frames. From one frame you cannot tell a door opening from a door closing: the <strong>order of frames</strong> carries the meaning. A <span class="t">3D CNN</span> extends the kernel with a time dimension (for example 3×3×3) and slides it in x, y and time, so it learns appearance and motion together.</p>
+  <figure class="fig">
+    <svg id="vid-svg" viewBox="0 0 640 200" role="img" aria-label="Five video frames stacked one behind the other along a time axis. A small cube-shaped 3 by 3 by 3 kernel covers three neighbouring frames at once."></svg>
+    <figcaption>A 3D kernel covers a small patch in three neighbouring frames at once, so it can notice motion. It slides across the image and along time.</figcaption>
+  </figure>
+  <details class="more">
+  <summary>Extra: working with video clips (shapes, parameter counts, good practice; mostly for coders)</summary>
+  <ul>
+    <li>Tensor layout: an image is (<i>C</i>, <i>H</i>, <i>W</i>); a clip is <strong>(<i>C</i>, <i>T</i>, <i>H</i>, <i>W</i>)</strong>, with <i>T</i> frames; a batch is (<i>B</i>, <i>C</i>, <i>T</i>, <i>H</i>, <i>W</i>), the order PyTorch's Conv3d expects. <i>C</i> is which colour, <i>T</i> is which moment. OpenCV decodes video as (<i>T</i>, <i>H</i>, <i>W</i>, <i>C</i>) in BGR order: convert and permute.</li>
+    <li>Output size per axis: ⌊(<i>D</i> + 2<i>P</i> − <i>K</i>)/<i>S</i>⌋ + 1. With <i>T</i> = 16 and a time kernel of 3: <i>P</i> = 1, <i>S</i> = 1 keeps 16; <i>P</i> = 0 gives 14; <i>P</i> = 1, <i>S</i> = 2 gives ⌊7.5⌋ + 1 = 8.</li>
+    <li>Parameters = <i>C</i><sub>out</sub> · <i>C</i><sub>in</sub> · <i>K</i><sub>T</sub> · <i>K</i><sub>H</sub> · <i>K</i><sub>W</sub>: Conv3d(3 → 32, 3×3×3) has 2,592 weights, 3 times the 864 of a 2D 3×3 conv.</li>
+    <li>A clip of <i>T</i> frames taken every <i>s</i>-th frame covers (<i>T</i> − 1)·<i>s</i> + 1 frames: 16 frames every 2nd cover 31 frames, about 1.24 s at 25 frames per second.</li>
+    <li>A hand-made <strong>motion filter</strong>: weights −1/9 on frame <i>t</i> and +1/9 on frame <i>t</i>+1 compute "next frame's patch average minus this one's". Still regions give 0. On a (16, 144, 192) grey clip with a 2×3×3 kernel and no padding, the output is (15, 142, 190).</li>
+    <li>Pooling over time: <code>MaxPool3d((1, 2, 2))</code> keeps <i>T</i>; <code>(2, 2, 2)</code> halves it. Do not pool time in the first layer, since fast motion needs neighbouring frames. Pooling never changes the channel count.</li>
+    <li>A tiny 3D CNN (three Conv3d blocks 3→32→64→128 with BatchNorm, adaptive average pooling, Linear 128 → 10) has 2,592 + 64 + 55,296 + 128 + 221,184 + 256 + 1,290 = 280,810 parameters.</li>
+    <li>Practice: random clip start in training (free augmentation), centre clip at test; apply the <strong>same</strong> random crop or flip to every frame (different randomness per frame creates fake motion); avoid <span class="t">group leakage</span> (clips from the same recording must not be in both train and test); use <span class="t">macro-F1</span> for imbalanced classes; start from a Kinetics-400 pretrained model such as R3D-18 when data is scarce.</li>
+    <li>Famous designs: <strong>Two-stream</strong> (one CNN on RGB, one on optical flow), <strong>C3D</strong> (VGG-style 3×3×3), <strong>I3D</strong> (inflate 2D ImageNet filters into 3D), <strong>R(2+1)D</strong> (1×3×3 spatial then 3×1×1 temporal), <strong>CNN + LSTM</strong>, and <strong>SlowFast</strong> (a slow path for meaning, a fast path for motion).</li>
+  </ul>
+  </details>
+
+</section>
+
+<!-- ============ VIZ 3: IoU and NMS ============ -->
+<section class="story" aria-labelledby="s-det">
+  <h2 id="s-det"><span class="num">08</span>Detection: what and where</h2>
+  <p>Classification says what is in an image. <span class="t">Object detection</span> also draws a <span class="t">bounding box</span> around each object. <span class="t">Segmentation</span> labels every pixel. To score a box we compare it with the true box using <span class="t">IoU</span> (Intersection over Union): overlap area divided by the combined area. A detection usually counts as correct when IoU ≥ 0.5.</p>
+</section>
+
+<figure class="viz" id="viz3" aria-labelledby="viz3-title">
+  <div class="viz-head">
+    <h3 id="viz3-title">Measure overlap, then clean up duplicate boxes</h3>
+    <p>IoU mode: drag either box (or Tab to it and use the arrow keys); drag the small square corner to resize the orange box. NMS mode: a detector fired six boxes around two objects; step through non-maximum suppression.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v3-svg" role="img" aria-label="Image area with bounding boxes. In IoU mode, a predicted and a true box with their overlap shaded. In NMS mode, candidate boxes with scores, kept or suppressed."></svg>
+  </div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v3-m-label">Mode</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v3-m-label">
+        <input type="radio" name="v3-m" id="v3-m-iou" value="iou" checked><label for="v3-m-iou">IoU</label>
+        <input type="radio" name="v3-m" id="v3-m-nms" value="nms"><label for="v3-m-nms">NMS</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v3-thr">NMS IoU threshold</label>
+      <input type="range" id="v3-thr" min="0.1" max="0.9" step="0.05" value="0.5">
+      <output id="v3-thr-out" for="v3-thr"></output>
+    </div>
+    <div class="control grow">
+      <label for="v3-conf">Confidence cut-off</label>
+      <input type="range" id="v3-conf" min="0" max="0.9" step="0.05" value="0">
+      <output id="v3-conf-out" for="v3-conf"></output>
+    </div>
+    <div class="btn-row">
+      <button class="btn" type="button" id="v3-step">NMS step</button>
+      <button class="btn primary" type="button" id="v3-all">Run NMS</button>
+      <button class="btn" type="button" id="v3-reset">Reset</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k" id="v3-k1">Overlap</span><span class="v" id="v3-r1">0</span></div>
+    <div class="readout"><span class="k" id="v3-k2">Union</span><span class="v" id="v3-r2">0</span></div>
+    <div class="readout accent"><span class="k" id="v3-k3">IoU</span><span class="v" id="v3-r3">0</span></div>
+  </div>
+  <p class="verdict" id="v3-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Worked example.</strong> Predicted (0, 0)–(4, 4), true (2, 2)–(6, 6). Each area is 16, the overlap is 2 × 2 = 4, the union is 16 + 16 − 4 = 28. IoU = 4/28 = 0.143: not a correct detection.</span><button class="btn small" type="button" data-try3="note">Set it up</button></li>
+    <li><span><strong>Just good enough.</strong> The boxes start 1 unit apart each way: IoU only 0.391. Nudge the orange box with the arrow keys until IoU passes 0.5. The offset must shrink to half a unit (IoU 0.620): far more overlap than you might expect.</span><button class="btn small" type="button" data-try3="half">Set it up</button></li>
+    <li><span><strong>Clean up duplicates.</strong> NMS with threshold 0.5. It keeps the best box (A1, 0.95), deletes boxes that overlap it above 0.5, then repeats. Result: A1, B1 and the stray box C.</span><button class="btn small" type="button" data-try3="nms">Set it up</button></li>
+    <li><span><strong>Too lenient.</strong> Threshold 0.7. A3 (IoU 0.674 with A1) and B2 (0.672 with B1) now survive: duplicate detections.</span><button class="btn small" type="button" data-try3="lenient">Set it up</button></li>
+    <li><span><strong>Drop the false alarm.</strong> NMS only removes overlaps. The weak stray box C (0.35) needs a confidence cut-off: set it to 0.4.</span><button class="btn small" type="button" data-try3="conf">Set it up</button></li>
+  </ul>
+  <figcaption>Coordinates are in grid units; the top-left corner is (0, 0) and y grows downward, as in images.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-det2">
+  <h2 id="s-det2"><span class="num">09</span>Detector families and segmentation</h2>
+  <ul>
+    <li><span class="t">NMS (non-maximum suppression)</span>: keep the highest-scoring box, delete others that overlap it above an IoU threshold, repeat with the rest.</li>
+    <li><span class="t">mAP (mean Average Precision)</span>: for each class, the area under the precision–recall curve (AP), averaged over classes.</li>
+    <li><span class="t">Two-stage detectors</span> propose regions, then classify them: R-CNN (about 2,000 proposals, a CNN on each, slow) → Fast R-CNN (one CNN pass, then pool features per region) → Faster R-CNN (a learned Region Proposal Network with <span class="t">anchor boxes</span> of several sizes and shapes). Accurate.</li>
+    <li><span class="t">One-stage detectors</span> predict boxes directly: YOLO splits the image into an <i>S</i>×<i>S</i> grid; each cell predicts <i>B</i> boxes (<i>x</i>, <i>y</i>, <i>w</i>, <i>h</i>, confidence) and <i>C</i> class probabilities, so the output is <i>S</i>×<i>S</i>×(5<i>B</i> + <i>C</i>). The original: 7×7×(5·2 + 20) = 7×7×30. SSD predicts from feature maps at several scales. Fast.</li>
+    <li>Segmentation: <strong>FCN</strong> (fully convolutional, upsampling with transposed convs plus skips), <strong>U-Net</strong> (encoder–decoder whose skips <strong>concatenate</strong> encoder features into the decoder to recover detail), <strong>Mask R-CNN</strong> (Faster R-CNN + a mask branch → <span class="t">instance segmentation</span>: two touching people get two masks).</li>
+  </ul>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">10</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>ImageNet / ILSVRC</dt><dd>The 1.2M-image, 1000-class benchmark these networks competed on.</dd></div>
+    <div><dt>Ablation study</dt><dd>Remove parts of a model to measure what each contributes.</dd></div>
+    <div><dt>Unpooling with switches</dt><dd>Put values back at the remembered max positions (ZFNet's deconvnet).</dd></div>
+    <div><dt>Receptive field</dt><dd>The patch of the input a unit can see; stacked 3×3 convs grow it cheaply.</dd></div>
+    <div><dt>Global Average Pooling</dt><dd>Average each channel to one number; replaces big dense heads.</dd></div>
+    <div><dt>Inception module</dt><dd>Parallel 1×1, 3×3, 5×5 convs and pooling, concatenated.</dd></div>
+    <div><dt>1×1 bottleneck</dt><dd>Cut channels with a 1×1 conv before an expensive conv.</dd></div>
+    <div><dt>Auxiliary classifier</dt><dd>A side output that injects gradient; removed at inference.</dd></div>
+    <div><dt>Factorised filters</dt><dd>Replace 5×5 by two 3×3, or n×n by 1×n then n×1.</dd></div>
+    <div><dt>Representational bottleneck</dt><dd>Shrinking the representation too suddenly, losing information.</dd></div>
+    <div><dt>Label smoothing</dt><dd>Soft targets (1 − ε)·one-hot + ε/K to stop over-confidence.</dd></div>
+    <div><dt>Highway network</dt><dd>A gate decides how much to transform and how much to copy.</dd></div>
+    <div><dt>Degradation problem</dt><dd>Deeper plain networks train worse, even on training data.</dd></div>
+    <div><dt>Residual / skip connection</dt><dd>Output F(x) + x: the block learns only the correction.</dd></div>
+    <div><dt>Identity vs projection shortcut</dt><dd>Plain copy (no parameters) / 1×1 conv to match shapes.</dd></div>
+    <div><dt>Bottleneck block</dt><dd>1×1 reduce → 3×3 → 1×1 expand.</dd></div>
+    <div><dt>Pre-activation ResNet</dt><dd>BN → ReLU → conv order, keeping the shortcut pure.</dd></div>
+    <div><dt>DenseNet, growth rate k</dt><dd>Concatenate all previous features; each layer adds k channels.</dd></div>
+    <div><dt>Transition layer</dt><dd>1×1 conv + average pool between dense blocks.</dd></div>
+    <div><dt>ResNeXt, cardinality</dt><dd>Many thin parallel paths = a grouped conv.</dd></div>
+    <div><dt>Stochastic depth</dt><dd>Randomly skip residual blocks during training.</dd></div>
+    <div><dt>MobileNet, ReLU6, α, ρ</dt><dd>Depthwise separable blocks; capped ReLU; width and resolution multipliers.</dd></div>
+    <div><dt>Inverted residual, linear bottleneck</dt><dd>Narrow → wide → narrow, with no ReLU on the last projection.</dd></div>
+    <div><dt>Compound scaling</dt><dd>Grow depth, width and resolution together (EfficientNet).</dd></div>
+    <div><dt>Neural architecture search</dt><dd>Search for a network design automatically.</dd></div>
+    <div><dt>SE block (channel attention)</dt><dd>Squeeze (GAP) → excite (FC–ReLU–FC–sigmoid) → scale channels.</dd></div>
+    <div><dt>CBAM, spatial attention</dt><dd>Channel attention then a per-pixel weight map.</dd></div>
+    <div><dt>Transfer learning</dt><dd>Reuse a pretrained network for a new task.</dd></div>
+    <div><dt>Backbone / head</dt><dd>The reused pretrained part / the new final layer for your classes.</dd></div>
+    <div><dt>Feature extraction / fine-tuning</dt><dd>Train only the head / also unfreeze deeper layers with a small learning rate.</dd></div>
+    <div><dt>3D CNN, (B, C, T, H, W)</dt><dd>Kernels that also slide over time; the video tensor layout.</dd></div>
+    <div><dt>Optical flow, two-stream, I3D, R(2+1)D, SlowFast</dt><dd>Motion images and well-known video designs.</dd></div>
+    <div><dt>Group leakage</dt><dd>Clips from one recording in both train and test.</dd></div>
+    <div><dt>Macro-F1</dt><dd>F1 averaged over classes equally; fair under imbalance.</dd></div>
+    <div><dt>Detection, bounding box</dt><dd>Say what and where, with a box per object.</dd></div>
+    <div><dt>IoU</dt><dd>Overlap area ÷ union area; correct if ≥ 0.5 (typical).</dd></div>
+    <div><dt>NMS</dt><dd>Keep the best box, remove its high-overlap duplicates, repeat.</dd></div>
+    <div><dt>mAP</dt><dd>Mean over classes of the area under the precision–recall curve.</dd></div>
+    <div><dt>Two-stage / one-stage detector</dt><dd>Propose then classify (R-CNN family) / predict directly (YOLO, SSD).</dd></div>
+    <div><dt>Anchor boxes, RPN</dt><dd>Preset box shapes; the network that proposes regions.</dd></div>
+    <div><dt>Semantic vs instance segmentation</dt><dd>A class per pixel / a separate mask per object (Mask R-CNN).</dd></div>
+    <div><dt>FCN, U-Net</dt><dd>Fully convolutional segmenters; U-Net concatenates encoder features into the decoder.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">11</span>The maths, gently</h2>
+  <h3>Residual learning</h3>
+  <div class="math left"><i>y</i> = <i>F</i>(<i>x</i>) + <i>x</i><br>∂<i>x</i><sub><i>l</i>+1</sub>/∂<i>x</i><sub><i>l</i></sub> = 1 + ∂<i>F</i>(<i>x</i><sub><i>l</i></sub>)/∂<i>x</i><sub><i>l</i></sub><br><i>x</i><sub><i>L</i></sub> = <i>x</i><sub><i>l</i></sub> + Σ<sub><i>i</i>=<i>l</i></sub><sup><i>L</i>−1</sup> <i>F</i>(<i>x</i><sub><i>i</i></sub>)<br>∂Loss/∂<i>x</i><sub><i>l</i></sub> = ∂Loss/∂<i>x</i><sub><i>L</i></sub> · (1 + ∂/∂<i>x</i><sub><i>l</i></sub> Σ<sub><i>i</i>=<i>l</i></sub><sup><i>L</i>−1</sup> <i>F</i>(<i>x</i><sub><i>i</i></sub>))</div>
+  <dl class="where">
+    <div><dt><i>x</i>, <i>x</i><sub><i>l</i></sub></dt><dd>the input of a block / the output of block <i>l</i></dd></div>
+    <div><dt><i>F</i></dt><dd>the block's layers (a couple of convs): the learned residual <i>H</i>(<i>x</i>) − <i>x</i></dd></div>
+    <div><dt><i>L</i></dt><dd>the last block</dd></div>
+    <div><dt>1</dt><dd>the shortcut's contribution: the gradient reaches block <i>l</i> directly</dd></div>
+  </dl>
+
+  <h3>Parameter rules used above</h3>
+  <div class="math left">conv weights = <i>K</i> · <i>K</i> · <i>C</i><sub>in</sub> · <i>C</i><sub>out</sub>&nbsp;&nbsp; (+ <i>C</i><sub>out</sub> biases)<br>grouped conv = (<i>C</i><sub>in</sub>/<i>g</i>) · <i>K</i><sup>2</sup> · <i>C</i><sub>out</sub><br>DenseNet layer <i>l</i> input channels = <i>k</i><sub>0</sub> + <i>k</i> · (<i>l</i> − 1)<br>EfficientNet compute factor = (<i>α</i> · <i>β</i><sup>2</sup> · <i>γ</i><sup>2</sup>)<sup><i>φ</i></sup> ≈ 2<sup><i>φ</i></sup></div>
+  <dl class="where">
+    <div><dt><i>K</i></dt><dd>kernel size</dd></div>
+    <div><dt><i>C</i><sub>in</sub>, <i>C</i><sub>out</sub></dt><dd>input and output channels</dd></div>
+    <div><dt><i>g</i></dt><dd>number of groups</dd></div>
+    <div><dt><i>k</i><sub>0</sub>, <i>k</i></dt><dd>block input channels and growth rate</dd></div>
+    <div><dt><i>α</i>, <i>β</i>, <i>γ</i>, <i>φ</i></dt><dd>depth, width and resolution growth per step, and the number of steps</dd></div>
+  </dl>
+
+  <h3>SE block and IoU</h3>
+  <div class="math left"><i>s</i> = σ(<i>W</i><sub>2</sub> · ReLU(<i>W</i><sub>1</sub><i>z</i>)),&nbsp;&nbsp; <i>x̃</i><sub><i>c</i></sub> = <i>s</i><sub><i>c</i></sub> · <i>u</i><sub><i>c</i></sub><br>IoU = area(<i>A</i> ∩ <i>B</i>) / area(<i>A</i> ∪ <i>B</i>) = overlap / (area <i>A</i> + area <i>B</i> − overlap)</div>
+  <dl class="where">
+    <div><dt><i>z</i></dt><dd>the squeezed vector: one average per channel</dd></div>
+    <div><dt><i>W</i><sub>1</sub>, <i>W</i><sub>2</sub></dt><dd>(<i>C</i>/<i>r</i>)×<i>C</i> and <i>C</i>×(<i>C</i>/<i>r</i>) matrices; <i>r</i> is the reduction ratio (typically 16)</dd></div>
+    <div><dt><i>u</i><sub><i>c</i></sub>, <i>s</i><sub><i>c</i></sub></dt><dd>channel <i>c</i> of the feature map and its weight between 0 and 1</dd></div>
+    <div><dt><i>A</i> ∩ <i>B</i>, <i>A</i> ∪ <i>B</i></dt><dd>where both boxes cover / where either box covers</dd></div>
+  </dl>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>A residual addition needs identical shapes; use a projection shortcut when they differ. In MobileNet v2 the last 1×1 has <em>no</em> ReLU. And pretrained models expect the same preprocessing they were trained with.</p>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">12</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>Design tricks: small filters (factorise big ones), 1×1 convs to reduce or expand channels, GAP instead of big dense layers, skip connections and parallel paths.</li>
+      <li>ResNet: <span class="m"><i>y</i> = <i>F</i>(<i>x</i>) + <i>x</i></span>. The "1" in 1 + ∂<i>F</i>/∂<i>x</i> gives the gradient a direct path and solves the degradation problem.</li>
+      <li>ResNet adds features, DenseNet concatenates them, ResNeXt uses grouped convs; MobileNet uses depthwise separable convs (≈ 8–9× cheaper for 3×3).</li>
+      <li>Transfer learning: early layers are generic, late layers task-specific. Freeze the backbone and train a new head; fine-tune top layers with a small learning rate; match the preprocessing.</li>
+      <li>Video tensors are (<i>B</i>, <i>C</i>, <i>T</i>, <i>H</i>, <i>W</i>); do not pool time early; split by recording.</li>
+      <li>IoU = overlap/union, correct if ≥ 0.5; NMS removes duplicates; YOLO outputs <i>S</i>×<i>S</i>×(5<i>B</i> + <i>C</i>).</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ 13 GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">13</span>Go deeper</h2>
+  <p>IoU and the ResNet shortcut worked through by hand, where the parameters of famous networks live, every formula in one place, and the traps people fall into.</p>
+
+  <!-- 1. Worked examples -->
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" id="ws1" role="group" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: scoring a detection with IoU</h4>
+      <p>Predicted box from (0, 0) to (4, 4); true box from (2, 2) to (6, 6). Grid units, y grows downward. A detection counts as correct when IoU ≥ 0.5.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="Two square boxes on a grid, the predicted box in orange and the true box in blue, with their overlap shaded. Later steps slide the predicted box closer to the true one."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Areas: predicted 4 × 4 = 16, true 4 × 4 = 16.</div>
+          <p class="step-why">Each box on its own covers 16 squares.</p></li>
+        <li><div class="step-work">Overlap: from (2, 2) to (4, 4), so 2 × 2 = 4.</div>
+          <p class="step-why">The overlap runs from the larger left edge to the smaller right edge, and the same top to bottom.</p></li>
+        <li><div class="step-work">Union: 16 + 16 − 4 = 28.</div>
+          <p class="step-why">Adding the two areas counts the overlap twice, so subtract it once.</p></li>
+        <li><div class="step-work">IoU = 4 / 28 ≈ 0.143 &lt; 0.5: not a correct detection.</div>
+          <p class="step-why">The boxes overlap only in one corner, so only a seventh of the combined area is shared. The detector found roughly the right place, not the right box.</p></li>
+        <li><div class="step-work">Slide the prediction to (1, 1)-(5, 5): overlap 3 × 3 = 9, union 16 + 16 − 9 = 23, IoU ≈ 0.391.</div>
+          <p class="step-why">Only one unit off in each direction, and it still fails the 0.5 bar.</p></li>
+        <li><div class="step-work">Slide to (1.5, 1.5)-(5.5, 5.5): overlap 3.5 × 3.5 = 12.25, union 19.75, IoU ≈ 0.620. Correct.</div>
+          <p class="step-why">IoU ≥ 0.5 demands far more overlap than "half the box" suggests: here the boxes are only half a unit apart each way.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" id="ws2" role="group" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: why the ResNet shortcut keeps the gradient alive</h4>
+      <p>Ten blocks, early in training when weights are small. In a plain network each block passes the gradient back times 0.1. (0.1 is just an example: any slope below 1, from small weights or saturating activations, tells the same story.) In a ResNet each block is <span class="m"><i>y</i> = <i>F</i>(<i>x</i>) + <i>x</i></span>, and its branch <i>F</i> has the same slope 0.1.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="Gradient size on a log scale against the number of blocks travelled back, 0 to 10. The plain network's line plunges toward 10 to the minus 10; the ResNet line stays near 1."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Plain block: ∂<i>x</i><sub><i>l</i>+1</sub>/∂<i>x</i><sub><i>l</i></sub> = 0.1.</div>
+          <p class="step-why">Without a shortcut the gradient must pass through the block's layers, which shrink it to a tenth.</p></li>
+        <li><div class="step-work">Ten plain blocks: 0.1<sup>10</sup> = 10<sup>−10</sup>.</div>
+          <p class="step-why">The first block gets almost no signal. This is why a 56-layer plain network had higher training error than a 20-layer one: the degradation problem.</p></li>
+        <li><div class="step-work">Residual block: ∂<i>x</i><sub><i>l</i>+1</sub>/∂<i>x</i><sub><i>l</i></sub> = 1 + ∂<i>F</i>/∂<i>x</i><sub><i>l</i></sub> = 1 + 0.1 = 1.1.</div>
+          <p class="step-why">The shortcut adds <i>x</i> straight through, and the slope of "+ <i>x</i>" is 1. The branch only adds to that.</p></li>
+        <li><div class="step-work">Ten residual blocks: 1.1<sup>10</sup> ≈ 2.59.</div>
+          <p class="step-why">The gradient stays a usable size all the way down. Same layers, same small weights: the only change is the "+ <i>x</i>".</p></li>
+        <li><div class="step-work">If a block is not needed, <i>F</i> = 0 gives <i>y</i> = <i>x</i>.</div>
+          <p class="step-why">Doing nothing just means weights near 0, which is easy to learn. A plain block would have to learn an exact identity map, which is hard. Extra depth can no longer hurt.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws3-title">
+    <div class="stepper-head">
+      <h4 id="ws3-title">Example 3: where the parameters live</h4>
+      <p>Weights of a conv layer: <span class="m"><i>K</i> · <i>K</i> · <i>C</i><sub>in</sub> · <i>C</i><sub>out</sub></span> (biases left out). We use it to compare the design tricks of VGG, Network in Network and Inception.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">One 5×5 conv, <i>C</i> channels in and out: 25<i>C</i><sup>2</sup>. Two stacked 3×3: 2 × 9<i>C</i><sup>2</sup> = 18<i>C</i><sup>2</sup>.</div>
+          <p class="step-why">Both see a 5×5 patch, but the 3×3 pair has 28% fewer weights and an extra ReLU. Three 3×3 (27<i>C</i><sup>2</sup>) replace a 7×7 (49<i>C</i><sup>2</sup>) with about 45% fewer.</p></li>
+        <li><div class="step-work">VGG's first dense layer: 7 · 7 · 512 · 4096 = 102,760,448 ≈ 102.8M of about 138M.</div>
+          <p class="step-why">About three quarters of VGG-16 sits in one fully connected layer, not in its 13 conv layers.</p></li>
+        <li><div class="step-work">Global average pooling on 7×7×1024 → 1024: 0 weights. A dense layer doing the same: 7 · 7 · 1024 · 1024 = 51,380,224.</div>
+          <p class="step-why">Averaging each channel needs no weights at all, so GAP removes the biggest cost.</p></li>
+        <li><div class="step-work">Inception 5×5, 192 → 32 channels: 5 · 5 · 192 · 32 = 153,600. With a 1×1 bottleneck to 16 first: 192 · 16 + 5 · 5 · 16 · 32 = 3,072 + 12,800 = 15,872.</div>
+          <p class="step-why">Shrinking the channels with a cheap 1×1 before the expensive 5×5 cuts the weights by 153,600 / 15,872 ≈ 9.7, about 10 times fewer.</p></li>
+        <li><div class="step-work">YOLO output: <i>S</i> × <i>S</i> × (5<i>B</i> + <i>C</i>) = 7 × 7 × (5 · 2 + 20) = 7 × 7 × 30 = 1,470 numbers.</div>
+          <p class="step-why">Each of the 49 grid cells predicts 2 boxes (x, y, w, h, confidence) and 20 class probabilities in one pass.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <!-- 2. Formula map -->
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Residual block and its gradient</h4>
+      <div class="math left"><i>y</i> = <i>F</i>(<i>x</i>) + <i>x</i><br>∂<i>x</i><sub><i>l</i>+1</sub>/∂<i>x</i><sub><i>l</i></sub> = 1 + ∂<i>F</i>(<i>x</i><sub><i>l</i></sub>)/∂<i>x</i><sub><i>l</i></sub></div>
+      <dl class="where">
+        <div><dt><i>F</i></dt><dd>the block's layers: the learned residual <i>H</i>(<i>x</i>) − <i>x</i></dd></div>
+        <div><dt>1</dt><dd>the shortcut's direct path for the gradient</dd></div>
+      </dl>
+      <p class="use-when">you need a very deep network (50, 100, 150 layers) to keep training well.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Unrolled ResNet</h4>
+      <div class="math left"><i>x</i><sub><i>L</i></sub> = <i>x</i><sub><i>l</i></sub> + Σ<sub><i>i</i>=<i>l</i></sub><sup><i>L</i>−1</sup> <i>F</i>(<i>x</i><sub><i>i</i></sub>)<br>∂Loss/∂<i>x</i><sub><i>l</i></sub> = ∂Loss/∂<i>x</i><sub><i>L</i></sub> · (1 + ∂/∂<i>x</i><sub><i>l</i></sub> Σ <i>F</i>(<i>x</i><sub><i>i</i></sub>))</div>
+      <dl class="where">
+        <div><dt><i>l</i>, <i>L</i></dt><dd>an early block and the last block</dd></div>
+      </dl>
+      <p class="use-when">you explain why the gradient reaches every block directly.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Highway network</h4>
+      <div class="math"><i>y</i> = <i>H</i>(<i>x</i>) · <i>T</i>(<i>x</i>) + <i>x</i> · (1 − <i>T</i>(<i>x</i>)),&nbsp; <i>T</i> = σ(<i>W</i><sub><i>T</i></sub><i>x</i> + <i>b</i><sub><i>T</i></sub>)</div>
+      <dl class="where">
+        <div><dt><i>T</i></dt><dd>gate between 0 and 1: how much to transform vs copy</dd></div>
+        <div><dt>example</dt><dd><i>x</i> = 1, <i>H</i>(<i>x</i>) = 5, <i>T</i> = 0.8: <i>y</i> = 5 × 0.8 + 1 × 0.2 = 4.2 (mostly transformed, a little copied)</dd></div>
+      </dl>
+      <p class="use-when">you want a learned mix of "transform" and "copy" (the idea before ResNet, like an LSTM gate).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Conv and grouped conv weights</h4>
+      <div class="math left"><i>K</i> · <i>K</i> · <i>C</i><sub>in</sub> · <i>C</i><sub>out</sub> (+ <i>C</i><sub>out</sub> biases)<br>grouped: (<i>C</i><sub>in</sub>/<i>g</i>) · <i>K</i><sup>2</sup> · <i>C</i><sub>out</sub></div>
+      <dl class="where">
+        <div><dt><i>K</i></dt><dd>kernel size</dd></div>
+        <div><dt><i>g</i></dt><dd>number of channel groups (ResNeXt cardinality)</dd></div>
+      </dl>
+      <p class="use-when">you compare designs: 3×3 stacks, 1×1 bottlenecks, grouped convs (Example 3).</p>
+    </li>
+    <li class="formula-card">
+      <h4>DenseNet input channels</h4>
+      <div class="math"><i>k</i><sub>0</sub> + <i>k</i> · (<i>l</i> − 1)</div>
+      <dl class="where">
+        <div><dt><i>k</i><sub>0</sub></dt><dd>channels entering the dense block</dd></div>
+        <div><dt><i>k</i></dt><dd>growth rate: new channels each layer adds</dd></div>
+        <div><dt><i>l</i></dt><dd>layer number inside the block</dd></div>
+        <div><dt>example</dt><dd><i>k</i><sub>0</sub> = 64, <i>k</i> = 32: layer 4 sees 64 + 32 × 3 = 160 channels</dd></div>
+      </dl>
+      <p class="use-when">you size a DenseNet layer, which sees every earlier layer's output concatenated.</p>
+    </li>
+    <li class="formula-card">
+      <h4>EfficientNet compound scaling</h4>
+      <div class="math">compute factor = (<i>α</i> · <i>β</i><sup>2</sup> · <i>γ</i><sup>2</sup>)<sup><i>φ</i></sup> ≈ 2<sup><i>φ</i></sup></div>
+      <dl class="where">
+        <div><dt><i>α</i>, <i>β</i>, <i>γ</i></dt><dd>growth per step of depth, width, resolution</dd></div>
+        <div><dt><i>φ</i></dt><dd>number of scaling steps</dd></div>
+        <div><dt>example</dt><dd><i>α</i> = 1.2, <i>β</i> = 1.1, <i>γ</i> = 1.15: 1.2 × 1.21 × 1.3225 ≈ 1.92 ≈ 2, so each step of <i>φ</i> about doubles the compute</dd></div>
+      </dl>
+      <p class="use-when">you grow a network for more accuracy and want depth, width and image size to grow together.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Squeeze-and-excitation (SE)</h4>
+      <div class="math"><i>s</i> = σ(<i>W</i><sub>2</sub> · ReLU(<i>W</i><sub>1</sub><i>z</i>)),&nbsp; <i>x̃</i><sub><i>c</i></sub> = <i>s</i><sub><i>c</i></sub> · <i>u</i><sub><i>c</i></sub></div>
+      <dl class="where">
+        <div><dt><i>z</i></dt><dd>one average per channel (the squeeze)</dd></div>
+        <div><dt><i>W</i><sub>1</sub>, <i>W</i><sub>2</sub></dt><dd>shrink to <i>C</i>/<i>r</i> and back to <i>C</i>; <i>r</i> ≈ 16</dd></div>
+        <div><dt><i>s</i><sub><i>c</i></sub></dt><dd>weight of channel <i>c</i>, between 0 and 1</dd></div>
+        <div><dt>example</dt><dd><i>C</i> = 256, <i>r</i> = 16: squeeze 256 averages down to 16, then back up to 256 weights; 2 × 256<sup>2</sup>/16 = 8,192 extra weights</dd></div>
+      </dl>
+      <p class="use-when">you want a cheap add-on that lets the network turn channels up or down per image.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Intersection over Union</h4>
+      <div class="math">IoU = overlap / (area <i>A</i> + area <i>B</i> − overlap)</div>
+      <dl class="where">
+        <div><dt><i>A</i>, <i>B</i></dt><dd>predicted box and true box</dd></div>
+      </dl>
+      <p class="use-when">you decide whether a detected box is correct (IoU ≥ 0.5) or whether NMS should delete a duplicate.</p>
+    </li>
+    <li class="formula-card">
+      <h4>YOLO output size</h4>
+      <div class="math"><i>S</i> × <i>S</i> × (5<i>B</i> + <i>C</i>)<span class="eq-note">7 × 7 × (5 · 2 + 20) = 7 × 7 × 30</span></div>
+      <dl class="where">
+        <div><dt><i>S</i></dt><dd>grid size</dd></div>
+        <div><dt><i>B</i></dt><dd>boxes per cell, 5 numbers each</dd></div>
+        <div><dt><i>C</i></dt><dd>number of classes</dd></div>
+      </dl>
+      <p class="use-when">you work out what a one-stage detector predicts in a single pass.</p>
+    </li>
+    <li class="formula-card">
+      <h4>GoogLeNet training loss</h4>
+      <div class="math">loss = main + 0.3 · aux<sub>1</sub> + 0.3 · aux<sub>2</sub></div>
+      <dl class="where">
+        <div><dt>aux<sub>1</sub>, aux<sub>2</sub></dt><dd>losses of two small classifiers on middle layers</dd></div>
+      </dl>
+      <p class="use-when">you want extra gradient to reach the middle of a deep network; the extras are dropped at test time.</p>
+    </li>
+  </ul>
+
+  <!-- 3. Common mistakes -->
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"IoU 0.5 means the boxes overlap by about half"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Shift a box by half its width and you still have IoU 0.5.</p></div>
+        <div class="mistake-right"><p>Two 4×4 boxes offset by 1 unit each way already drop to 0.391. They pass only when the offset is below about 0.73 units each way, where (4 − <i>d</i>)<sup>2</sup> = 32/3; at 0.5 units IoU is 0.620. The union grows as the overlap shrinks.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Three pairs of 4 by 4 boxes with offsets 2, 1 and 0.5 units, labelled with IoU 0.143, 0.391 and 0.620."></svg>
+        <figcaption>Offsets 2, 1 and 0.5 units: only the last passes IoU ≥ 0.5.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"Most of a CNN's parameters are in its conv layers"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>VGG-16 is big because it has 13 conv layers.</p></div>
+        <div class="mistake-right"><p>About 102.8M of its 138M parameters sit in the first dense layer. Global average pooling removes most of that cost, which is why later networks are far smaller.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"A shortcut can add any two tensors"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Add the block's input to its output, whatever their shapes.</p></div>
+        <div class="mistake-right"><p>Addition needs identical shapes. When a block changes the size or the channel count, use a projection shortcut (a 1×1 conv, with stride if needed) on <i>x</i>.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Fine-tune the whole pretrained network with the usual learning rate"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Swap the head, unfreeze everything and train at 10<sup>−2</sup>.</p></div>
+        <div class="mistake-right"><p>Big steps destroy the pretrained features. Freeze the backbone and train the new head first, then unfreeze the top layers with a small rate such as 10<sup>−4</sup>, and feed images with the same preprocessing the model was trained on.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"NMS removes false alarms"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>After non-maximum suppression only real objects are left.</p></div>
+        <div class="mistake-right"><p>NMS only deletes boxes that overlap a better box. A lone weak box survives it. Use a confidence cut-off to drop false alarms.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <!-- 4. Where this leads -->
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="rnn-lstm.html"><span class="lead-kicker">Next topic</span><span class="lead-title">RNNs, LSTM &amp; GRU</span><span class="lead-why">From images to sequences; image captioning puts a CNN encoder in front of an LSTM.</span></a></li>
+    <li><a class="lead-card" href="convolution.html"><span class="lead-kicker">Look back</span><span class="lead-title">Convolution, padding, stride &amp; pooling</span><span class="lead-why">The size and parameter formulas every architecture here is built from.</span></a></li>
+    <li><a class="lead-card" href="compression-multimodal.html"><span class="lead-kicker">Further on</span><span class="lead-title">Small models, compression &amp; multimodal</span><span class="lead-why">Making networks smaller still, and pairing image encoders with language models.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="convolution.html"><small>← Previous</small><span class="title">Convolution, padding, stride &amp; pooling</span></a>
+  <a class="next" href="rnn-lstm.html"><small>Next →</small><span class="title">RNNs, LSTM &amp; GRU</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  // keep keyboard focus on the same item when an SVG is rebuilt
+  function focusKey(root) { var a = document.activeElement; return a && root.contains(a) ? a.getAttribute('data-k') : null; }
+  function refocus(root, k) { if (k === null) return; var n = root.querySelector('[data-k="' + k + '"]'); if (n && document.activeElement !== n) n.focus(); }
+
+  /* ================= VIZ 1: timeline ================= */
+  var NETS = [
+    { n: 'LeNet-5', y: 1998, d: 7, p: 0.06, idea: 'The first conv + pool network, for reading handwritten digits. About 60 thousand parameters.' },
+    { n: 'AlexNet', y: 2012, d: 8, p: 60, idea: 'ReLU, GPU training, dropout and data augmentation made CNNs win ImageNet by a large margin.' },
+    { n: 'ZFNet', y: 2013, d: 8, p: 60, idea: 'A tuned AlexNet (7×7 stride-2 first layer), famous for visualising what each layer learns.' },
+    { n: 'VGG-16', y: 2014, d: 16, p: 138, idea: 'Only 3×3 convs, stacked deep. Simple, but 138M parameters, 102.8M of them in the first dense layer.' },
+    { n: 'GoogLeNet', y: 2014, d: 22, p: 6, idea: 'Inception modules run several filter sizes in parallel; 1×1 bottlenecks and GAP keep it to about 5–7M parameters.' },
+    { n: 'ResNet-50', y: 2015, d: 50, p: 25.6, idea: 'Skip connections y = F(x) + x fix the degradation problem, so very deep networks train.' },
+    { n: 'DenseNet-121', y: 2017, d: 121, p: 8, idea: 'Each layer receives the concatenation of all earlier layers: strong feature reuse with about 8M parameters.' },
+    { n: 'ResNeXt-50', y: 2017, d: 50, p: 25.0, idea: 'Many thin parallel paths (cardinality 32) as a grouped conv: more accurate than ResNet-50 at similar cost.' },
+    { n: 'MobileNet v1', y: 2017, d: 28, p: 4.2, idea: 'Depthwise separable convs, about 8× cheaper than normal 3×3 convs, for phones.' },
+    { n: 'MobileNet v2', y: 2018, d: 53, p: 3.4, idea: 'Inverted residuals with linear bottlenecks: narrow → wide → narrow, no ReLU at the end.' }
+  ];
+  var s1 = { axis: 'depth', sel: 1 };
+  var svg1 = V.$('#v1-svg');
+  var P1 = V.plot(svg1, { w: 640, h: 360, m: { t: 30, r: 20, b: 36, l: 50 }, x: [0, 1], y: [0, 1] });
+  var axG = P1.layer('axes', true), ptG = P1.layer('pts', true);
+  function yScale() { return s1.axis === 'depth' ? V.scale([Math.log10(4), Math.log10(250)], [P1.y0, P1.y1]) : V.scale([Math.log10(0.02), Math.log10(400)], [P1.y0, P1.y1]); }
+  function draw1() { var fk = focusKey(svg1); draw1Inner(); refocus(svg1, fk); }
+  function draw1Inner() {
+    var ys = yScale();
+    V.clear(axG); V.clear(ptG);
+    var step = (P1.iw - 60) / (NETS.length - 1);
+    function xi(i) { return P1.x0 + 30 + i * step; }
+    NETS.forEach(function (n, i) {
+      V.svg('line', { x1: xi(i), x2: xi(i), y1: P1.y1, y2: P1.y0, 'class': 'grid' }, axG);
+      V.svg('text', { x: xi(i), y: P1.y0 + 16, 'text-anchor': 'middle', 'class': 'tick', text: String(n.y) }, axG);
+    });
+    V.svg('text', { x: (xi(0) + xi(1)) / 2, y: P1.y0 + 16, 'text-anchor': 'middle', 'class': 'tick', text: '…' }, axG);
+    var ticks = s1.axis === 'depth' ? [5, 10, 20, 50, 100, 200] : [0.1, 1, 10, 100];
+    ticks.forEach(function (t) {
+      var y = ys(Math.log10(t));
+      V.svg('line', { x1: P1.x0, x2: P1.x1, y1: y, y2: y, 'class': 'grid' }, axG);
+      V.svg('text', { x: P1.x0 - 6, y: y + 4, 'text-anchor': 'end', 'class': 'tick', text: s1.axis === 'depth' ? String(t) : t + 'M' }, axG);
+    });
+    V.svg('line', { x1: P1.x0, x2: P1.x1, y1: P1.y0, y2: P1.y0, 'class': 'ax' }, axG);
+    V.svg('text', { x: P1.x0 + 4, y: P1.y1 - 6, 'class': 'lbl-muted', text: s1.axis === 'depth' ? 'layers (log scale), in order of year' : 'parameters (log scale), in order of year' }, axG);
+    NETS.forEach(function (n, i) {
+      var cx = xi(i), cy = ys(Math.log10(s1.axis === 'depth' ? n.d : n.p));
+      var r = Math.min(5 + 3.2 * Math.sqrt(n.p) / Math.sqrt(10), 22);
+      var g = V.svg('g', { tabindex: 0, role: 'button', 'class': 'handle', 'data-k': 'n' + i, 'aria-label': n.n + ', ' + n.y + ', ' + n.d + ' layers, ' + n.p + ' million parameters' }, ptG);
+      V.svg('circle', { cx: cx, cy: cy, r: r + 6, 'class': 'ring' }, g);
+      V.svg('circle', { cx: cx, cy: cy, r: r, 'class': i === s1.sel ? 'fs-accent s-accent' : 'fs-blue s-blue', 'stroke-width': i === s1.sel ? 2 : 1, 'fill-opacity': 0.85 }, g);
+      var below = i % 2 === 0;
+      V.svg('text', { x: cx, y: below ? cy + r + 14 : cy - r - 6, 'text-anchor': 'middle', 'class': i === s1.sel ? 'lbl' : 'lbl-sm', text: n.n }, g);
+      function pick() { s1.sel = i; draw1(); }
+      g.addEventListener('click', pick);
+      g.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+    });
+    var n = NETS[s1.sel];
+    V.$('#v1-card').innerHTML = '<strong>' + n.n + ' (' + n.y + ')</strong> · ' + n.d + ' layers · about ' + V.num(n.p, 3) + 'M parameters. ' + n.idea;
+    V.text('#v1-name', n.n + ' (' + n.y + ')');
+    V.text('#v1-depth', String(n.d));
+    V.text('#v1-params', n.p < 1 ? Math.round(n.p * 1000) + ' thousand' : 'about ' + V.num(n.p, 3) + 'M');
+    var ref = s1.sel === 4 ? NETS[3] : NETS[Math.max(0, s1.sel - 1)], msg;
+    if (s1.sel === 0) msg = 'LeNet-5 is the ancestor: 7 layers and about 60 thousand parameters. Pick a later network to compare.';
+    else {
+      var ratio = n.p / ref.p;
+      msg = n.n + ' has ' + (Math.abs(ratio - 1) < 0.05 ? 'about the same number of parameters as ' : (ratio > 1 ? V.num(ratio, 2) + '× the parameters of ' : V.num(1 / ratio, 2) + '× fewer parameters than ')) + ref.n + ', with ' + (n.d > ref.d ? 'more' : (n.d < ref.d ? 'fewer' : 'the same number of')) + ' layers (' + n.d + ' vs ' + ref.d + ').';
+    }
+    V.text('#v1-verdict', msg);
+  }
+  var axR = V.bindRadios('v1-y', function (v) { s1.axis = v; draw1(); });
+  var TRY1 = { params: ['params', 4], resnet: ['depth', 5], mobile: ['params', 9] };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var t = TRY1[b.getAttribute('data-try')];
+      axR.set(t[0], true); s1.axis = t[0]; s1.sel = t[1]; draw1();
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw1();
+
+  /* ================= static: video frames + 3D kernel ================= */
+  (function () {
+    var svg = V.$('#vid-svg'), arrow = V.arrowMarker(svg, 'ink2', 7);
+    for (var f = 4; f >= 0; f--) {
+      var x = 150 + f * 70, y = 30 + (4 - f) * 0;
+      V.svg('rect', { x: x, y: 40 - f * 6, width: 150, height: 100, rx: 4, 'class': 'node' }, svg);
+      V.svg('text', { x: x + 144, y: 56 - f * 6, 'text-anchor': 'end', 'class': 'lbl-mono', text: 't = ' + (f + 1) }, svg);
+    }
+    for (var k = 2; k >= 0; k--) {
+      V.svg('rect', { x: 316 + k * 70, y: 72 - (k + 2) * 6, width: 36, height: 36, rx: 3, 'class': 'fs-accent s-accent', 'fill-opacity': 0.7 }, svg);
+    }
+    V.svg('text', { x: 386, y: 170, 'text-anchor': 'middle', 'class': 'ann', text: 'one 3×3×3 kernel spans 3 frames' }, svg);
+    V.svg('line', { x1: 150, y1: 184, x2: 600, y2: 184, 'class': 'edge', 'marker-end': arrow }, svg);
+    V.svg('text', { x: 140, y: 188, 'text-anchor': 'end', 'class': 'lbl-muted', text: 'time' }, svg);
+  })();
+
+  /* ================= static: residual block ================= */
+  (function () {
+    var svg = V.$('#res-svg'), arrow = V.arrowMarker(svg, 'ink2', 7), arrowA = V.arrowMarker(svg, 'accent', 7);
+    var boxes = [['3×3 conv', 90], ['BN + ReLU', 200], ['3×3 conv', 310], ['BN', 420]];
+    V.svg('text', { x: 24, y: 124, 'text-anchor': 'middle', 'class': 'lbl-math', text: 'x' }, svg);
+    V.svg('line', { x1: 36, y1: 120, x2: 84, y2: 120, 'class': 'edge', 'marker-end': arrow }, svg);
+    boxes.forEach(function (b, i) {
+      V.svg('rect', { x: b[1], y: 100, width: 92, height: 40, rx: 6, 'class': 'node' }, svg);
+      V.svg('text', { x: b[1] + 46, y: 125, 'text-anchor': 'middle', 'class': 'lbl-sm', text: b[0] }, svg);
+      if (i < 3) V.svg('line', { x1: b[1] + 92, y1: 120, x2: boxes[i + 1][1] - 4, y2: 120, 'class': 'edge', 'marker-end': arrow }, svg);
+    });
+    V.svg('line', { x1: 512, y1: 120, x2: 534, y2: 120, 'class': 'edge', 'marker-end': arrow }, svg);
+    V.svg('text', { x: 466, y: 160, 'text-anchor': 'middle', 'class': 'ann', text: 'F(x)' }, svg);
+    V.svg('circle', { cx: 550, cy: 120, r: 14, 'class': 'node focal' }, svg);
+    V.svg('text', { x: 550, y: 125, 'text-anchor': 'middle', 'class': 'lbl', text: '+' }, svg);
+    V.svg('line', { x1: 564, y1: 120, x2: 596, y2: 120, 'class': 'edge', 'marker-end': arrow }, svg);
+    V.svg('text', { x: 616, y: 116, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'ReLU' }, svg);
+    V.svg('path', { d: 'M60,120 C60,40 550,40 550,104', 'class': 'curve s-accent', 'marker-end': arrowA }, svg);
+    V.svg('text', { x: 300, y: 44, 'text-anchor': 'middle', 'class': 'ann', text: 'shortcut: copy x (gradient express lane)' }, svg);
+  })();
+
+  /* ================= VIZ 2: freeze / fine-tune ================= */
+  var STAGES = [
+    { n: 'stem', p: 9536, sub: '7×7 conv' }, { n: 'layer1', p: 147968, sub: '64 ch' }, { n: 'layer2', p: 525568, sub: '128 ch' },
+    { n: 'layer3', p: 2099712, sub: '256 ch' }, { n: 'layer4', p: 8393728, sub: '512 ch' }, { n: 'GAP', p: 0, sub: 'no weights' }, { n: 'head', p: 5130, sub: '512 → 10', isNew: true }
+  ];
+  var TOTAL = 11181642;
+  var s2 = { train: [false, false, false, false, false, false, true], data: 'ss' };
+  var svg2 = V.$('#v2-svg');
+  V.attr(svg2, { viewBox: '0 0 640 230' });
+  var g2 = V.svg('g', {}, svg2);
+  var arrow2 = V.arrowMarker(svg2, 'ink2', 6);
+  function draw2() { var fk = focusKey(svg2); draw2Inner(); refocus(svg2, fk); }
+  function draw2Inner() {
+    V.clear(g2);
+    var bw = 76, gap = 12, x0 = 10;
+    V.svg('text', { x: x0, y: 22, 'class': 'lbl-muted', text: 'pretrained backbone (ImageNet)' }, g2);
+    V.svg('text', { x: x0 + 6 * (bw + gap) + bw, y: 22, 'text-anchor': 'end', 'class': 'lbl-muted', text: 'new' }, g2);
+    var maxLog = Math.log10(8393728);
+    STAGES.forEach(function (s, i) {
+      var x = x0 + i * (bw + gap), on = s2.train[i];
+      var g = V.svg('g', { tabindex: s.p ? 0 : -1, role: 'button', 'data-k': 's' + i, 'class': s.p ? 'handle' : '', 'aria-pressed': on ? 'true' : 'false', 'aria-label': s.n + (s.p ? (on ? ', training. Press to freeze.' : ', frozen. Press to train.') : ', no weights') }, g2);
+      V.svg('rect', { x: x, y: 40, width: bw, height: 64, rx: 6, 'class': !s.p ? 'node soft' : (on ? 'node focal' : 'node soft'), 'stroke-dasharray': on || !s.p ? null : '4 3' }, g);
+      V.svg('text', { x: x + bw / 2, y: 66, 'text-anchor': 'middle', 'class': 'lbl', text: s.n }, g);
+      V.svg('text', { x: x + bw / 2, y: 84, 'text-anchor': 'middle', 'class': 'lbl-mono', text: s.sub }, g);
+      V.svg('text', { x: x + bw / 2, y: 98, 'text-anchor': 'middle', 'class': 'lbl-mono', text: s.p ? (on ? 'training' : 'frozen') : '' }, g);
+      if (i < STAGES.length - 1) V.svg('line', { x1: x + bw, y1: 72, x2: x + bw + gap - 1, y2: 72, 'class': 'edge', 'marker-end': arrow2 }, g2);
+      var h = s.p ? 8 + 82 * Math.max(0, Math.log10(s.p) - 3) / (maxLog - 3) : 0;
+      if (s.p) V.svg('rect', { x: x + 14, y: 210 - h, width: bw - 28, height: h, 'class': on ? 'fs-accent s-accent' : 'f-line s-line' }, g2);
+      V.svg('text', { x: x + bw / 2, y: 224, 'text-anchor': 'middle', 'class': 'lbl-mono', text: s.p >= 1e6 ? V.num(s.p / 1e6, 3) + 'M' : (s.p >= 1000 ? V.num(s.p / 1000, 3) + 'k' : String(s.p)) }, g2);
+      if (s.p) {
+        var tog = function () { s2.train[i] = !s2.train[i]; draw2(); };
+        g.addEventListener('click', tog);
+        g.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tog(); } });
+      }
+    });
+    V.svg('text', { x: x0, y: 124, 'class': 'lbl-muted', text: 'parameters per stage (log-height bars)' }, g2);
+    var tr = 0; STAGES.forEach(function (s, i) { if (s2.train[i]) tr += s.p; });
+    var backboneOn = s2.train.slice(0, 5).filter(Boolean).length;
+    var strat = !backboneOn ? 'feature extraction' : (backboneOn === 5 ? 'full fine-tuning' : 'partial fine-tuning');
+    V.text('#v2-train', tr.toLocaleString('en-US'));
+    V.text('#v2-share', V.pct(tr / TOTAL, 2));
+    V.text('#v2-strat', strat);
+    var el = V.$('#v2-verdict'), msg = '', cls = '';
+    var earlyOnLateOff = (s2.train[1] || s2.train[2]) && !s2.train[4];
+    if (!s2.train[6]) { msg = 'The new head is frozen, so it stays random: nothing can learn your 10 classes. Always train the head.'; cls = 'bad'; }
+    else if (earlyOnLateOff) { msg = 'Unusual: early layers learn generic edges and textures that transfer well, while late layers are task-specific. Usually you unfreeze from the top down.'; cls = 'bad'; }
+    else {
+      var advice = { ss: 'Small data, similar to ImageNet: freeze the backbone and train only the head.', sd: 'Small data, very different: freeze early layers and carefully fine-tune some later ones (risky).', ls: 'Large data, similar: fine-tune more layers.', ld: 'Large data, very different: fine-tune most or all layers.' }[s2.data];
+      msg = advice + ' Current setup: ' + strat + (backboneOn ? ', using a small learning rate (about 10⁻⁴) for the unfrozen backbone layers.' : '.');
+      cls = 'good';
+    }
+    el.className = 'verdict ' + cls;
+    V.text(el, msg);
+  }
+  function preset(k) {
+    if (k === 'fe' || k === 'ss') s2.train = [false, false, false, false, false, false, true];
+    else if (k === 'ft' || k === 'sd') s2.train = [false, false, false, false, true, false, true];
+    else if (k === 'ls') s2.train = [false, false, true, true, true, false, true];
+    else s2.train = [true, true, true, true, true, false, true];
+  }
+  var dR = V.bindRadios('v2-d', function (v) { s2.data = v; preset(v); draw2(); });
+  var TRY2 = { fe: 'ss', ft: 'sd', all: 'ld' };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var k = b.getAttribute('data-try2');
+      dR.set(TRY2[k], true); s2.data = TRY2[k]; preset(k); draw2();
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw2();
+
+  /* ================= VIZ 3: IoU and NMS ================= */
+  var U = 50, OX = 20, OY = 14;
+  var svg3 = V.$('#v3-svg');
+  V.attr(svg3, { viewBox: '0 0 640 440' });
+  var bg = V.svg('g', {}, svg3), lay = V.svg('g', {}, svg3), top = V.svg('g', {}, svg3);
+  function X(u) { return OX + u * U; } function Y(u) { return OY + u * U; }
+  (function () {
+    for (var i = 0; i <= 12; i++) V.svg('line', { x1: X(i), x2: X(i), y1: Y(0), y2: Y(8), 'class': 'grid' }, bg);
+    for (var j = 0; j <= 8; j++) V.svg('line', { x1: X(0), x2: X(12), y1: Y(j), y2: Y(j), 'class': 'grid' }, bg);
+    for (i = 0; i <= 12; i += 2) V.svg('text', { x: X(i), y: Y(8) + 16, 'text-anchor': 'middle', 'class': 'tick', text: String(i) }, bg);
+    V.svg('rect', { x: X(0), y: Y(0), width: 12 * U, height: 8 * U, 'class': 'f-none s-line' }, bg);
+  })();
+  function area(b) { return Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]); }
+  function inter(a, b) { return Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1])); }
+  function iou(a, b) { var I = inter(a, b); return I / (area(a) + area(b) - I); }
+
+  var CANDS = [
+    { b: [1, 1, 5, 5], s: 0.95, n: 'A1' }, { b: [1.5, 1.2, 5.4, 5.3], s: 0.80, n: 'A2' }, { b: [0.6, 0.8, 4.6, 4.4], s: 0.60, n: 'A3' },
+    { b: [6.5, 4, 10.5, 8], s: 0.90, n: 'B1' }, { b: [7, 4.5, 11, 7.9], s: 0.70, n: 'B2' }, { b: [4, 3, 7.5, 6.5], s: 0.35, n: 'C' }
+  ];
+  var s3 = { mode: 'iou', pred: [0, 0, 4, 4], truth: [2, 2, 6, 6], thr: 0.5, conf: 0, status: null, last: null };
+  function nmsReset() { s3.status = CANDS.map(function (c) { return c.s < s3.conf ? 'cut' : 'open'; }); s3.last = null; }
+  function nmsStep() {
+    var best = -1;
+    CANDS.forEach(function (c, i) { if (s3.status[i] === 'open' && (best < 0 || c.s > CANDS[best].s)) best = i; });
+    if (best < 0) return false;
+    s3.status[best] = 'kept';
+    var killed = [];
+    CANDS.forEach(function (c, i) { if (s3.status[i] === 'open' && iou(CANDS[best].b, c.b) > s3.thr) { s3.status[i] = 'gone'; killed.push(c.n + ' (IoU ' + V.fmt(iou(CANDS[best].b, c.b), 3) + ')'); } });
+    s3.last = { k: CANDS[best].n, s: CANDS[best].s, killed: killed };
+    return s3.status.indexOf('open') >= 0;
+  }
+  var dragEls = [];
+  function rect(b, cls, parent, extra) {
+    var a = { x: X(b[0]), y: Y(b[1]), width: (b[2] - b[0]) * U, height: (b[3] - b[1]) * U, 'class': cls };
+    for (var k in (extra || {})) a[k] = extra[k];
+    return V.svg('rect', a, parent);
+  }
+  function draw3() {
+    V.clear(lay); V.clear(top);
+    var el = V.$('#v3-verdict');
+    if (s3.mode === 'iou') {
+      dragEls.forEach(function (d) { d.style.display = ''; });
+      var I = inter(s3.pred, s3.truth), un = area(s3.pred) + area(s3.truth) - I, v = I / un;
+      rect(s3.truth, 'fs-green s-green', lay, { 'fill-opacity': 0.5 });
+      rect(s3.pred, 'fs-accent s-accent', lay, { 'fill-opacity': 0.5 });
+      var ib = [Math.max(s3.pred[0], s3.truth[0]), Math.max(s3.pred[1], s3.truth[1]), Math.min(s3.pred[2], s3.truth[2]), Math.min(s3.pred[3], s3.truth[3])];
+      if (I > 0) rect(ib, 'f-violet s-violet', lay, { 'fill-opacity': 0.35 });
+      V.svg('text', { x: X(s3.truth[0]) + 6, y: Y(s3.truth[3]) - 8, 'class': 'lbl', text: 'true box' }, top);
+      V.svg('text', { x: X(s3.pred[0]) + 6, y: Y(s3.pred[1]) + 18, 'class': 'lbl', text: 'predicted' }, top);
+      dragTruth.setAttribute('transform', 'translate(' + X(s3.truth[0]) + ',' + Y(s3.truth[1]) + ')');
+      V.attr(dragTruthR, { width: (s3.truth[2] - s3.truth[0]) * U, height: (s3.truth[3] - s3.truth[1]) * U });
+      dragPred.setAttribute('transform', 'translate(' + X(s3.pred[0]) + ',' + Y(s3.pred[1]) + ')');
+      V.attr(dragPredR, { width: (s3.pred[2] - s3.pred[0]) * U, height: (s3.pred[3] - s3.pred[1]) * U });
+      corner.setAttribute('transform', 'translate(' + X(s3.pred[2]) + ',' + Y(s3.pred[3]) + ')');
+      V.text('#v3-k1', 'Overlap'); V.text('#v3-k2', 'Union = A + B − overlap'); V.text('#v3-k3', 'IoU');
+      V.text('#v3-r1', V.num(I, 4)); V.text('#v3-r2', V.num(area(s3.pred), 4) + ' + ' + V.num(area(s3.truth), 4) + ' − ' + V.num(I, 4) + ' = ' + V.num(un, 4)); V.text('#v3-r3', V.fmt(v, 3));
+      el.className = 'verdict ' + (v >= 0.5 ? 'good' : 'bad');
+      V.text(el, v >= 0.5 ? 'IoU ' + V.fmt(v, 3) + ' ≥ 0.5: this counts as a correct detection.' : 'IoU ' + V.fmt(v, 3) + ' < 0.5: not a correct detection. Overlap must be a large share of the union.');
+    } else {
+      dragEls.forEach(function (d) { d.style.display = 'none'; });
+      CANDS.forEach(function (c, i) {
+        var st = s3.status[i];
+        var cls = st === 'kept' ? 'f-none s-green' : (st === 'gone' || st === 'cut' ? 'f-none s-muted' : (c.n === (s3.last && s3.last.k) ? 'f-none s-accent' : 'f-none s-blue'));
+        rect(c.b, cls + (st === 'gone' || st === 'cut' ? ' thin dashed' : ''), lay, { 'stroke-width': st === 'kept' ? 3 : 1.5 });
+        var lx = c.n === 'A3' ? X(c.b[0]) + 4 : (c.n === 'A2' || c.n === 'B2' ? X(c.b[2]) - 4 : X(c.b[0]) + 4);
+        var ly = c.n === 'A2' || c.n === 'B2' ? Y(c.b[3]) - 6 : (c.n === 'A3' ? Y(c.b[3]) + 16 : Y(c.b[1]) + 16);
+        V.svg('text', { x: lx, y: ly, 'text-anchor': c.n === 'A2' || c.n === 'B2' ? 'end' : 'start', 'class': st === 'gone' || st === 'cut' ? 'lbl-muted' : 'lbl', text: c.n + ' ' + c.s.toFixed(2) + (st === 'gone' ? ' ✗' : st === 'cut' ? ' (below cut-off)' : st === 'kept' ? ' ✓' : '') }, top);
+      });
+      var kept = CANDS.filter(function (c, i) { return s3.status[i] === 'kept'; }).map(function (c) { return c.n; });
+      var open = s3.status.filter(function (x) { return x === 'open'; }).length;
+      V.text('#v3-k1', 'Kept'); V.text('#v3-k2', 'Still to check'); V.text('#v3-k3', 'Threshold');
+      V.text('#v3-r1', kept.join(', ') || '—'); V.text('#v3-r2', String(open)); V.text('#v3-r3', V.fmt(s3.thr, 2));
+      el.className = 'verdict' + (open === 0 ? ' good' : '');
+      V.text(el, s3.last ? 'Kept ' + s3.last.k + ' (score ' + s3.last.s.toFixed(2) + ', the highest left). Removed: ' + (s3.last.killed.length ? s3.last.killed.join(', ') : 'none (no remaining box overlaps it above ' + V.fmt(s3.thr, 2) + ')') + '.' + (open === 0 ? ' Done: ' + kept.join(', ') + '.' : '') : 'Press NMS step. Boxes are taken in score order: A1 0.95, B1 0.90, A2 0.80, B2 0.70, A3 0.60, C 0.35.');
+    }
+  }
+  // draggable boxes (IoU mode)
+  var dragTruth = V.svg('g', {}, svg3), dragTruthR = V.svg('rect', { x: 0, y: 0, 'class': 'f-none s-none', 'pointer-events': 'all' }, dragTruth);
+  var dragPred = V.svg('g', {}, svg3), dragPredR = V.svg('rect', { x: 0, y: 0, 'class': 'f-none s-none', 'pointer-events': 'all' }, dragPred);
+  var corner = V.svg('g', {}, svg3);
+  V.svg('circle', { r: 16, 'class': 'ring' }, corner);
+  V.svg('rect', { x: -7, y: -7, width: 14, height: 14, rx: 2, 'class': 'f-accent' }, corner);
+  dragEls = [dragTruth, dragPred, corner];
+  function mover(key, el, label) {
+    var off = null;
+    V.drag(el, {
+      svg: svg3, keyStep: U / 4, label: label,
+      onStart: function (p) { off = [p.x - X(s3[key][0]), p.y - Y(s3[key][1])]; },
+      getPos: function () { off = [0, 0]; return { x: X(s3[key][0]), y: Y(s3[key][1]) }; },
+      onMove: function (p) {
+        var b = s3[key], w = b[2] - b[0], h = b[3] - b[1];
+        var nx = V.clamp(Math.round(((p.x - (off ? off[0] : 0)) - OX) / U * 4) / 4, 0, 12 - w);
+        var ny = V.clamp(Math.round(((p.y - (off ? off[1] : 0)) - OY) / U * 4) / 4, 0, 8 - h);
+        s3[key] = [nx, ny, nx + w, ny + h]; draw3();
+      }
+    });
+  }
+  mover('truth', dragTruth, 'True box. Drag, or use arrow keys to move it.');
+  mover('pred', dragPred, 'Predicted box. Drag, or use arrow keys to move it.');
+  V.drag(corner, {
+    svg: svg3, keyStep: U / 4, label: 'Corner of the predicted box. Drag, or use arrow keys to resize.',
+    getPos: function () { return { x: X(s3.pred[2]), y: Y(s3.pred[3]) }; },
+    onMove: function (p) {
+      var x2 = V.clamp(Math.round((p.x - OX) / U * 4) / 4, s3.pred[0] + 0.5, 12), y2 = V.clamp(Math.round((p.y - OY) / U * 4) / 4, s3.pred[1] + 0.5, 8);
+      s3.pred = [s3.pred[0], s3.pred[1], x2, y2]; draw3();
+    }
+  });
+  var mR3 = V.bindRadios('v3-m', function (v) { s3.mode = v; nmsReset(); draw3(); });
+  var thrS = V.bindSlider('#v3-thr', { out: '#v3-thr-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s3.thr = v; nmsReset(); draw3(); } });
+  var confS = V.bindSlider('#v3-conf', { out: '#v3-conf-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s3.conf = v; nmsReset(); draw3(); } });
+  function toNms() { if (s3.mode !== 'nms') { mR3.set('nms', true); s3.mode = 'nms'; nmsReset(); } }
+  V.$('#v3-step').addEventListener('click', function () { toNms(); nmsStep(); draw3(); });
+  V.$('#v3-all').addEventListener('click', function () { toNms(); nmsReset(); while (nmsStep()) { /* all */ } draw3(); });
+  V.$('#v3-reset').addEventListener('click', function () { nmsReset(); s3.pred = [0, 0, 4, 4]; s3.truth = [2, 2, 6, 6]; draw3(); });
+  var TRY3 = {
+    note: function () { mR3.set('iou', true); s3.mode = 'iou'; s3.pred = [0, 0, 4, 4]; s3.truth = [2, 2, 6, 6]; },
+    half: function () { mR3.set('iou', true); s3.mode = 'iou'; s3.pred = [1, 1, 5, 5]; s3.truth = [2, 2, 6, 6]; },
+    nms: function () { thrS.set(0.5, true); s3.thr = 0.5; confS.set(0, true); s3.conf = 0; toNms(); nmsReset(); },
+    lenient: function () { thrS.set(0.7, true); s3.thr = 0.7; confS.set(0, true); s3.conf = 0; mR3.set('nms', true); s3.mode = 'nms'; nmsReset(); while (nmsStep()) { /* all */ } },
+    conf: function () { thrS.set(0.5, true); s3.thr = 0.5; confS.set(0.4, true); s3.conf = 0.4; mR3.set('nms', true); s3.mode = 'nms'; nmsReset(); while (nmsStep()) { /* all */ } }
+  };
+  V.$$('[data-try3]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      TRY3[b.getAttribute('data-try3')]();
+      draw3();
+      V.$('#viz3').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  nmsReset();
+  draw3();
+})();
+/* ================= GO DEEPER: worked-example steppers and mistake pictures ================= */
+(function () {
+  'use strict';
+  function iou(a, b) {
+    var ox = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])), oy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+    var o = ox * oy, u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - o;
+    return { o: o, u: u, v: o / u, box: o > 0 ? [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])] : null };
+  }
+
+  /* ---- Example 1: IoU ---- */
+  var TRUE = [2, 2, 6, 6];
+  var PRED = [[0, 0, 4, 4], [0, 0, 4, 4], [0, 0, 4, 4], [0, 0, 4, 4], [1, 1, 5, 5], [1.5, 1.5, 5.5, 5.5]];
+  var svgA = V.$('#ws1-svg');
+  V.attr(svgA, { viewBox: '0 0 320 230' });
+  var u = 30, ox = 70, oy = 14;
+  for (var g = 0; g <= 7; g++) {
+    V.svg('line', { x1: ox + g * u, x2: ox + g * u, y1: oy, y2: oy + 7 * u - 10, 'class': 'grid' }, svgA);
+    if (g < 7) V.svg('line', { x1: ox, x2: ox + 7 * u - 10, y1: oy + g * u, y2: oy + g * u, 'class': 'grid' }, svgA);
+  }
+  var dynA = V.svg('g', {}, svgA);
+  function rect(b, cls, parent) { return V.svg('rect', { x: ox + b[0] * u, y: oy + b[1] * u, width: (b[2] - b[0]) * u, height: (b[3] - b[1]) * u, 'class': cls, 'stroke-width': 2 }, parent); }
+  function drawA(i) {
+    var P = PRED[i], r = iou(P, TRUE);
+    V.clear(dynA);
+    if (r.box && i >= 1) rect(r.box, 'fs-violet s-none', dynA);
+    rect(TRUE, 'f-none s-blue', dynA);
+    rect(P, 'f-none s-accent', dynA);
+    V.svg('text', { x: 8, y: 40, 'class': 'lbl-sm', text: 'predicted' }, dynA);
+    V.svg('text', { x: 8, y: 56, 'class': 'lbl-sm', text: '(orange)' }, dynA);
+    V.svg('text', { x: 8, y: 196, 'class': 'lbl-sm', text: 'true (blue)' }, dynA);
+    var cap = ['each area 16', 'overlap ' + V.num(r.o, 4), 'union ' + V.num(r.u, 4), 'IoU = ' + V.fmt(r.v, 3) + ', below 0.5',
+      'offset 1: IoU = ' + V.fmt(r.v, 3), 'offset 0.5: IoU = ' + V.fmt(r.v, 3) + ', correct'];
+    V.text('#ws1-cap', cap[i]);
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Example 2: gradient through 10 plain vs residual blocks ---- */
+  var SLOPE = 0.1, N = 10;
+  var svgB = V.$('#ws2-svg');
+  var PB = V.plot(svgB, { w: 320, h: 230, m: { t: 18, r: 14, b: 34, l: 48 }, x: [0, N], y: [-10.5, 1] });
+  V.axes(PB.layer('axes', true), PB.xs, PB.ys, { xTicks: 5, yTicks: 4, xLabel: 'blocks back', yLabel: 'gradient', fmtY: function (v) { return v === 0 ? '1' : '10' + V.supText(v); } });
+  var linesB = PB.layer('lines', true);
+  function line(f, upto, cls, label) {
+    var pts = []; for (var k = 0; k <= upto; k++) pts.push([PB.xs(k), PB.ys(k * Math.log10(f))]);
+    V.svg('path', { 'class': 'curve ' + cls, d: V.path(pts) }, linesB);
+    var last = pts[pts.length - 1];
+    V.svg('circle', { cx: last[0], cy: last[1], r: 5, 'class': 'f-accent' }, linesB);
+    V.svg('text', { x: Math.max(last[0] - 8, 90), y: last[1] + (cls === 's-green' ? 20 : -10), 'text-anchor': last[0] > 120 ? 'end' : 'start', 'class': 'lbl-sm', text: label }, linesB);
+  }
+  var STATE_B = [{ p: 1 }, { p: N }, { p: N, r: 1 }, { p: N, r: N }, { p: N, r: N }];
+  function drawB(i) {
+    var st = STATE_B[i];
+    V.clear(linesB);
+    line(SLOPE, st.p, 's-red', 'plain ' + V.num(Math.pow(SLOPE, st.p), 3));
+    if (st.r) line(1 + SLOPE, st.r, 's-green', 'ResNet ' + V.num(Math.pow(1 + SLOPE, st.r), 3));
+    V.text('#ws2-cap', 'plain: ' + V.num(Math.pow(SLOPE, st.p), 3) + (st.r ? ', residual: ' + V.num(Math.pow(1 + SLOPE, st.r), 3) : ''));
+  }
+  V.stepper('#ws2', { onStep: drawB });
+
+  /* ---- Mistake picture 1: three offsets ---- */
+  var svgM = V.$('#mk1-svg');
+  V.attr(svgM, { viewBox: '0 0 420 160' });
+  [2, 1, 0.5].forEach(function (d, k) {
+    var s = 20, x0 = 18 + k * 136, y0 = 14;
+    var r = iou([0, 0, 4, 4], [d, d, 4 + d, 4 + d]);
+    V.svg('rect', { x: x0, y: y0, width: 4 * s, height: 4 * s, 'class': 'f-none s-accent', 'stroke-width': 2 }, svgM);
+    V.svg('rect', { x: x0 + d * s, y: y0 + d * s, width: 4 * s, height: 4 * s, 'class': 'f-none s-blue', 'stroke-width': 2 }, svgM);
+    V.svg('text', { x: x0 + 60, y: 150, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'offset ' + d + ': IoU ' + V.fmt(r.v, 3) }, svgM);
+  });
+})();
+</script>
+</body>
+</html>

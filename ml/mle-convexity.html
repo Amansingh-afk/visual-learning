@@ -1,0 +1,900 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maximum likelihood &amp; convexity · Visual ML notes</title>
+<meta name="description" content="Maximum likelihood estimation with a coin, then convex sets and convex functions with a draggable chord test.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+  .readouts.wide { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="index.html" aria-current="page">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Machine learning</a></li>
+    <li aria-current="page">Maximum likelihood &amp; convexity</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Machine learning · Topic 4 of 16 · Foundations</p>
+  <h1>Maximum likelihood &amp; convexity</h1>
+  <p class="big-idea">Fit a model by asking <em>which settings make the data you saw least surprising</em>. Then hope the score is a bowl, because a bowl has only one bottom to find.</p>
+  <div class="hero-meta"><span>About 25 minutes</span><span>Needs: probability (topic 3), the idea of a slope</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>You find a coin and toss it 10 times. You get 7 heads. Is it a fair coin? A coin that lands heads only 10% of the time would almost never give 7 heads. A coin that lands heads 70% of the time gives 7 heads quite often. So 70% is the most believable guess. You picked the setting that makes what you saw least surprising.</p>
+  </div>
+  <p>That is <span class="t">maximum likelihood estimation</span> (MLE). It is the standard recipe for fitting a model's numbers to data. Many models later on, such as least squares (topic 5) and logistic regression (topic 9), are fitted this way.</p>
+  <ul>
+    <li><strong>The unknown setting</strong> (the coin's heads-rate <i>p</i>) is the <span class="t">parameter</span>, often written <i>θ</i> ("theta").</li>
+    <li><strong>"How unsurprising is my data under this setting?"</strong> is the <span class="t">likelihood</span> L(<i>θ</i>): the probability of the observed data, viewed as a function of <i>θ</i>.</li>
+    <li><strong>The most believable setting</strong> is the <span class="t">maximum likelihood estimate</span> <i>θ̂</i>: the <i>θ</i> where L is highest.</li>
+    <li><strong>A score shaped like a bowl</strong> is a <span class="t">convex function</span>. A bowl has no false bottoms, so any downhill walk ends at the true lowest point.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1: coin likelihood ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Find the most believable coin</h3>
+    <p>Choose how many tosses and how many heads. The curve shows how likely those results are for every possible heads-rate <i>p</i>. Drag the orange point to try a guess.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="Likelihood of the observed coin tosses as a function of the heads probability p, with a draggable guess and the peak marked."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">likelihood curve</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">your guess p</span></li>
+    <li class="c-green"><span class="swatch dash"></span><span class="c-muted">peak p̂ = k / n</span></li>
+    <li class="c-violet"><span class="swatch"></span><span class="c-muted">slope (log view)</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v1-view-label">View</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-view-label">
+        <input type="radio" name="v1-view" id="v1-view-l" value="lik" checked><label for="v1-view-l">Likelihood</label>
+        <input type="radio" name="v1-view" id="v1-view-ll" value="log"><label for="v1-view-ll">Log-likelihood</label>
+      </div>
+    </div>
+    <div class="control grow"><label for="v1-n">Tosses <span class="m"><i>n</i></span></label><input type="range" id="v1-n" min="1" max="100" step="1" value="10"><output id="v1-n-out" for="v1-n"></output></div>
+    <div class="control grow"><label for="v1-k">Heads <span class="m"><i>k</i></span></label><input type="range" id="v1-k" min="0" max="10" step="1" value="7"><output id="v1-k-out" for="v1-k"></output></div>
+    <div class="control grow"><label for="v1-p">Guess <span class="m"><i>p</i></span></label><input type="range" id="v1-p" min="0" max="1" step="0.01" value="0.5"><output id="v1-p-out" for="v1-p"></output></div>
+  </div>
+  <div class="readouts wide" aria-live="polite">
+    <div class="readout"><span class="k">L(p) = pᵏ(1 − p)ⁿ⁻ᵏ</span><span class="v" id="v1-L">0</span></div>
+    <div class="readout"><span class="k">ℓ(p) = log L(p)</span><span class="v" id="v1-ll">0</span></div>
+    <div class="readout"><span class="k">slope ℓ′(p)</span><span class="v" id="v1-sl">0</span></div>
+    <div class="readout accent"><span class="k">best guess p̂ = k / n</span><span class="v" id="v1-hat">0</span></div>
+    <div class="readout"><span class="k">L(p̂) / L(p)</span><span class="v" id="v1-ratio">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>A silly guess.</strong> 7 heads in 10 tosses, guess <span class="m"><i>p</i> = 0.1</span>. L is about 7.3 × 10<sup>−8</sup>: almost impossible. At <span class="m"><i>p</i> = 0.7</span> it is about 0.0022, some 30 000 times larger.</span><button class="btn small" type="button" data-try="silly">Set it up</button></li>
+    <li><span><strong>Fair or not?</strong> Same data, guess 0.5. The peak at 0.7 is only about 2.3 times more likely. Ten tosses can't rule out a fair coin.</span><button class="btn small" type="button" data-try="fair">Set it up</button></li>
+    <li><span><strong>More data, sharper peak.</strong> 70 heads in 100. Same peak at 0.7, but now 0.5 is about 3700 times less likely (the readout L(p̂) / L(p) shows 3745).</span><button class="btn small" type="button" data-try="more">Set it up</button></li>
+    <li><span><strong>Log view.</strong> Switch to log-likelihood. The peak stays at the same <i>p</i>, and the slope there is exactly 0. Logs turn products into sums, which are easier to work with.</span><button class="btn small" type="button" data-try="log">Set it up</button></li>
+    <li><span><strong>Too few tosses.</strong> 3 tosses, 0 heads. MLE says <span class="m"><i>p̂</i> = 0</span>: "this coin never lands heads". With little data, MLE can be overconfident.</span><button class="btn small" type="button" data-try="zero">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Model:</strong> independent tosses, each heads with probability <i>p</i>. The likelihood of one particular sequence with <i>k</i> heads is <span class="m"><i>p</i><sup><i>k</i></sup>(1 − <i>p</i>)<sup><i>n</i>−<i>k</i></sup></span>. In the likelihood view the curve is scaled so its peak is 1; the readouts show true values. L is the chance of one exact order of heads and tails. The chance of 7 heads in any order is C(10, 7) × 0.0022 = 120 × 0.0022 ≈ 0.27, which matches "quite often". The extra factor C(<i>n</i>, <i>k</i>) does not depend on <i>p</i>, so the peak is in the same place. Logs are natural logs.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Assume a model.</strong> Here: each toss is heads with some unknown chance <i>p</i>, independently of the others.</li>
+    <li><strong>Write the probability of your data.</strong> Independent events multiply: <span class="m"><i>p</i> · <i>p</i> · … · (1 − <i>p</i>) · …</span>, giving <span class="m"><i>p</i><sup><i>k</i></sup>(1 − <i>p</i>)<sup><i>n</i>−<i>k</i></sup></span>.</li>
+    <li><strong>Read it as a function of <i>p</i>.</strong> The data are fixed now. Only <i>p</i> moves. That function is the likelihood.</li>
+    <li><strong>Take logs.</strong> Products become sums, and tiny numbers like 0.0000001 stop getting rounded to zero by the computer. The log never changes where the peak is, because log only ever goes up.</li>
+    <li><strong>Find the top.</strong> Set the slope of the log-likelihood to zero and solve. For the coin, the answer is <span class="m"><i>p̂</i> = <i>k</i> / <i>n</i></span>: the fraction of heads you saw.</li>
+    <li><strong>Losses come from here.</strong> Libraries minimise the <span class="t">negative log-likelihood</span> instead. Same answer, written as a loss to make small.</li>
+  </ol>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>The likelihood is P(data | <i>θ</i>), not P(<i>θ</i> | data). It does not say "70% chance the coin's rate is 0.7". It says "0.7 makes the data most probable".</p>
+  </div>
+</section>
+
+<!-- ============ CONVEX SETS ============ -->
+<section class="story" aria-labelledby="s-sets">
+  <h2 id="s-sets"><span class="num">03</span>Convex sets: no dents, no holes</h2>
+  <p><strong>Why sets?</strong> Fitting means finding the bottom of a loss. Later you will minimise a loss while staying inside an allowed region: the LASSO budget (topic 7) and the SVM rules (topic 12). If that region has no dents or holes, the "one bottom only" argument from section 04 still works. So first, what does "no dents" mean?</p>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Stand anywhere in a room. If you can see every other spot without a wall in the way, the room is convex. A rectangle or a round room is. An L-shaped room is not: from one leg of the L you can't see round the corner into the other.</p>
+  </div>
+  <p>A set is a <span class="t">convex set</span> if the straight line between any two of its points stays inside it. The points on that line are <span class="t">convex combinations</span>: weighted averages <span class="m">αx + (1 − α)y</span> with α between 0 and 1.</p>
+</section>
+
+<figure class="viz" id="viz3" aria-labelledby="viz3-title">
+  <div class="viz-head">
+    <h3 id="viz3-title">Try to break out of the shape</h3>
+    <p>Pick a shape and drag the two points. The segment between them turns red wherever it leaves the shape. One red piece is enough to prove the shape is not convex.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v3-svg" role="img" aria-label="A shape with two draggable points and the segment between them, coloured green inside the shape and red outside."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">the set</span></li>
+    <li class="c-green"><span class="swatch"></span><span class="c-muted">segment inside</span></li>
+    <li class="c-red"><span class="swatch"></span><span class="c-muted">segment outside</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">the two points</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v3-sh-label">Shape</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v3-sh-label">
+        <input type="radio" name="v3-sh" id="v3-sh-disc" value="disc" checked><label for="v3-sh-disc">Disc</label>
+        <input type="radio" name="v3-sh" id="v3-sh-tri" value="tri"><label for="v3-sh-tri">Triangle</label>
+        <input type="radio" name="v3-sh" id="v3-sh-dia" value="dia"><label for="v3-sh-dia">Diamond</label>
+        <input type="radio" name="v3-sh" id="v3-sh-L" value="L"><label for="v3-sh-L">L-shape</label>
+        <input type="radio" name="v3-sh" id="v3-sh-ring" value="ring"><label for="v3-sh-ring">Ring</label>
+      </div>
+    </div>
+  </div>
+  <p class="verdict" id="v3-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Round the corner.</strong> In the L-shape, put one point in each leg. The segment cuts across the missing corner.</span><button class="btn small" type="button" data-try3="L">Set it up</button></li>
+    <li><span><strong>Through the hole.</strong> In the ring, pick two opposite points. Their midpoint is the centre, which is not in the ring.</span><button class="btn small" type="button" data-try3="ring">Set it up</button></li>
+    <li><span><strong>Corner to corner.</strong> The triangle <span class="m">x<sub>1</sub> ≥ 0, x<sub>2</sub> ≥ 0, x<sub>1</sub> + x<sub>2</sub> ≤ 2</span>. From (2, 0) to (0, 2) the midpoint (1, 1) sits exactly on the edge: still inside.</span><button class="btn small" type="button" data-try3="tri">Set it up</button></li>
+    <li><span><strong>The diamond.</strong> <span class="m">|x<sub>1</sub>| + |x<sub>2</sub>| ≤ 2</span>, the ℓ<sub>1</sub> ball. Try as hard as you like: it is convex. LASSO uses this shape.</span><button class="btn small" type="button" data-try3="dia">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Shapes:</strong> disc ‖x‖ ≤ 2; triangle as above; diamond |x<sub>1</sub>| + |x<sub>2</sub>| ≤ 2; L-shape = [−2, 2] × [−2, 0] together with [−2, 0] × [0, 2]; ring 1 ≤ ‖x‖ ≤ 2.2. Points snap to tenths.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-sets2">
+  <ol class="steps">
+    <li><strong>Half-spaces are convex.</strong> One straight rule like <span class="m">a<sup>T</sup>x ≤ b</span> keeps one side of a line (a <span class="t">hyperplane</span> in many dimensions). That side is a <span class="t">half-space</span>.</li>
+    <li><strong>Many rules at once are convex.</strong> Several such rules, <span class="m">Ax ≤ b</span>, cut out a <span class="t">polyhedral set</span>, like the triangle. An <span class="t">intersection</span> of convex sets is always convex.</li>
+    <li><strong>Balls are convex.</strong> Every <span class="t">norm ball</span> {x : ‖x‖ ≤ r} is convex, thanks to the triangle inequality. That includes the disc and the diamond.</li>
+    <li><strong>Unions and holes usually are not.</strong> Two separate discs, an L, or a ring all fail.</li>
+  </ol>
+</section>
+
+<!-- ============ VIZ 2: convex functions ============ -->
+<section class="story" aria-labelledby="s-fun">
+  <h2 id="s-fun"><span class="num">04</span>Convex functions: the string test</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Stretch a string between two points on the inside of a bowl. The string stays above the surface. Do the same on an egg carton, between two dips: the string passes under the bump in between. A marble in the bowl always ends at the one lowest point. In the egg carton it gets stuck in whichever dip is nearest.</p>
+  </div>
+  <p>The string is a <span class="t">chord</span>. A function is convex if its graph never rises above any chord.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Stretch a chord and test the curve</h3>
+    <p>Drag the two violet ends along the curve. The slider α picks a point between them. Green gap: curve on or below the chord. Red gap: the curve pops above it, so the function is not convex.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="A function's graph with a chord between two draggable points and a marker comparing the curve and the chord at a chosen point."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">f(x)</span></li>
+    <li class="c-violet"><span class="swatch"></span><span class="c-muted">chord</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">f at the mixed point</span></li>
+    <li class="c-red"><span class="swatch"></span><span class="c-muted">where f″ &lt; 0 (bends down)</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-fn-label">Function</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-fn-label">
+        <input type="radio" name="v2-fn" id="v2-fn-sq" value="sq" checked><label for="v2-fn-sq">x²</label>
+        <input type="radio" name="v2-fn" id="v2-fn-w" value="w"><label for="v2-fn-w">x⁴ − 2x²</label>
+        <input type="radio" name="v2-fn" id="v2-fn-exp" value="exp"><label for="v2-fn-exp">eˣ</label>
+        <input type="radio" name="v2-fn" id="v2-fn-abs" value="abs"><label for="v2-fn-abs">|x|</label>
+        <input type="radio" name="v2-fn" id="v2-fn-cube" value="cube"><label for="v2-fn-cube">x³</label>
+      </div>
+    </div>
+    <div class="control grow"><label for="v2-al">Mix <span class="m"><i>α</i></span></label><input type="range" id="v2-al" min="0" max="1" step="0.01" value="0.25"><output id="v2-al-out" for="v2-al"></output></div>
+    <label class="switch"><input type="checkbox" id="v2-bend" checked> Show where f″ &lt; 0</label>
+    <div class="btn-row"><button class="btn primary" type="button" id="v2-hunt">Hunt for a bad chord</button></div>
+  </div>
+  <div class="readouts wide" aria-live="polite">
+    <div class="readout"><span class="k">z = αx₁ + (1 − α)x₂</span><span class="v" id="v2-z">0</span></div>
+    <div class="readout accent"><span class="k">curve f(z)</span><span class="v" id="v2-fz">0</span></div>
+    <div class="readout"><span class="k">chord αf(x₁) + (1 − α)f(x₂)</span><span class="v" id="v2-ch">0</span></div>
+    <div class="readout"><span class="k">f″(z)</span><span class="v" id="v2-f2">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>A bowl passes.</strong> <span class="m">f(<i>x</i>) = <i>x</i><sup>2</sup></span>, <span class="m"><i>x</i><sub>1</sub> = −1</span>, <span class="m"><i>x</i><sub>2</sub> = 3</span>, <span class="m"><i>α</i> = ¼</span>. Then z = 2: the curve is at 4, the chord at 7. 4 ≤ 7.</span><button class="btn small" type="button" data-try2="sq">Set it up</button></li>
+    <li><span><strong>Two valleys fail.</strong> <span class="m"><i>x</i><sup>4</sup> − 2<i>x</i><sup>2</sup></span> from −1 to 1, <span class="m"><i>α</i> = ½</span>. The curve is at 0 but the chord is at −1. One failure proves it is not convex.</span><button class="btn small" type="button" data-try2="w">Set it up</button></li>
+    <li><span><strong>A corner is fine.</strong> |x| has a sharp point at 0 and no second derivative there. The chord test still passes everywhere: convex.</span><button class="btn small" type="button" data-try2="abs">Set it up</button></li>
+    <li><span><strong>Half convex.</strong> x³ bends up for x &gt; 0 but down for x &lt; 0. Chords on the right pass; put both ends on the left and it fails.</span><button class="btn small" type="button" data-try2="cube">Set it up</button></li>
+  </ul>
+  <figcaption><strong>The test:</strong> f is convex when <span class="m">f(<i>α</i><i>x</i><sub>1</sub> + (1 − <i>α</i>)<i>x</i><sub>2</sub>) ≤ <i>α</i>f(<i>x</i><sub>1</sub>) + (1 − <i>α</i>)f(<i>x</i><sub>2</sub>)</span> for every pair of points and every <i>α</i> in [0, 1]. "Hunt" checks 4000 random pairs and mixes.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-why">
+  <h3 id="s-why">Why a bowl is good news</h3>
+  <ol class="steps">
+    <li><strong>One bottom only.</strong> For a convex function, every <span class="t">local minimum</span> (lowest point nearby) is a <span class="t">global minimum</span> (lowest point anywhere).</li>
+    <li><strong>Flat means done.</strong> Where the slope is zero, a convex function is at its minimum. For non-convex functions a flat spot could be a peak or a saddle. On x<sup>4</sup> − 2x<sup>2</sup>, x = 0 is flat but it is a hump.</li>
+    <li><strong>Most classic ML losses are bowls.</strong> Least squares, ridge, LASSO, logistic regression and SVMs all lead to convex problems. That is why gradient descent finds their best answer.</li>
+  </ol>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">05</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Parameter θ</dt><dd>The unknown setting of a model, such as a coin's heads-rate or a Gaussian's μ and σ<sup>2</sup>.</dd></div>
+    <div><dt>Likelihood L(θ)</dt><dd>Probability (or density) of the observed data, as a function of θ: Π p(x<sub><i>i</i></sub>; θ) for independent samples.</dd></div>
+    <div><dt>Log-likelihood ℓ(θ)</dt><dd>log L(θ) = Σ log p(x<sub><i>i</i></sub>; θ). Same peak, easier sums.</dd></div>
+    <div><dt>Maximum likelihood estimate θ̂</dt><dd>argmax L(θ): the θ that makes the data most probable.</dd></div>
+    <div><dt>argmax</dt><dd>"The input that gives the largest output", not the largest output itself.</dd></div>
+    <div><dt>i.i.d.</dt><dd>Independent and identically distributed: every sample comes from the same distribution, independently.</dd></div>
+    <div><dt>Negative log-likelihood</dt><dd>−ℓ(θ). Minimising it is MLE written as a loss.</dd></div>
+    <div><dt>MLE ↔ least squares</dt><dd>With Gaussian noise, maximising likelihood is the same as minimising the sum of squared errors. Other noise gives other losses: Laplace noise gives absolute errors; Bernoulli (0/1) labels give cross-entropy (topic 9).</dd></div>
+    <div><dt>Convex combination</dt><dd>αx + (1 − α)y with 0 ≤ α ≤ 1: a point on the segment from y to x.</dd></div>
+    <div><dt>Convex set</dt><dd>Contains the whole segment between any two of its points.</dd></div>
+    <div><dt>Half-space, hyperplane</dt><dd>{x : a<sup>T</sup>x ≤ b} is one side of the hyperplane a<sup>T</sup>x = b.</dd></div>
+    <div><dt>Polyhedral set</dt><dd>{x : Ax ≤ b}: an intersection of half-spaces. Convex; may be unbounded.</dd></div>
+    <div><dt>Norm ball</dt><dd>{x : ‖x‖ ≤ r}. The ℓ<sub>2</sub> ball is a disc; the ℓ<sub>1</sub> ball is a diamond. Both convex.</dd></div>
+    <div><dt>Intersection, union</dt><dd>Intersections of convex sets are convex; unions and complements usually are not.</dd></div>
+    <div><dt>Convex function</dt><dd>f(αx<sub>1</sub> + (1 − α)x<sub>2</sub>) ≤ αf(x<sub>1</sub>) + (1 − α)f(x<sub>2</sub>): graph on or below every chord.</dd></div>
+    <div><dt>Chord</dt><dd>The straight segment joining two points on the graph.</dd></div>
+    <div><dt>Strictly convex</dt><dd>Strictly below every chord. No flat stretches; the minimiser, if any, is unique.</dd></div>
+    <div><dt>Concave</dt><dd>−f is convex: an upside-down bowl. Straight lines (affine functions) are both convex and concave.</dd></div>
+    <div><dt>Second-derivative test</dt><dd>In one variable: convex ⇔ f″(x) ≥ 0 everywhere.</dd></div>
+    <div><dt>Partial derivative, gradient</dt><dd>∂f/∂x<sub><i>i</i></sub> holds the other variables fixed. The gradient ∇f lists them all and points uphill fastest.</dd></div>
+    <div><dt>Convex optimisation problem</dt><dd>Minimise a convex function over a convex set. Every local minimum is global.</dd></div>
+    <div><dt>Local vs global minimum, saddle</dt><dd>Lowest nearby vs lowest overall. A saddle curves up one way and down another, like x<sub>1</sub><sup>2</sup> − x<sub>2</sub><sup>2</sup>.</dd></div>
+  </dl>
+  <details class="more">
+  <summary>For later: 4 more advanced terms</summary>
+  <dl class="terms">
+    <div><dt>Hessian ∇<sup>2</sup>f</dt><dd>The matrix of second partial derivatives. Convex ⇔ it is PSD everywhere (topic 2).</dd></div>
+    <div><dt>First-order condition</dt><dd>Convex ⇔ the graph lies on or above every tangent line or plane.</dd></div>
+    <div><dt>Convexity-preserving operations</dt><dd>Non-negative weighted sums, plugging in Ax + b, taking a maximum (for example max(0, 1 − m), the SVM hinge loss), and norms all keep convexity.</dd></div>
+    <div><dt>Sublevel set</dt><dd>{x : f(x) ≤ t}. Convex whenever f is convex.</dd></div>
+  </dl>
+  </details>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">06</span>The maths, gently</h2>
+
+  <h3>The MLE recipe</h3>
+  <div class="math">L(<i>θ</i>) = Π<sub><i>i</i>=1</sub><sup><i>n</i></sup> p(<i>x</i><sub><i>i</i></sub> ; <i>θ</i>),&nbsp;&nbsp; ℓ(<i>θ</i>) = Σ<sub><i>i</i>=1</sub><sup><i>n</i></sup> log p(<i>x</i><sub><i>i</i></sub> ; <i>θ</i>),&nbsp;&nbsp; <i>θ̂</i> = argmax<sub><i>θ</i></sub> ℓ(<i>θ</i>)</div>
+  <dl class="where">
+    <div><dt><i>x</i><sub><i>i</i></sub></dt><dd>data point number <i>i</i>, out of <i>n</i></dd></div>
+    <div><dt>p(<i>x</i><sub><i>i</i></sub> ; <i>θ</i>)</dt><dd>its probability (or density) when the parameter is <i>θ</i></dd></div>
+    <div><dt>Π</dt><dd>multiply all the terms together</dd></div>
+    <div><dt>log</dt><dd>natural log; it turns the product into the sum Σ</dd></div>
+  </dl>
+
+  <h3>The coin, worked through</h3>
+  <p>One reminder from school calculus: the slope of log <i>p</i> is 1/<i>p</i>, and the slope of log(1 − <i>p</i>) is −1/(1 − <i>p</i>).</p>
+  <p>1000 tosses give 620 heads. The log-likelihood is <span class="m">ℓ(<i>p</i>) = 620 log <i>p</i> + 380 log(1 − <i>p</i>)</span>. Its slope is set to zero:</p>
+  <div class="math"><i>h</i>/<i>p</i> − (<i>n</i> − <i>h</i>)/(1 − <i>p</i>) = 0&nbsp; ⇒&nbsp; <i>h</i>(1 − <i>p</i>) = (<i>n</i> − <i>h</i>)<i>p</i>&nbsp; ⇒&nbsp; <i>p̂</i> = <i>h</i>/<i>n</i> = 0.62</div>
+  <dl class="where">
+    <div><dt><i>h</i></dt><dd>number of heads (620)</dd></div>
+    <div><dt><i>n</i></dt><dd>number of tosses (1000)</dd></div>
+    <div><dt>1/<i>p</i>, −1/(1 − <i>p</i>)</dt><dd>the slopes of log <i>p</i> and log(1 − <i>p</i>)</dd></div>
+  </dl>
+  <p>The second derivative, <span class="m">−<i>h</i>/<i>p</i><sup>2</sup> − (<i>n</i> − <i>h</i>)/(1 − <i>p</i>)<sup>2</sup></span>, is always negative. So ℓ is concave (an upside-down bowl), and this flat point is its top.</p>
+
+  <h3>The Gaussian, worked through</h3>
+  <p>For data assumed i.i.d. 𝒩(<i>μ</i>, <i>σ</i><sup>2</sup>), the same recipe gives</p>
+  <div class="math"><i>μ̂</i> = (1/<i>n</i>) Σ <i>x</i><sub><i>i</i></sub>,&nbsp;&nbsp; <i>σ̂</i><sup>2</sup> = (1/<i>n</i>) Σ (<i>x</i><sub><i>i</i></sub> − <i>μ̂</i>)<sup>2</sup></div>
+  <dl class="where">
+    <div><dt><i>μ̂</i></dt><dd>the sample mean</dd></div>
+    <div><dt><i>σ̂</i><sup>2</sup></dt><dd>the average squared deviation (divides by <i>n</i>)</dd></div>
+  </dl>
+  <p>Data 2, 4, 6: <i>μ̂</i> = 4 and <i>σ̂</i><sup>2</sup> = (4 + 0 + 4)/3 = 8/3 ≈ 2.67. The usual "sample variance" divides by <i>n</i> − 1 and gives 4; the MLE is slightly biased.</p>
+  <p><strong>MLE gives least squares.</strong> If <span class="m"><i>y</i><sub><i>i</i></sub> = β<sup>T</sup>x<sub><i>i</i></sub> + <i>ε</i><sub><i>i</i></sub></span> with Gaussian noise <i>ε</i><sub><i>i</i></sub>, the log-likelihood is a constant minus <span class="m">Σ(<i>y</i><sub><i>i</i></sub> − β<sup>T</sup>x<sub><i>i</i></sub>)<sup>2</sup> / (2<i>σ</i><sup>2</sup>)</span>. Maximising it means minimising the squared errors.</p>
+
+  <h3>Convex function tests</h3>
+  <div class="math left">chord:&nbsp; f(<i>α</i><i>x</i><sub>1</sub> + (1 − <i>α</i>)<i>x</i><sub>2</sub>) ≤ <i>α</i>f(<i>x</i><sub>1</sub>) + (1 − <i>α</i>)f(<i>x</i><sub>2</sub>)<br>curvature:&nbsp; f″(<i>x</i>) ≥ 0 for all <i>x</i>&nbsp;&nbsp; (many variables: ∇<sup>2</sup>f(x) is PSD)<br>tangent:&nbsp; f(<i>y</i>) ≥ f(<i>x</i>) + ∇f(<i>x</i>)<sup>T</sup>(<i>y</i> − <i>x</i>)</div>
+  <dl class="where">
+    <div><dt><i>x</i><sub>1</sub>, <i>x</i><sub>2</sub></dt><dd>any two points in the domain</dd></div>
+    <div><dt><i>α</i></dt><dd>a mixing weight between 0 and 1</dd></div>
+    <div><dt>f″</dt><dd>the second derivative: how the slope changes (curvature)</dd></div>
+    <div><dt>∇f, ∇<sup>2</sup>f</dt><dd>the gradient and the Hessian</dd></div>
+  </dl>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>f(x)</th><th>f″(x)</th><th>verdict on all of ℝ</th></tr></thead>
+      <tbody>
+        <tr><td>x<sup>2</sup></td><td>2 &gt; 0</td><td>strictly convex</td></tr>
+        <tr><td>−x<sup>2</sup></td><td>−2 &lt; 0</td><td>concave</td></tr>
+        <tr><td>e<sup>x</sup></td><td>e<sup>x</sup> &gt; 0</td><td>strictly convex</td></tr>
+        <tr><td>x<sup>3</sup></td><td>6x, changes sign</td><td>neither (convex only for x ≥ 0)</td></tr>
+        <tr><td>x<sup>4</sup> − 2x<sup>2</sup></td><td>12x<sup>2</sup> − 4, negative for |x| &lt; 1/√3 ≈ 0.577</td><td>neither: two valleys and a hump</td></tr>
+      </tbody>
+      <caption>The second-derivative test. (x<sup>4</sup> alone is strictly convex even though f″(0) = 0.)</caption>
+    </table>
+  </div>
+  <p><strong>Hessian example.</strong> For <span class="m">f = x<sub>1</sub><sup>2</sup> + x<sub>1</sub>x<sub>2</sub> + 2x<sub>2</sub><sup>2</sup></span>, the Hessian has rows (2, 1) and (1, 4). Its eigenvalues are 3 ± √2 ≈ 4.41 and 1.59, both positive, so f is strictly convex. For <span class="m">x<sub>1</sub><sup>2</sup> − x<sub>2</sub><sup>2</sup></span> the eigenvalues are 2 and −2: a saddle, not convex.</p>
+  <p><strong>Tangent example.</strong> For x<sup>2</sup>, the tangent at 1 is 2y − 1. The gap y<sup>2</sup> − (2y − 1) = (y − 1)<sup>2</sup> is never negative, so the parabola never dips below its tangent.</p>
+
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>A zero slope proves a minimum only for convex functions. And α must stay between 0 and 1: α = 2 gives a point on the line but outside the segment.</p>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">07</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>MLE: <span class="m"><i>θ̂</i> = argmax Σ log p(<i>x</i><sub><i>i</i></sub> ; <i>θ</i>)</span>. Take logs, differentiate, set to 0.</li>
+      <li>Coin: <span class="m"><i>p̂</i> = <i>h</i>/<i>n</i></span>. Gaussian: <i>μ̂</i> = sample mean, <i>σ̂</i><sup>2</sup> = average squared deviation (divide by <i>n</i>).</li>
+      <li>Gaussian noise + MLE = least squares. Losses are negative log-likelihoods.</li>
+      <li>Convex set: the segment between any two points stays inside. Half-spaces, polyhedra, norm balls and intersections are convex.</li>
+      <li>Convex function: graph below every chord. Tests: f″ ≥ 0, or Hessian PSD.</li>
+      <li>For convex f, slope zero ⇒ global minimum. That is why convex losses are easy to optimise.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">08</span>Go deeper</h2>
+  <p>A maximum-likelihood fit and a convexity check, worked by hand one line at a time, then every formula in one place and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" role="group" id="ws1" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: the most believable coin</h4>
+      <p>10 tosses, 7 heads and 3 tails. Each toss is heads with unknown chance <i>p</i>, independently. Find <i>p̂</i> by maximum likelihood.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="The log-likelihood curve for p between 0.05 and 0.95, with the current guess marked and its slope drawn as a short line."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">L(<i>p</i>) = <i>p</i><sup>7</sup>(1 − <i>p</i>)<sup>3</sup>.</div>
+          <p class="step-why">Independent tosses multiply: seven factors of <i>p</i> for the heads and three of 1 − <i>p</i> for the tails. The data are fixed; only <i>p</i> moves.</p></li>
+        <li><div class="step-work">ℓ(<i>p</i>) = log L(<i>p</i>) = 7 log <i>p</i> + 3 log(1 − <i>p</i>).</div>
+          <p class="step-why">The log turns the product into a sum. It never moves the peak, because log only ever goes up.</p></li>
+        <li><div class="step-work">ℓ′(<i>p</i>) = 7/<i>p</i> − 3/(1 − <i>p</i>). &nbsp;At <i>p</i> = 0.5: 14 − 6 = 8.</div>
+          <p class="step-why">We differentiated each term. The slope of log <i>p</i> is 1/<i>p</i>, so 7 log <i>p</i> has slope 7/<i>p</i>. The slope of log(1 − <i>p</i>) is 1/(1 − <i>p</i>) times the slope of (1 − <i>p</i>), which is −1 (the chain rule). So 3 log(1 − <i>p</i>) has slope −3/(1 − <i>p</i>). At 0.5 the total slope is positive, so the curve still climbs: the top is to the right.</p></li>
+        <li><div class="step-work">7/<i>p</i> = 3/(1 − <i>p</i>) &nbsp;⇒&nbsp; 7(1 − <i>p</i>) = 3<i>p</i> &nbsp;⇒&nbsp; 7 = 10<i>p</i> &nbsp;⇒&nbsp; <i>p̂</i> = 0.7.</div>
+          <p class="step-why">We set the slope to zero and solved. The answer is the fraction of heads you saw, <i>h</i>/<i>n</i>.</p></li>
+        <li><div class="step-work">ℓ″(<i>p</i>) = −7/<i>p</i><sup>2</sup> − 3/(1 − <i>p</i>)<sup>2</sup>; &nbsp;at 0.7: −14.29 − 33.33 ≈ −47.6 &lt; 0.</div>
+          <p class="step-why">Both terms are minus a square divided by a positive number, so ℓ″ is below 0 for every <i>p</i> between 0 and 1, not just at 0.7. So ℓ is concave: an upside-down bowl. The flat point must be the top, not a dip.</p></li>
+        <li><div class="step-work">L(0.7) ≈ 0.00222, &nbsp;L(0.5) = 0.5<sup>10</sup> ≈ 0.000977; &nbsp;ratio ≈ 2.28.</div>
+          <p class="step-why">0.7 explains the data best, but only about 2.3 times better than a fair coin. Ten tosses are weak evidence.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" role="group" data-auto aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: is this bowl really a bowl? (the Hessian test)</h4>
+      <p><span class="m">f(x) = x<sub>1</sub><sup>2</sup> + x<sub>1</sub>x<sub>2</sub> + 2x<sub>2</sub><sup>2</sup></span>. Show it is convex and find its minimum.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">∂f/∂x<sub>1</sub> = 2x<sub>1</sub> + x<sub>2</sub>, &nbsp;∂f/∂x<sub>2</sub> = x<sub>1</sub> + 4x<sub>2</sub>.</div>
+          <p class="step-why">The gradient: the slope in each direction. ∂f/∂x<sub>1</sub> means: treat x<sub>2</sub> as a fixed number and take the ordinary slope in x<sub>1</sub>. For the middle term x<sub>1</sub>x<sub>2</sub> that slope is x<sub>2</sub>.</p></li>
+        <li><div class="step-work">H = ∇<sup>2</sup>f = [[2, 1], [1, 4]].</div>
+          <p class="step-why">Differentiate each slope again. The Hessian holds every second derivative: the curvature in every direction. Here it is the same at every point.</p></li>
+        <li><div class="step-work">det(H − λI) = (2 − λ)(4 − λ) − 1 = λ<sup>2</sup> − 6λ + 7 = 0.</div>
+          <p class="step-why">The eigenvalues of H are the curvatures along its two main directions.</p></li>
+        <li><div class="step-work">λ = (6 ± √(36 − 28)) / 2 = 3 ± √2 ≈ 4.414 and 1.586.</div>
+          <p class="step-why">Both curvatures are positive. Quick check: 2 &gt; 0 and det H = 8 − 1 = 7 &gt; 0.</p></li>
+        <li><div class="step-work">H is positive definite at every x &nbsp;⇒&nbsp; f is strictly convex.</div>
+          <p class="step-why">The surface bends upward in every direction, everywhere: one bowl, one bottom.</p></li>
+        <li><div class="step-work">Slope zero: 2x<sub>1</sub> + x<sub>2</sub> = 0 and x<sub>1</sub> + 4x<sub>2</sub> = 0 &nbsp;⇒&nbsp; x = (0, 0), &nbsp;f = 0.</div>
+          <p class="step-why">For a convex function, a flat point is the global minimum. No other point can be lower.</p></li>
+        <li><div class="step-work">Contrast g = x<sub>1</sub><sup>2</sup> − x<sub>2</sub><sup>2</sup>: H = [[2, 0], [0, −2]], eigenvalues 2 and −2. g(0, 0) = 0 but g(0, 1) = −1.</div>
+          <p class="step-why">One negative curvature makes a saddle. The origin is flat there too, yet it is not a minimum.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Likelihood and log-likelihood</h4>
+      <div class="math left">L(<i>θ</i>) = Π<sub><i>i</i></sub> p(<i>x</i><sub><i>i</i></sub> ; <i>θ</i>), &nbsp;ℓ(<i>θ</i>) = Σ<sub><i>i</i></sub> log p(<i>x</i><sub><i>i</i></sub> ; <i>θ</i>)<br><i>θ̂</i> = argmax<sub><i>θ</i></sub> ℓ(<i>θ</i>)</div>
+      <dl class="where">
+        <div><dt><i>x</i><sub><i>i</i></sub></dt><dd>data point <i>i</i>, assumed independent</dd></div>
+        <div><dt>p(<i>x</i> ; <i>θ</i>)</dt><dd>its probability or density under parameter <i>θ</i></dd></div>
+        <div><dt>argmax</dt><dd>the <i>θ</i> that makes ℓ largest</dd></div>
+      </dl>
+      <p class="use-when">you need to fit a model's parameters to data.</p>
+    </li>
+    <li class="formula-card">
+      <h4>One coin sequence</h4>
+      <div class="math"><i>p</i><sup><i>k</i></sup>(1 − <i>p</i>)<sup><i>n</i>−<i>k</i></sup><span class="eq-note">any order: C(<i>n</i>, <i>k</i>) <i>p</i><sup><i>k</i></sup>(1 − <i>p</i>)<sup><i>n</i>−<i>k</i></sup>; C(10, 7) = 120</span></div>
+      <dl class="where">
+        <div><dt><i>k</i>, <i>n</i></dt><dd>heads seen, tosses made</dd></div>
+        <div><dt>C(<i>n</i>, <i>k</i>)</dt><dd>number of orders; it does not move the peak</dd></div>
+      </dl>
+      <p class="use-when">you write the likelihood of yes/no data.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Coin MLE</h4>
+      <div class="math"><i>h</i>/<i>p</i> − (<i>n</i> − <i>h</i>)/(1 − <i>p</i>) = 0 &nbsp;⇒&nbsp; <i>p̂</i> = <i>h</i>/<i>n</i></div>
+      <dl class="where">
+        <div><dt><i>h</i></dt><dd>number of heads</dd></div>
+        <div><dt><i>n</i></dt><dd>number of tosses</dd></div>
+      </dl>
+      <p class="use-when">you estimate a rate from yes/no outcomes (Example 1).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Coin curvature</h4>
+      <div class="math">ℓ″(<i>p</i>) = −<i>h</i>/<i>p</i><sup>2</sup> − (<i>n</i> − <i>h</i>)/(1 − <i>p</i>)<sup>2</sup> &lt; 0</div>
+      <dl class="where">
+        <div><dt>ℓ″</dt><dd>second derivative of the log-likelihood</dd></div>
+      </dl>
+      <p class="use-when">you want to confirm the flat point is a top (ℓ is concave).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Gaussian MLE</h4>
+      <div class="math"><i>μ̂</i> = (1/<i>n</i>) Σ <i>x</i><sub><i>i</i></sub>, &nbsp;<i>σ̂</i><sup>2</sup> = (1/<i>n</i>) Σ (<i>x</i><sub><i>i</i></sub> − <i>μ̂</i>)<sup>2</sup></div>
+      <dl class="where">
+        <div><dt><i>μ̂</i></dt><dd>sample mean</dd></div>
+        <div><dt><i>σ̂</i><sup>2</sup></dt><dd>average squared deviation, divided by <i>n</i> (2, 4, 6 give 8/3)</dd></div>
+      </dl>
+      <p class="use-when">you fit a bell curve to numbers assumed i.i.d. Gaussian.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Gaussian noise gives least squares</h4>
+      <div class="math">ℓ(β) = const − Σ<sub><i>i</i></sub> (<i>y</i><sub><i>i</i></sub> − β<sup>T</sup>x<sub><i>i</i></sub>)<sup>2</sup> / (2<i>σ</i><sup>2</sup>)</div>
+      <dl class="where">
+        <div><dt><i>y</i><sub><i>i</i></sub> = β<sup>T</sup>x<sub><i>i</i></sub> + <i>ε</i><sub><i>i</i></sub></dt><dd>linear model plus Gaussian noise <i>ε</i><sub><i>i</i></sub></dd></div>
+        <div><dt><i>σ</i><sup>2</sup></dt><dd>noise variance</dd></div>
+      </dl>
+      <p class="use-when">you want to know why squared error is the natural regression loss.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Convex combination and convex set</h4>
+      <div class="math left"><i>α</i>x + (1 − <i>α</i>)y ∈ C<br>for all x, y ∈ C and 0 ≤ <i>α</i> ≤ 1</div>
+      <dl class="where">
+        <div><dt>C</dt><dd>a set of points</dd></div>
+        <div><dt><i>α</i></dt><dd>mixing weight: 0 gives y, 1 gives x</dd></div>
+      </dl>
+      <p class="use-when">you check whether an allowed region has no dents or holes.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Half-space, polyhedron, norm ball</h4>
+      <div class="math left">a<sup>T</sup>x ≤ <i>b</i>, &nbsp;Ax ≤ b, &nbsp;{x : ‖x‖ ≤ <i>r</i>}</div>
+      <dl class="where">
+        <div><dt>a, <i>b</i></dt><dd>one straight rule: one side of a hyperplane</dd></div>
+        <div><dt>A, b</dt><dd>many rules at once (an intersection)</dd></div>
+        <div><dt><i>r</i></dt><dd>radius of the ball in any norm</dd></div>
+      </dl>
+      <p class="use-when">you need ready-made convex regions (LASSO's diamond, SVM rules).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Chord test</h4>
+      <div class="math">f(<i>α</i><i>x</i><sub>1</sub> + (1 − <i>α</i>)<i>x</i><sub>2</sub>) ≤ <i>α</i>f(<i>x</i><sub>1</sub>) + (1 − <i>α</i>)f(<i>x</i><sub>2</sub>)</div>
+      <dl class="where">
+        <div><dt><i>x</i><sub>1</sub>, <i>x</i><sub>2</sub></dt><dd>any two points</dd></div>
+        <div><dt><i>α</i></dt><dd>between 0 and 1</dd></div>
+      </dl>
+      <p class="use-when">f has corners or no second derivative (such as |<i>x</i>|).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Curvature test</h4>
+      <div class="math left">f″(<i>x</i>) ≥ 0 for all <i>x</i><br>many variables: ∇<sup>2</sup>f(x) is PSD</div>
+      <dl class="where">
+        <div><dt>f″</dt><dd>second derivative</dd></div>
+        <div><dt>∇<sup>2</sup>f</dt><dd>Hessian: table of second derivatives (Example 2)</dd></div>
+      </dl>
+      <p class="use-when">f is smooth: the fastest convexity check.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Tangent test</h4>
+      <div class="math">f(<i>y</i>) ≥ f(<i>x</i>) + ∇f(<i>x</i>)<sup>T</sup>(<i>y</i> − <i>x</i>)</div>
+      <dl class="where">
+        <div><dt>∇f(<i>x</i>)</dt><dd>gradient (slope) at <i>x</i></dd></div>
+      </dl>
+      <p class="use-when">you want to see why zero slope means global minimum: put ∇f(<i>x</i>) = 0.</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Slope zero means minimum"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Solve f′(<i>x</i>) = 0 and you have the lowest point.</p></div>
+        <div class="mistake-right"><p>Only for convex f. On <i>x</i><sup>4</sup> − 2<i>x</i><sup>2</sup>, <i>x</i> = 0 is flat but a hump: f(0) = 0 while f(±1) = −1.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="The curve x to the fourth minus 2 x squared, with flat points at minus 1, 0 and 1. The flat point at 0 is a hump, the other two are valleys."></svg>
+        <figcaption>Three flat points; the middle one is a hump, not a minimum.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"The likelihood is the chance the parameter is right"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>L(0.7) ≈ 0.0022 means a 0.22% chance that <i>p</i> = 0.7.</p></div>
+        <div class="mistake-right"><p>L(<i>θ</i>) = P(data | <i>θ</i>), not P(<i>θ</i> | data). It only compares settings: 0.7 makes the data about 2.3 times likelier than 0.5 does.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"With MLE, a little data is enough"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>0 heads in 3 tosses, so the coin never lands heads: <i>p̂</i> = 0.</p></div>
+        <div class="mistake-right"><p>MLE trusts the data completely. With little data it is overconfident: one unlucky run and it rules heads out for ever. More data, or a prior (as in Bayes), softens this.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"The MLE of the variance is unbiased"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>The Gaussian MLE variance, which divides by <i>n</i>, is right on average.</p></div>
+        <div class="mistake-right"><p>It is a little too small, because the deviations are measured from the sample's own mean. For 2, 4, 6 (mean 4, squared deviations 4, 0, 4) it gives 8/3 ≈ 2.67; dividing by <i>n</i> − 1 gives the unbiased 8/2 = 4.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Join two convex sets and you get a convex set"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>[0, 1] and [2, 3] are convex, so [0, 1] ∪ [2, 3] is too.</p></div>
+        <div class="mistake-right"><p>The midpoint of 1 and 2 is 1.5, which is in neither piece. Intersections of convex sets are convex; unions usually are not.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="linear-regression.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Linear regression, least squares &amp; R²</span><span class="lead-why">Gaussian noise plus MLE gives the least-squares fit, a convex bowl with one bottom.</span></a></li>
+    <li><a class="lead-card" href="logistic-regression.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Logistic regression &amp; GDA</span><span class="lead-why">The coin recipe again, with a different <i>p</i> for every example.</span></a></li>
+    <li><a class="lead-card" href="../dl/loss-functions.html"><span class="lead-kicker">Deep learning</span><span class="lead-title">Loss functions</span><span class="lead-why">Cross-entropy and squared error are negative log-likelihoods in disguise.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="bayes-probability.html"><small>← Previous</small><span class="title">Probability, conditioning &amp; Bayes</span></a>
+  <a class="next" href="linear-regression.html"><small>Next →</small><span class="title">Linear regression, least squares &amp; R²</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ================= VIZ 1: coin likelihood ================= */
+  var svg1 = V.$('#v1-svg');
+  var s1 = { n: 10, k: 7, p: 0.5, view: 'lik' };
+  var P1, curve1, hatG, tanEl, dot1, axG1;
+  function ll(p) {
+    var a = s1.k ? s1.k * Math.log(p) : 0, b = (s1.n - s1.k) ? (s1.n - s1.k) * Math.log(1 - p) : 0;
+    return a + b;
+  }
+  function phat() { return s1.k / s1.n; }
+  function build1() {
+    V.clear(svg1);
+    var yr;
+    if (s1.view === 'lik') yr = [0, 1.1];
+    else { var top = ll(phat()); yr = [top - Math.max(12, 0.4 * s1.n), top + 1]; }
+    P1 = V.plot(svg1, { w: 640, h: 320, m: { t: 16, r: 16, b: 40, l: 52 }, x: [0, 1], y: yr });
+    axG1 = P1.layer('axes', true);
+    V.axes(axG1, P1.xs, P1.ys, { xTicks: 10, yTicks: 5, xLabel: 'heads-rate p', yLabel: s1.view === 'lik' ? 'L(p) / L(p̂)' : 'ℓ(p) = log L(p)', fmtY: function (v) { return V.num(v, 3); } });
+    hatG = P1.layer('hat');
+    curve1 = V.svg('path', { 'class': 'curve s-blue' }, P1.layer('curve'));
+    tanEl = V.svg('line', { 'class': 'curve thin s-violet' }, P1.layer('tan'));
+    var g = V.svg('g', {}, P1.layer('dot', true));
+    V.svg('circle', { r: 16, 'class': 'ring' }, g);
+    V.svg('circle', { r: 7, 'class': 'f-accent' }, g);
+    dot1 = g;
+    V.drag(g, {
+      svg: svg1, label: 'Your guess for p. Drag, or use left and right arrow keys.', keyStep: P1.xs(0.01) - P1.xs(0),
+      getPos: function () { return { x: P1.xs(s1.p), y: 0 }; },
+      onMove: function (pt) { var p = V.clamp(Math.round(P1.xs.invert(pt.x) * 100) / 100, 0, 1); SPp.set(p); }
+    });
+  }
+  function yval(p) {
+    if (s1.view === 'lik') return Math.exp(ll(p) - ll(phat()));
+    return ll(p);
+  }
+  function draw1() {
+    var xs = P1.xs, ys = P1.ys, ph = phat();
+    curve1.setAttribute('d', V.fnPath(yval, xs, ys, 0, 1, 600));
+    V.clear(hatG);
+    V.svg('line', { x1: xs(ph), x2: xs(ph), y1: P1.y0, y2: P1.y1, 'class': 'curve thin dashed s-green' }, hatG);
+    V.svg('text', { x: xs(ph) + (ph > 0.8 ? -6 : 6), y: P1.y1 + 14, 'text-anchor': ph > 0.8 ? 'end' : 'start', 'class': 'ann', text: 'peak p̂ = ' + V.num(ph, 3) }, hatG);
+    var y = yval(s1.p), inView = isFinite(y) && y >= ys.domain[0];
+    dot1.style.display = inView ? '' : 'none';
+    if (inView) dot1.setAttribute('transform', 'translate(' + xs(s1.p) + ',' + ys(y) + ')');
+    var slope = (s1.k ? s1.k / s1.p : 0) - ((s1.n - s1.k) ? (s1.n - s1.k) / (1 - s1.p) : 0);
+    if (s1.view === 'log' && inView && isFinite(slope)) {
+      var kx = xs(1) - xs(0), ky = ys(1) - ys(0), dx = kx, dy = ky * slope, n = Math.hypot(dx, dy) || 1;
+      dx = dx / n * 70; dy = dy / n * 70;
+      V.attr(tanEl, { x1: xs(s1.p) - dx, y1: ys(y) - dy, x2: xs(s1.p) + dx, y2: ys(y) + dy });
+      tanEl.style.display = '';
+    } else tanEl.style.display = 'none';
+
+    var lv = ll(s1.p), L = Math.exp(lv);
+    V.text('#v1-L', isFinite(lv) ? V.num(L, 3) : '0');
+    V.text('#v1-ll', isFinite(lv) ? V.fmt(lv, 3) : '−∞');
+    V.text('#v1-sl', isFinite(slope) ? V.num(+slope.toFixed(3), 4) : '—');
+    V.text('#v1-hat', V.num(ph, 3));
+    var ratio = Math.exp(ll(ph) - lv);
+    V.text('#v1-ratio', isFinite(ratio) ? (ratio >= 1000 ? String(Math.round(ratio)) : V.num(ratio, 3)) : '∞');
+    var el = V.$('#v1-verdict'), msg, cls = '';
+    if (Math.abs(s1.p - ph) < 0.005) { msg = 'Your guess is the peak: p = k/n = ' + V.num(ph, 3) + '. No other p makes ' + s1.k + ' heads in ' + s1.n + ' tosses more likely. The slope of ℓ is 0 here.'; cls = 'good'; }
+    else if (!isFinite(lv)) { msg = 'Impossible: with p = ' + V.num(s1.p, 2) + ' you could never see ' + s1.k + ' heads in ' + s1.n + ' tosses. L(p) = 0.'; cls = 'bad'; }
+    else msg = 'At p = ' + V.num(s1.p, 2) + ' the data are ' + V.num(ratio, 3) + ' times less likely than at the peak. The slope of ℓ is ' + (slope > 0 ? 'positive: move right.' : 'negative: move left.');
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  var SPn = V.bindSlider('#v1-n', { out: '#v1-n-out', fmt: function (v) { return String(v); }, onInput: function (v) {
+    s1.n = v; var kin = V.$('#v1-k'); kin.max = v; if (s1.k > v) { s1.k = v; }
+    SPk.set(s1.k, true); build1(); draw1();
+  } });
+  var SPk = V.bindSlider('#v1-k', { out: '#v1-k-out', fmt: function (v) { return String(v); }, onInput: function (v) { s1.k = v; build1(); draw1(); } });
+  var SPp = V.bindSlider('#v1-p', { out: '#v1-p-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s1.p = v; draw1(); } });
+  var VW = V.bindRadios('v1-view', function (v) { s1.view = v; build1(); draw1(); });
+  var TRY1 = { silly: [10, 7, 0.1, 'lik'], fair: [10, 7, 0.5, 'lik'], more: [100, 70, 0.5, 'lik'], log: [10, 7, 0.5, 'log'], zero: [3, 0, 0.3, 'lik'] };
+  V.$$('[data-try]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var t = TRY1[btn.getAttribute('data-try')];
+      s1.n = t[0]; s1.k = t[1]; s1.p = t[2]; s1.view = t[3];
+      V.$('#v1-k').max = t[0];
+      SPn.set(t[0], true); SPk.set(t[1], true); SPp.set(t[2], true); VW.set(t[3], true);
+      build1(); draw1();
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  build1(); draw1();
+
+  /* ================= VIZ 3: convex sets ================= */
+  var svg3 = V.$('#v3-svg');
+  var W = 640, H = 360, M3 = { t: 12, r: 12, b: 24, l: 28 };
+  var iw3 = W - M3.l - M3.r, ih3 = H - M3.t - M3.b, YR3 = 2.7, XR3 = YR3 * iw3 / ih3;
+  var P3 = V.plot(svg3, { w: W, h: H, m: M3, x: [-XR3, XR3], y: [-YR3, YR3] });
+  V.axes(P3.layer('axes', true), P3.xs, P3.ys, { xTicks: 10, yTicks: 6, origin: true });
+  var shapeG = P3.layer('shape'), segG = P3.layer('seg');
+  var SH = {
+    disc: function (x, y) { return x * x + y * y <= 4 + 1e-9; },
+    tri: function (x, y) { return x >= -1e-9 && y >= -1e-9 && x + y <= 2 + 1e-9; },
+    dia: function (x, y) { return Math.abs(x) + Math.abs(y) <= 2 + 1e-9; },
+    L: function (x, y) { return (x >= -2 - 1e-9 && x <= 2 + 1e-9 && y >= -2 - 1e-9 && y <= 1e-9) || (x >= -2 - 1e-9 && x <= 1e-9 && y >= -1e-9 && y <= 2 + 1e-9); },
+    ring: function (x, y) { var r2 = x * x + y * y; return r2 >= 1 - 1e-9 && r2 <= 4.84 + 1e-9; }
+  };
+  var START = { disc: [[-1.2, 0.8], [1.4, -0.6]], tri: [[2, 0], [0, 2]], dia: [[-1.5, 0.3], [0.4, 1.4]], L: [[1.5, -1], [-1, 1.5]], ring: [[-1.6, 0], [1.6, 0]] };
+  var s3 = { sh: 'disc', a: [-1.2, 0.8], b: [1.4, -0.6] };
+  function drawShape() {
+    V.clear(shapeG);
+    var xs = P3.xs, ys = P3.ys, k = xs(1) - xs(0), cls = 'fs-blue s-blue thin';
+    if (s3.sh === 'disc') V.svg('circle', { cx: xs(0), cy: ys(0), r: 2 * k, 'class': cls }, shapeG);
+    else if (s3.sh === 'tri') V.svg('path', { d: V.path([[xs(0), ys(0)], [xs(2), ys(0)], [xs(0), ys(2)]]) + 'Z', 'class': cls }, shapeG);
+    else if (s3.sh === 'dia') V.svg('path', { d: V.path([[xs(2), ys(0)], [xs(0), ys(2)], [xs(-2), ys(0)], [xs(0), ys(-2)]]) + 'Z', 'class': cls }, shapeG);
+    else if (s3.sh === 'L') V.svg('path', { d: V.path([[xs(-2), ys(-2)], [xs(2), ys(-2)], [xs(2), ys(0)], [xs(0), ys(0)], [xs(0), ys(2)], [xs(-2), ys(2)]]) + 'Z', 'class': cls }, shapeG);
+    else {
+      var R = 2.2 * k, r = k, cx = xs(0), cy = ys(0);
+      V.svg('path', { d: 'M' + (cx + R) + ',' + cy + ' A' + R + ',' + R + ' 0 1 0 ' + (cx - R) + ',' + cy + ' A' + R + ',' + R + ' 0 1 0 ' + (cx + R) + ',' + cy + ' Z M' + (cx + r) + ',' + cy + ' A' + r + ',' + r + ' 0 1 1 ' + (cx - r) + ',' + cy + ' A' + r + ',' + r + ' 0 1 1 ' + (cx + r) + ',' + cy + ' Z', 'class': cls, 'fill-rule': 'evenodd' }, shapeG);
+    }
+  }
+  var hA3, hB3;
+  (function () {
+    var top = P3.layer('handles', true);
+    function mk() { var g = V.svg('g', {}, top); V.svg('circle', { r: 16, 'class': 'ring' }, g); V.svg('circle', { r: 7, 'class': 'f-accent' }, g); return g; }
+    hA3 = mk(); hB3 = mk();
+  })();
+  function draw3() {
+    var xs = P3.xs, ys = P3.ys, inside = SH[s3.sh];
+    V.clear(segG);
+    var N = 400, run = null, bad = 0, worst = null;
+    function flush(endIdx) {
+      if (!run) return;
+      var t0 = run.t0, t1 = endIdx / N;
+      var p0 = [V.lerp(s3.a[0], s3.b[0], t0), V.lerp(s3.a[1], s3.b[1], t0)], p1 = [V.lerp(s3.a[0], s3.b[0], t1), V.lerp(s3.a[1], s3.b[1], t1)];
+      V.svg('line', { x1: xs(p0[0]), y1: ys(p0[1]), x2: xs(p1[0]), y2: ys(p1[1]), 'class': 'curve ' + (run.ok ? 's-green' : 's-red'), 'stroke-width': run.ok ? 3 : 4 }, segG);
+    }
+    for (var i = 0; i <= N; i++) {
+      var t = i / N, x = V.lerp(s3.a[0], s3.b[0], t), y = V.lerp(s3.a[1], s3.b[1], t), ok = inside(x, y);
+      if (!ok) { bad++; if (!worst) worst = [x, y]; }
+      if (!run) run = { t0: t, ok: ok };
+      else if (run.ok !== ok) { flush(i); run = { t0: t, ok: ok }; }
+    }
+    flush(N);
+    var mid = [(s3.a[0] + s3.b[0]) / 2, (s3.a[1] + s3.b[1]) / 2];
+    V.svg('circle', { cx: xs(mid[0]), cy: ys(mid[1]), r: 3.5, 'class': 'f-surface s-ink2', 'stroke-width': 1.25 }, segG);
+    V.svg('text', { x: xs(mid[0]) + 7, y: ys(mid[1]) - 7, 'class': 'lbl-sm', text: 'α = ½' }, segG);
+    hA3.setAttribute('transform', 'translate(' + xs(s3.a[0]) + ',' + ys(s3.a[1]) + ')');
+    hB3.setAttribute('transform', 'translate(' + xs(s3.b[0]) + ',' + ys(s3.b[1]) + ')');
+    var el = V.$('#v3-verdict'), msg, cls = '';
+    var endsIn = inside(s3.a[0], s3.a[1]) && inside(s3.b[0], s3.b[1]);
+    var convex = s3.sh === 'disc' || s3.sh === 'tri' || s3.sh === 'dia';
+    if (!endsIn) msg = 'Put both points inside the shape first: the test only uses points of the set.';
+    else if (bad) { msg = 'The segment leaves the shape, for example near (' + V.fmt(worst[0], 2) + ', ' + V.fmt(worst[1], 2) + '). One counterexample proves this set is NOT convex.'; cls = 'bad'; }
+    else { msg = 'The whole segment stays inside.' + (convex ? ' This shape is convex, so that happens for every pair you try.' : ' This pair passes, but this shape is not convex: keep looking.'); cls = convex ? 'good' : ''; }
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  function drag3(h, key) {
+    V.drag(h, {
+      svg: svg3, label: 'Point ' + (key === 'a' ? 'one' : 'two') + '. Drag, or use arrow keys.', keyStep: (P3.xs(1) - P3.xs(0)) / 10,
+      getPos: function () { return { x: P3.xs(s3[key][0]), y: P3.ys(s3[key][1]) }; },
+      onMove: function (p) { s3[key] = [V.clamp(Math.round(P3.xs.invert(p.x) * 10) / 10, -2.6, 2.6), V.clamp(Math.round(P3.ys.invert(p.y) * 10) / 10, -2.6, 2.6)]; draw3(); }
+    });
+  }
+  drag3(hA3, 'a'); drag3(hB3, 'b');
+  var SH3 = V.bindRadios('v3-sh', function (v) { s3.sh = v; s3.a = START[v][0].slice(); s3.b = START[v][1].slice(); drawShape(); draw3(); });
+  var TRY3 = { L: [[1.5, -1], [-1, 1.5]], ring: [[-1.6, 0], [1.6, 0]], tri: [[2, 0], [0, 2]], dia: [[-1.5, 0.3], [0.4, 1.4]] };
+  V.$$('[data-try3]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var k = btn.getAttribute('data-try3');
+      SH3.set(k, true); s3.sh = k; s3.a = TRY3[k][0].slice(); s3.b = TRY3[k][1].slice();
+      drawShape(); draw3();
+      V.$('#viz3').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  drawShape(); draw3();
+
+  /* ================= VIZ 2: convex functions and chords ================= */
+  var FN = {
+    sq: { f: function (x) { return x * x; }, f2: function () { return 2; }, x: [-3.5, 3.5], y: [-1, 13], a: -1, b: 3, convex: true },
+    w: { f: function (x) { return Math.pow(x, 4) - 2 * x * x; }, f2: function (x) { return 12 * x * x - 4; }, x: [-1.9, 1.9], y: [-1.5, 3], a: -1, b: 1, convex: false },
+    exp: { f: function (x) { return Math.exp(x); }, f2: function (x) { return Math.exp(x); }, x: [-3, 2.5], y: [-1, 12], a: -2, b: 2, convex: true },
+    abs: { f: function (x) { return Math.abs(x); }, f2: function (x) { return x === 0 ? NaN : 0; }, x: [-3, 3], y: [-0.5, 3.2], a: -2, b: 1, convex: true },
+    cube: { f: function (x) { return x * x * x; }, f2: function (x) { return 6 * x; }, x: [-2.2, 2.2], y: [-10, 10], a: -2, b: -0.4, convex: false }
+  };
+  var svg2 = V.$('#v2-svg');
+  var s2 = { fn: 'sq', a: -1, b: 3, al: 0.25, bend: true };
+  var P2, curve2, bendG, chordEl, gapEl, ptCurve, ptChord, hA, hB;
+  function build2() {
+    V.clear(svg2);
+    var F = FN[s2.fn];
+    P2 = V.plot(svg2, { w: 640, h: 340, m: { t: 16, r: 16, b: 36, l: 44 }, x: F.x, y: F.y });
+    V.axes(P2.layer('axes', true), P2.xs, P2.ys, { xTicks: 8, yTicks: 5, xLabel: 'x', yLabel: 'f(x)' });
+    bendG = P2.layer('bend');
+    curve2 = V.svg('path', { 'class': 'curve s-blue', d: V.fnPath(F.f, P2.xs, P2.ys, F.x[0], F.x[1], 500) }, P2.layer('curve'));
+    chordEl = V.svg('line', { 'class': 'curve s-violet' }, P2.layer('chord'));
+    gapEl = V.svg('line', { 'class': 'curve' , 'stroke-width': 3 }, P2.layer('gap'));
+    ptChord = V.svg('circle', { r: 5, 'class': 'f-surface s-violet', 'stroke-width': 2 }, P2.layer('gap'));
+    ptCurve = V.svg('circle', { r: 6, 'class': 'f-accent' }, P2.layer('gap'));
+    var top = P2.layer('handles', true);
+    function mk() { var g = V.svg('g', {}, top); V.svg('circle', { r: 16, 'class': 'ring' }, g); V.svg('circle', { r: 6, 'class': 'f-violet' }, g); return g; }
+    hA = mk(); hB = mk();
+    [['a', hA], ['b', hB]].forEach(function (pair) {
+      var key = pair[0];
+      V.drag(pair[1], {
+        svg: svg2, label: 'Chord end x' + (key === 'a' ? '₁' : '₂') + '. Drag, or use left and right arrow keys.', keyStep: P2.xs(0.1) - P2.xs(0),
+        getPos: function () { return { x: P2.xs(s2[key]), y: 0 }; },
+        onMove: function (p) { var F2 = FN[s2.fn]; s2[key] = V.clamp(Math.round(P2.xs.invert(p.x) * 10) / 10, F2.x[0] + 0.1, F2.x[1] - 0.1); draw2(); }
+      });
+    });
+  }
+  function draw2() {
+    var F = FN[s2.fn], xs = P2.xs, ys = P2.ys;
+    V.clear(bendG);
+    if (s2.bend) {
+      var run = null, N = 400;
+      for (var i = 0; i <= N; i++) {
+        var x = V.lerp(F.x[0], F.x[1], i / N), neg = F.f2(x) < 0;
+        if (neg && run === null) run = x;
+        if ((!neg || i === N) && run !== null) { V.svg('rect', { x: xs(run), y: P2.y1, width: xs(x) - xs(run), height: P2.y0 - P2.y1, 'class': 'fs-red', 'fill-opacity': 0.6 }, bendG); run = null; }
+      }
+    }
+    var fa = F.f(s2.a), fb = F.f(s2.b);
+    V.attr(chordEl, { x1: xs(s2.a), y1: ys(fa), x2: xs(s2.b), y2: ys(fb) });
+    hA.setAttribute('transform', 'translate(' + xs(s2.a) + ',' + ys(fa) + ')');
+    hB.setAttribute('transform', 'translate(' + xs(s2.b) + ',' + ys(fb) + ')');
+    var z = s2.al * s2.a + (1 - s2.al) * s2.b, fz = F.f(z), ch = s2.al * fa + (1 - s2.al) * fb;
+    var ok = fz <= ch + 1e-9;
+    V.attr(gapEl, { x1: xs(z), y1: ys(fz), x2: xs(z), y2: ys(ch), 'class': 'curve ' + (ok ? 's-green' : 's-red') });
+    V.attr(ptCurve, { cx: xs(z), cy: ys(fz) });
+    V.attr(ptChord, { cx: xs(z), cy: ys(ch) });
+    V.text('#v2-z', V.fmt(z, 3));
+    V.text('#v2-fz', V.fmt(fz, 3));
+    V.text('#v2-ch', V.fmt(ch, 3));
+    var f2z = F.f2(z);
+    V.text('#v2-f2', isFinite(f2z) ? V.fmt(f2z, 2) : 'undefined (corner)');
+    var el = V.$('#v2-verdict'), msg, cls;
+    if (ok) {
+      msg = 'f(z) = ' + V.fmt(fz, 3) + ' ≤ chord ' + V.fmt(ch, 3) + ': the curve is on or below the string here.';
+      msg += F.convex ? ' This function is convex, so every chord passes.' : ' This chord passes, but the function is not convex: try other ends or press Hunt.';
+      cls = F.convex ? 'good' : '';
+    } else { msg = 'f(z) = ' + V.fmt(fz, 3) + ' > chord ' + V.fmt(ch, 3) + ': the curve pops above the string. One failure proves the function is NOT convex.'; cls = 'bad'; }
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  V.bindRadios('v2-fn', function (v) { s2.fn = v; s2.a = FN[v].a; s2.b = FN[v].b; build2(); draw2(); });
+  var SAL = V.bindSlider('#v2-al', { out: '#v2-al-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s2.al = v; draw2(); } });
+  V.bindCheck('#v2-bend', function (on) { s2.bend = on; draw2(); });
+  V.$('#v2-hunt').addEventListener('click', function () {
+    var F = FN[s2.fn], rng = V.rng(11), best = null;
+    for (var i = 0; i < 4000; i++) {
+      var a = Math.round(V.lerp(F.x[0] + 0.1, F.x[1] - 0.1, rng()) * 10) / 10, b = Math.round(V.lerp(F.x[0] + 0.1, F.x[1] - 0.1, rng()) * 10) / 10, al = Math.round(rng() * 100) / 100;
+      var gap = F.f(al * a + (1 - al) * b) - (al * F.f(a) + (1 - al) * F.f(b));
+      if (gap > 1e-9 && (!best || gap > best[3])) best = [a, b, al, gap];
+    }
+    if (best) { s2.a = best[0]; s2.b = best[1]; s2.al = best[2]; SAL.set(best[2], true); draw2(); }
+    else { draw2(); var el = V.$('#v2-verdict'); el.className = 'verdict good'; V.text(el, 'Checked 4000 random chords: the curve never rose above one. Consistent with a convex function.'); }
+  });
+  var TRY2 = { sq: ['sq', -1, 3, 0.25], w: ['w', -1, 1, 0.5], abs: ['abs', -2, 1, 0.5], cube: ['cube', -2, -0.4, 0.5] };
+  V.$$('[data-try2]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var t = TRY2[btn.getAttribute('data-try2')];
+      V.$('#v2-fn-' + t[0]).checked = true;
+      s2.fn = t[0]; s2.a = t[1]; s2.b = t[2]; s2.al = t[3]; SAL.set(t[3], true);
+      build2(); draw2();
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  build2(); draw2();
+})();
+/* ================= GO DEEPER: worked-example stepper and mistake picture ================= */
+(function () {
+  'use strict';
+  /* ---- Example 1: log-likelihood of 7 heads in 10 ---- */
+  var H = 7, T = 3;
+  function ll(p) { return H * Math.log(p) + T * Math.log(1 - p); }
+  function dll(p) { return H / p - T / (1 - p); }
+  var svgA = V.$('#ws1-svg');
+  var PA = V.plot(svgA, { w: 320, h: 230, m: { t: 18, r: 12, b: 34, l: 40 }, x: [0, 1], y: [-20, -4] });
+  V.axes(PA.layer('axes', true), PA.xs, PA.ys, { xTicks: 5, yTicks: 4, xLabel: 'p', yLabel: 'ℓ(p)' });
+  var curve = V.svg('path', { 'class': 'curve s-blue', d: V.fnPath(ll, PA.xs, PA.ys, 0.03, 0.97, 200) }, PA.layer('curve'));
+  var tan = V.svg('line', { 'class': 'curve thin s-violet' }, PA.layer('tan'));
+  var dot = V.svg('circle', { r: 6, 'class': 'f-accent' }, PA.layer('dot'));
+  var STATE = [
+    { p: 0.5, tan: false }, { p: 0.5, tan: false }, { p: 0.5, tan: true },
+    { p: 0.7, tan: true }, { p: 0.7, tan: true }, { p: 0.7, tan: false }
+  ];
+  function drawA(i) {
+    var st = STATE[i], p = st.p, y = ll(p), s = dll(p), a = p - 0.15, b = p + 0.15;
+    V.attr(curve, { visibility: i >= 1 ? null : 'hidden' });
+    V.attr(dot, { cx: PA.xs(p), cy: PA.ys(y), visibility: i >= 1 ? null : 'hidden' });
+    if (st.tan) V.attr(tan, { x1: PA.xs(a), y1: PA.ys(y + s * (a - p)), x2: PA.xs(b), y2: PA.ys(y + s * (b - p)), visibility: null });
+    else V.attr(tan, { visibility: 'hidden' });
+    var cap = 'L(p) = p⁷(1 − p)³';
+    if (i >= 1) cap = 'p = ' + V.fmt(p, 1) + ', ℓ(p) = ' + V.fmt(y, 3);
+    if (st.tan) cap += ', slope = ' + V.num(Math.abs(s) < 1e-9 ? 0 : s, 3);
+    if (i === 4) cap = 'ℓ″(0.7) = ' + V.fmt(-H / (0.49) - T / (0.09), 1);
+    if (i === 5) cap = 'L(0.7) / L(0.5) = ' + V.fmt(Math.exp(ll(0.7) - ll(0.5)), 2);
+    V.text('#ws1-cap', cap);
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Mistake picture: x^4 - 2x^2 ---- */
+  var f = function (x) { return x * x * x * x - 2 * x * x; };
+  var svgM = V.$('#mk1-svg');
+  V.attr(svgM, { viewBox: '0 0 420 170' });
+  var xs = V.scale([-1.7, 1.7], [20, 400]), ys = V.scale([-1.3, 2], [150, 12]);
+  V.svg('line', { x1: 20, x2: 400, y1: ys(0), y2: ys(0), 'class': 'ax' }, svgM);
+  V.svg('path', { 'class': 'curve s-blue', d: V.fnPath(f, xs, ys, -1.7, 1.7, 200, -1.3, 2) }, svgM);
+  [-1, 0, 1].forEach(function (x) {
+    V.svg('line', { x1: xs(x - 0.25), x2: xs(x + 0.25), y1: ys(f(x)), y2: ys(f(x)), 'class': 'curve thin s-violet' }, svgM);
+    V.svg('circle', { cx: xs(x), cy: ys(f(x)), r: 5, 'class': x === 0 ? 'f-red' : 'f-green' }, svgM);
+    V.svg('text', { x: xs(x), y: x === 0 ? ys(f(x)) - 12 : ys(f(x)) + 20, 'text-anchor': 'middle', 'class': 'lbl-sm', text: x === 0 ? 'flat, but a hump' : 'f(' + (x < 0 ? '−1' : '1') + ') = −1' }, svgM);
+  });
+})();
+</script>
+</body>
+</html>

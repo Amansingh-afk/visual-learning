@@ -1,0 +1,872 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SOLID principles · System design</title>
+<meta name="description" content="SOLID explained the way you would say it in an LLD interview: each principle as a smell, a before/after Python refactor, when to apply it in a design and when not to.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">SOLID principles</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD foundations 1 of 7</p>
+  <h1>SOLID principles</h1>
+  <p class="big-idea">SOLID is five ways of saying one thing: <em>put each reason to change in its own place</em>, so the next requirement is a new class, not an edit to five old ones.</p>
+  <div class="hero-meta"><span>Concept question, ≈ 15 min if they let you run</span><span>Level: mid to senior</span><span>Uses: <a href="lld-playbook.html">LLD playbook</a>, <a href="behavioral.html">Strategy</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Walk me through SOLID. For each principle, show me code that breaks it and how you'd fix it. And tell me when you wouldn't bother.</p>
+    <p class="sd-q-meta">Asked on its own as a warm-up, or in the middle of an LLD round when your design has a god class. The last sentence is the senior part.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Can you <strong>spot a violation in real code</strong> and name the smell, rather than recite five definitions?</li>
+      <li>Do you know the <strong>cost</strong>: more types, more indirection, and when YAGNI ("you aren't gonna need it": don't build for a requirement nobody has asked for) wins?</li>
+      <li>Do you connect the principles to <strong>testability and change</strong>, the reasons they exist?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Talk time per part, about 15 minutes">
+  <span class="sd-label"><span>Talk time</span><span>≈ 15 min</span></span>
+  <ol>
+    <li style="--m:2"><a href="#p-answer"><span class="tb-n">1</span><span class="tb-name">The answer</span><span class="tb-min">≈2</span></a></li>
+    <li style="--m:8"><a href="#p-how"><span class="tb-n">2</span><span class="tb-name">Before and after</span><span class="tb-min">≈8</span></a></li>
+    <li style="--m:2"><a href="#p-use"><span class="tb-n">3</span><span class="tb-name">In a design</span><span class="tb-min">≈2</span></a></li>
+    <li style="--m:1"><a href="#p-compare"><span class="tb-n">4</span><span class="tb-name">Compare</span><span class="tb-min">≈1</span></a></li>
+    <li style="--m:2"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">In code</span><span class="tb-min">≈2</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. THE ANSWER ===================== -->
+<section class="phase" id="p-answer" aria-labelledby="h-answer">
+  <div class="phase-head"><span class="phase-tag">1 · The answer</span><h2 id="h-answer">SOLID in five sentences</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Let me give you the one-line version of each, with the smell that tells me it's broken. Then I'll show code.</p>
+      <ul class="req">
+        <li><b>S</b> <strong>Single Responsibility</strong>: a class has one reason to change, meaning one group of people who ask for changes. Smell: an <code>Invoice</code> that computes tax, renders HTML and writes to the database.</li>
+        <li><b>O</b> <strong>Open/Closed</strong>: open for extension, closed for modification. I add a new behaviour by adding a class, not by editing working code. Smell: an <code>if/elif</code> chain on a type string that grows every sprint.</li>
+        <li><b>L</b> <strong>Liskov Substitution</strong>: a subclass must keep every promise of its parent, so callers can't tell which one they got. Smell: an override that raises <code>NotImplementedError</code>, or an <code>isinstance</code> check in the caller.</li>
+        <li><b>I</b> <strong>Interface Segregation</strong>: clients depend only on the methods they use. Smell: a class forced to implement methods it can't honour.</li>
+        <li><b>D</b> <strong>Dependency Inversion</strong>: business logic depends on abstractions it owns, and the concrete details are passed in. Smell: <code>self.db = PostgresOrders()</code> inside a service constructor.</li>
+      </ul>
+      <ul class="script">
+        <li>All five serve one goal: when a requirement changes, I want to change one small place, and test it without a database or a network.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Pairing each principle with a smell proves you can use it on real code, which is what the LLD round grades.</li>
+        <li><b>Draw now</b>Five letters down the left of the board, a two-word smell next to each. Point back at them later in the round.</li>
+        <li><b>Seniority signal</b>Saying SRP is about "one actor" or "one reason to change", not "does one thing".</li>
+        <li><b>Common mistake</b>Reciting textbook definitions for five minutes without one example.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. HOW IT WORKS ===================== -->
+<section class="phase" id="p-how" aria-labelledby="h-how">
+  <div class="phase-head"><span class="phase-tag">2 · How it works</span><h2 id="h-how">Each principle, before and after</h2><span class="phase-time">≈ 8 min</span></div>
+
+  <div class="beat full">
+    <div class="say">
+      <p>On the whiteboard I don't write these files. For each principle I write the one smell line and the one fixed line, and talk through the rest:</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Principle</th><th scope="col">Smell (one line)</th><th scope="col">Fix (one line)</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">S</th><td><code>Invoice.total()</code>, <code>.to_html()</code>, <code>.save(db)</code> in one class</td><td><code>Invoice.total()</code> stays; <code>HtmlInvoiceRenderer.render(inv)</code>; <code>InvoiceRepository.save(inv)</code></td></tr>
+            <tr><th scope="row">O</th><td><code>if kind == "gold": … elif kind == "staff": …</code></td><td><code>policies[kind].discount(order)</code>, one class per rule</td></tr>
+            <tr><th scope="row">L</th><td><code>Square.set_width(w)</code> also changes the height</td><td>Immutable <code>Rect</code> and <code>Sq</code>, sharing only <code>Shape.area()</code></td></tr>
+            <tr><th scope="row">I</th><td><code>def save(self, u): raise NotImplementedError("read-only")</code></td><td><code>UserReader</code> and <code>UserWriter</code> role protocols</td></tr>
+            <tr><th scope="row">D</th><td><code>self.db = PostgresOrders()</code></td><td><code>def __init__(self, repo: OrderRepository)</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="stage">The full before-and-after files below are for practice at home; each one runs.</p>
+    </div>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>S: Single Responsibility</h3>
+      <p>Here's an invoice class that three different teams edit. Finance changes the tax rule, design changes the layout, ops changes the storage. Worse, <code>save</code> stores the rendered HTML, so a layout change silently changes what's in the database.</p>
+      <p>The fix is to split by <strong>who asks for the change</strong>. <code>Invoice</code> keeps its data and its own rules (subtotal, total), because those belong to it. Rendering and storage each get a class. Now each team edits one file, and I can test the total without HTML or a database.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="40">
+        <figcaption>srp.py · runnable: <code>python3 srp.py</code></figcaption>
+        <pre><code>"""S: Single Responsibility. One class, one reason to change (one actor asks for changes).
+
+Run:  python3 srp.py
+"""
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+
+# ---------- BEFORE: three actors (finance, design, ops) all edit this class ----------
+class InvoiceBefore:
+    def __init__(self, customer: str, lines: list[tuple[str, Decimal]]) -&gt; None:
+        self.customer, self.lines = customer, lines
+
+    def total(self) -&gt; Decimal:                 # finance changes tax rules here
+        return sum((p for _, p in self.lines), Decimal("0")) * Decimal("1.18")
+
+    def to_html(self) -&gt; str:                   # design changes the layout here
+        rows = "".join(f"&lt;tr&gt;&lt;td&gt;{n}&lt;/td&gt;&lt;td&gt;{p}&lt;/td&gt;&lt;/tr&gt;" for n, p in self.lines)
+        return f"&lt;table&gt;{rows}&lt;/table&gt;&lt;p&gt;Total {self.total():.2f}&lt;/p&gt;"
+
+    def save(self, db: dict) -&gt; None:           # ops changes storage here
+        db[self.customer] = self.to_html()      # storage now depends on layout
+
+
+# ---------- AFTER: data + its own rules; each other job has its own class ----------
+@dataclass(frozen=True)
+class Line:
+    name: str
+    price: Decimal
+
+
+@dataclass
+class Invoice:
+    invoice_id: str
+    customer: str
+    lines: list[Line] = field(default_factory=list)
+    tax_rate: Decimal = Decimal("0.18")
+
+    def subtotal(self) -&gt; Decimal:
+        return sum((ln.price for ln in self.lines), Decimal("0"))
+
+    def total(self) -&gt; Decimal:
+        return (self.subtotal() * (1 + self.tax_rate)).quantize(Decimal("0.01"))
+
+
+class HtmlInvoiceRenderer:
+    def render(self, inv: Invoice) -&gt; str:
+        rows = "".join(f"&lt;tr&gt;&lt;td&gt;{ln.name}&lt;/td&gt;&lt;td&gt;{ln.price}&lt;/td&gt;&lt;/tr&gt;" for ln in inv.lines)
+        return f"&lt;table&gt;{rows}&lt;/table&gt;&lt;p&gt;Total {inv.total()}&lt;/p&gt;"
+
+
+class InMemoryInvoiceRepository:
+    def __init__(self) -&gt; None:
+        self._rows: dict[str, Invoice] = {}
+
+    def save(self, inv: Invoice) -&gt; None:
+        self._rows[inv.invoice_id] = inv        # stores data, not HTML
+
+    def get(self, invoice_id: str) -&gt; Invoice:
+        return self._rows[invoice_id]
+
+
+if __name__ == "__main__":
+    old = InvoiceBefore("acme", [("plan", Decimal("100"))])
+    assert old.total() == Decimal("118.00")
+
+    inv = Invoice("inv-1", "acme", [Line("plan", Decimal("100")), Line("seat", Decimal("20"))])
+    repo = InMemoryInvoiceRepository()
+    repo.save(inv)
+    assert repo.get("inv-1").total() == Decimal("141.60")
+    assert "Total 141.60" in HtmlInvoiceRenderer().render(inv)
+    print("srp: all checks passed")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>"Who asks for the change" turns a vague rule into a test you can apply to any class on the board.</li>
+        <li><b>Seniority signal</b>Keeping <code>total()</code> on Invoice. Splitting too far gives an <i>anaemic model</i>: classes that hold data but no behaviour, with all the logic in "manager" or "service" classes.</li>
+        <li><b>Common mistake</b>Splitting by verbs (InvoiceCalculator, InvoiceGetter). Split by reasons to change.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>O: Open/Closed</h3>
+      <p>The classic smell is a function that branches on a type. Every new customer kind means editing it, retesting every branch, and a merge conflict with whoever else is in there.</p>
+      <p>I make the point of variation an interface, <code>DiscountPolicy</code>. The checkout looks up a policy and calls it. When marketing invents a "festival sale" next month, that's one new class, <code>CappedFlatOff</code>, and zero edits to <code>Checkout</code>. That is the Strategy pattern; OCP is the reason to use it.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="40">
+        <figcaption>ocp.py · runnable: <code>python3 ocp.py</code></figcaption>
+        <pre><code>"""O: Open/Closed. Add behaviour by adding code, not by editing working code.
+
+Run:  python3 ocp.py
+"""
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from decimal import Decimal
+
+
+# ---------- BEFORE: every new customer type edits this function ----------
+def discount_before(kind: str, amount: Decimal) -&gt; Decimal:
+    if kind == "regular":
+        return Decimal("0")
+    elif kind == "gold":
+        return amount * Decimal("0.10")
+    elif kind == "staff":
+        return amount * Decimal("0.30")
+    raise ValueError(kind)                     # "festival sale" means editing and retesting this
+
+
+# ---------- AFTER: the variation point is an interface ----------
+@dataclass(frozen=True)
+class Order:
+    customer_kind: str
+    amount: Decimal
+
+
+class DiscountPolicy(ABC):
+    @abstractmethod
+    def discount(self, order: Order) -&gt; Decimal: ...
+
+
+class NoDiscount(DiscountPolicy):
+    def discount(self, order: Order) -&gt; Decimal:
+        return Decimal("0")
+
+
+class PercentOff(DiscountPolicy):
+    def __init__(self, pct: int) -&gt; None:
+        if not 0 &lt;= pct &lt;= 100:
+            raise ValueError("pct must be 0..100")
+        self.rate = Decimal(pct) / 100
+
+    def discount(self, order: Order) -&gt; Decimal:
+        return order.amount * self.rate
+
+
+class CappedFlatOff(DiscountPolicy):          # added later: no existing class was edited
+    def __init__(self, flat: Decimal, min_amount: Decimal) -&gt; None:
+        self.flat, self.min_amount = flat, min_amount
+
+    def discount(self, order: Order) -&gt; Decimal:
+        return min(self.flat, order.amount) if order.amount &gt;= self.min_amount else Decimal("0")
+
+
+class Checkout:
+    def __init__(self, policies: dict[str, DiscountPolicy]) -&gt; None:
+        self._policies = policies
+
+    def payable(self, order: Order) -&gt; Decimal:
+        policy = self._policies.get(order.customer_kind, NoDiscount())
+        return (order.amount - policy.discount(order)).quantize(Decimal("0.01"))
+
+
+if __name__ == "__main__":
+    assert discount_before("gold", Decimal("200")) == Decimal("20.00")
+    co = Checkout({"gold": PercentOff(10), "staff": PercentOff(30),
+                   "festival": CappedFlatOff(Decimal("50"), Decimal("500"))})
+    assert co.payable(Order("gold", Decimal("200"))) == Decimal("180.00")
+    assert co.payable(Order("festival", Decimal("600"))) == Decimal("550.00")
+    assert co.payable(Order("festival", Decimal("400"))) == Decimal("400.00")
+    assert co.payable(Order("walk-in", Decimal("99"))) == Decimal("99.00")
+    print("ocp: all checks passed")</code></pre>
+      </figure>
+      <p>One caveat I always add: I close the code only at the points where change is <strong>likely</strong>. If there has been one discount type for three years, an <code>if</code> is fine. I add the interface on the second or third variant, not on day one.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>OCP is what interviewers test at minute 40 when they add a requirement. "One new class" is the answer they want.</li>
+        <li><b>Seniority signal</b>The caveat. Predicting every axis of change produces the "over-engineered" feedback.</li>
+        <li><b>Also mention</b>In Python, a plain function or a dict of callables is a fine strategy when it has one method and no state.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>L: Liskov Substitution</h3>
+      <p>LSP is about <strong>behaviour</strong>, not about the "is-a" sentence. Mathematically a square is a rectangle. In code, <code>Rectangle.set_width</code> promises that only the width changes. <code>Square</code> has to change both sides, so a caller that relies on the promise gets the wrong area. Substituting the subclass changed the result: LSP is broken.</p>
+      <p>The rules I check when I draw an inheritance arrow: the subclass may <strong>not strengthen preconditions</strong> (accept less), may <strong>not weaken postconditions</strong> (promise less), must keep the parent's <strong>invariants</strong>, and must not throw new kinds of errors. The fix is usually to stop inheriting: here both become immutable shapes that share only what's true, <code>area()</code>.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="40">
+        <figcaption>lsp.py · runnable: <code>python3 lsp.py</code></figcaption>
+        <pre><code>"""L: Liskov Substitution. A subtype must keep every promise its parent makes.
+
+Run:  python3 lsp.py
+"""
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+
+
+# ---------- BEFORE: Square "is a" Rectangle in maths, not in code ----------
+class Rectangle:
+    def __init__(self, w: int, h: int) -&gt; None:
+        self.w, self.h = w, h
+
+    def set_width(self, w: int) -&gt; None:       # promise: only the width changes
+        self.w = w
+
+    def area(self) -&gt; int:
+        return self.w * self.h
+
+
+class Square(Rectangle):
+    def __init__(self, side: int) -&gt; None:
+        super().__init__(side, side)
+
+    def set_width(self, w: int) -&gt; None:       # breaks the promise: height changes too
+        self.w = self.h = w
+
+
+def widen(r: Rectangle) -&gt; int:
+    """Client code written against Rectangle's contract."""
+    h = r.h
+    r.set_width(10)
+    return r.area() - 10 * h                   # 0 if the contract holds
+
+
+# ---------- AFTER: no false is-a; immutable shapes share only what is true ----------
+class Shape(ABC):
+    @abstractmethod
+    def area(self) -&gt; int: ...
+
+
+@dataclass(frozen=True)
+class Rect(Shape):
+    w: int
+    h: int
+
+    def area(self) -&gt; int:
+        return self.w * self.h
+
+    def with_width(self, w: int) -&gt; "Rect":
+        return Rect(w, self.h)
+
+
+@dataclass(frozen=True)
+class Sq(Shape):
+    side: int
+
+    def area(self) -&gt; int:
+        return self.side * self.side
+
+
+if __name__ == "__main__":
+    assert widen(Rectangle(3, 4)) == 0
+    assert widen(Square(3)) != 0               # substitution changed the result: LSP broken
+    assert sum(s.area() for s in [Rect(3, 4), Sq(3)]) == 21
+    assert Rect(3, 4).with_width(10).area() == 40
+    print("lsp: all checks passed")</code></pre>
+      </figure>
+      <p>The version I see in real LLD answers: <code>PaymentMethod.refund()</code>, with a <code>GiftCard</code> subclass that raises because gift cards can't be refunded. Every caller now needs an <code>isinstance</code> check. Better: a separate <code>Refundable</code> interface that only some payment methods implement.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>The four contract rules show you understand LSP as design by contract, not as trivia.</li>
+        <li><b>Draw now</b>Next to any inheritance triangle on your diagram, say aloud: "every Truck can go wherever a Vehicle goes".</li>
+        <li><b>Common mistake</b>Answering only with Rectangle/Square. Give one example from a real domain too.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>I: Interface Segregation</h3>
+      <p>A fat <code>UserStore</code> interface with reads and writes forces a read replica to implement <code>save</code> and <code>delete</code>, which can only raise. That's ISP and LSP broken together.</p>
+      <p>I split it into role interfaces, <code>UserReader</code> and <code>UserWriter</code>. The report job asks for a reader, so it can be given the replica and can't write by accident. The in-memory store implements both. In Python I use <code>typing.Protocol</code> here: any class with the right methods fits, without inheriting.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="40">
+        <figcaption>isp.py · runnable: <code>python3 isp.py</code></figcaption>
+        <pre><code>"""I: Interface Segregation. Clients depend only on the methods they call.
+
+Run:  python3 isp.py
+"""
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import Protocol
+
+
+@dataclass(frozen=True)
+class User:
+    user_id: int
+    name: str
+    active: bool = True
+
+
+# ---------- BEFORE: one fat interface; a read-only cache must fake writes ----------
+class UserStoreBefore(ABC):
+    @abstractmethod
+    def get(self, user_id: int) -&gt; User: ...
+    @abstractmethod
+    def list_active(self) -&gt; list[User]: ...
+    @abstractmethod
+    def save(self, user: User) -&gt; None: ...
+    @abstractmethod
+    def delete(self, user_id: int) -&gt; None: ...
+
+
+class ReadReplicaStoreBefore(UserStoreBefore):
+    def __init__(self, rows: dict[int, User]) -&gt; None:
+        self._rows = rows
+
+    def get(self, user_id: int) -&gt; User:
+        return self._rows[user_id]
+
+    def list_active(self) -&gt; list[User]:
+        return [u for u in self._rows.values() if u.active]
+
+    def save(self, user: User) -&gt; None:        # forced to exist, lies about the contract
+        raise NotImplementedError("read-only")
+
+    def delete(self, user_id: int) -&gt; None:
+        raise NotImplementedError("read-only")
+
+
+# ---------- AFTER: small role interfaces; each client asks only for its role ----------
+class UserReader(Protocol):
+    def get(self, user_id: int) -&gt; User: ...
+    def list_active(self) -&gt; list[User]: ...
+
+
+class UserWriter(Protocol):
+    def save(self, user: User) -&gt; None: ...
+    def delete(self, user_id: int) -&gt; None: ...
+
+
+class InMemoryUserStore:                       # satisfies both Protocols structurally
+    def __init__(self) -&gt; None:
+        self._rows: dict[int, User] = {}
+
+    def get(self, user_id: int) -&gt; User:
+        return self._rows[user_id]
+
+    def list_active(self) -&gt; list[User]:
+        return [u for u in self._rows.values() if u.active]
+
+    def save(self, user: User) -&gt; None:
+        self._rows[user.user_id] = user
+
+    def delete(self, user_id: int) -&gt; None:
+        self._rows.pop(user_id, None)
+
+
+class ReadReplicaStore:                        # implements UserReader only, honestly
+    def __init__(self, primary: InMemoryUserStore) -&gt; None:
+        self._primary = primary
+
+    def get(self, user_id: int) -&gt; User:
+        return self._primary.get(user_id)
+
+    def list_active(self) -&gt; list[User]:
+        return self._primary.list_active()
+
+
+def active_user_report(reader: UserReader) -&gt; str:  # needs reads, so asks for reads
+    return ", ".join(sorted(u.name for u in reader.list_active()))
+
+
+def deactivate(reader: UserReader, writer: UserWriter, user_id: int) -&gt; None:
+    u = reader.get(user_id)
+    writer.save(User(u.user_id, u.name, active=False))
+
+
+if __name__ == "__main__":
+    store = InMemoryUserStore()
+    for u in [User(1, "asha"), User(2, "ben"), User(3, "chen")]:
+        store.save(u)
+    deactivate(store, store, 2)
+    assert active_user_report(ReadReplicaStore(store)) == "asha, chen"
+    try:
+        ReadReplicaStoreBefore({}).save(User(9, "x"))
+    except NotImplementedError:
+        pass
+    print("isp: all checks passed")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Reader/writer is a split that also maps to read replicas and CQRS (command-query responsibility segregation: separate models for writes and reads), so it lands with HLD-minded interviewers.</li>
+        <li><b>Seniority signal</b>A rule of thumb: when two clients use disjoint halves of an interface, split it.</li>
+        <li><b>Common mistake</b>One interface per method everywhere. Split along how clients use it, not to the limit.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>D: Dependency Inversion</h3>
+      <p>Before: the order service builds its own Postgres client and payment client. I can't test it without a database, and I can't swap the payment provider without editing business logic. The <strong>high-level policy depends on low-level details</strong>.</p>
+      <p>After: the service declares the two abstractions it needs, <code>OrderRepository</code> and <code>PaymentGateway</code>, and receives them in its constructor. The arrows now point from the details <em>towards</em> the policy layer, which is what "inversion" means. The diagram below shows the flip.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>DIP is the principle that makes the other four testable. Show the flip in the arrows.</li>
+        <li><b>Draw now</b>Step 1, then redraw as steps 2 and 3. Circle the interfaces and say "the policy layer owns these".</li>
+        <li><b>Seniority signal</b>Separating the principle (DIP) from the technique (dependency injection) and the tool (a DI container).</li>
+        <li><b>Also mention</b>The order is saved as PENDING before the charge, and its uuid is the idempotency key. Charging first, with a counter like <code>order-1</code>, collides after a restart and can take money with no order.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="dip" aria-labelledby="dip-title">
+    <p class="sd-fig-title" id="dip-title">Dependency inversion: the same order service, before and after</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Dependency inversion class diagram, scrollable">
+      <svg class="sd-diagram" id="dip-svg" viewBox="0 0 880 340" role="img" aria-label="Before: OrderService depends directly on two concrete classes, PostgresOrders and CardClient. After: OrderService depends on two interfaces it owns, OrderRepository and PaymentGateway, inside a policy-layer boundary. Outside the boundary, PostgresOrders and InMemoryOrders implement OrderRepository, and CardGateway and FakeGateway implement PaymentGateway, so the dependency arrows point inwards.">
+        <g id="dip-before" data-only="1"></g>
+        <g id="dip-after" data-only="2,3"></g>
+        <g id="dip-impl" data-only="3"></g>
+      </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Before: policy depends on details"><b>Before.</b> OrderService creates PostgresOrders and CardClient itself. Every arrow points from business logic down to infrastructure; a unit test needs a database.</li>
+      <li data-title="Invert: the policy owns interfaces"><b>Invert.</b> OrderService talks to two interfaces declared next to it, in the policy layer. It no longer knows which database or provider exists.</li>
+      <li data-title="Details plug in from outside"><b>Plug in.</b> Postgres and an in-memory repository implement OrderRepository; a real card gateway and a fake implement PaymentGateway. The arrows cross the boundary inwards. <code>main()</code> or the test picks which ones.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>→ uses</li><li>△ (dashed) implements</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <figure class="sd-code" data-lang="python" data-collapse="40">
+        <figcaption>dip.py · runnable: <code>python3 dip.py</code></figcaption>
+        <pre><code>"""D: Dependency Inversion. Policy depends on abstractions; details are passed in.
+
+Run:  python3 dip.py
+"""
+import uuid
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from enum import Enum
+
+
+# ---------- BEFORE: the service builds its own concrete dependencies ----------
+class PostgresOrders:                          # imagine a real driver here
+    def insert(self, row: dict) -&gt; None:
+        raise ConnectionError("no database in a unit test")
+
+
+class OrderServiceBefore:
+    def __init__(self) -&gt; None:
+        self.db = PostgresOrders()             # hard-wired: cannot test, cannot swap
+
+    def place(self, user: str, cents: int) -&gt; None:
+        self.db.insert({"user": user, "cents": cents})
+
+
+# ---------- AFTER: abstractions owned by the policy layer ----------
+class OrderStatus(Enum):
+    PENDING = "pending"
+    PAID = "paid"
+    PAYMENT_FAILED = "payment_failed"
+
+
+@dataclass
+class Order:
+    order_id: str
+    user: str
+    cents: int
+    status: OrderStatus
+
+
+class OrderRepository(ABC):
+    @abstractmethod
+    def save(self, order: Order) -&gt; None: ...      # insert or update
+    @abstractmethod
+    def get(self, order_id: str) -&gt; Order: ...
+
+
+class PaymentGateway(ABC):
+    @abstractmethod
+    def charge(self, user: str, cents: int, idempotency_key: str) -&gt; bool: ...
+
+
+class OrderService:
+    def __init__(self, repo: OrderRepository, payments: PaymentGateway) -&gt; None:
+        self._repo, self._payments = repo, payments    # constructor injection
+
+    def place(self, user: str, cents: int) -&gt; Order:
+        if cents &lt;= 0:
+            raise ValueError("amount must be positive")
+        # Save PENDING first, so a crash after the charge never leaves money with no order.
+        # The key is the persisted id (a uuid), unique across restarts and instances.
+        order = Order(uuid.uuid4().hex, user, cents, OrderStatus.PENDING)
+        self._repo.save(order)
+        ok = self._payments.charge(user, cents, idempotency_key=f"order-{order.order_id}")
+        order.status = OrderStatus.PAID if ok else OrderStatus.PAYMENT_FAILED
+        self._repo.save(order)
+        return order
+
+
+# ---------- details: plug in at the edge (main, or a test) ----------
+class InMemoryOrders(OrderRepository):
+    def __init__(self) -&gt; None:
+        self.rows: dict[str, Order] = {}
+
+    def save(self, order: Order) -&gt; None:
+        self.rows[order.order_id] = order
+
+    def get(self, order_id: str) -&gt; Order:
+        return self.rows[order_id]
+
+
+class FakeGateway(PaymentGateway):
+    def __init__(self, decline_over: int = 10**9) -&gt; None:
+        self.decline_over, self.calls = decline_over, []
+
+    def charge(self, user: str, cents: int, idempotency_key: str) -&gt; bool:
+        self.calls.append(idempotency_key)
+        return cents &lt;= self.decline_over
+
+
+if __name__ == "__main__":
+    try:
+        OrderServiceBefore().place("asha", 500)
+    except ConnectionError:
+        pass                                   # the "before" cannot even run without a DB
+
+    repo, gw = InMemoryOrders(), FakeGateway(decline_over=10_000)
+    svc = OrderService(repo, gw)
+    a = svc.place("asha", 500)
+    b = svc.place("ben", 50_000)
+    assert a.status is OrderStatus.PAID and b.status is OrderStatus.PAYMENT_FAILED
+    assert repo.get(b.order_id).status is OrderStatus.PAYMENT_FAILED
+    assert gw.calls == [f"order-{a.order_id}", f"order-{b.order_id}"]
+    print("dip: all checks passed")</code></pre>
+      </figure>
+      <p>Notice the fake gateway records the idempotency keys. That's the payoff: I can assert on what the service <em>asked</em> the payment provider to do, in a microsecond test.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Showing the fake in use proves the design is testable, not just "decoupled" in theory.</li>
+        <li><b>Common mistake</b>Using a global or a Singleton to reach the database. It hides the dependency and breaks parallel tests.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. WHEN I'D USE IT ===================== -->
+<section class="phase" id="p-use" aria-labelledby="h-use">
+  <div class="phase-head"><span class="phase-tag">3 · When I'd use it in a design</span><h2 id="h-use">Where SOLID shows up in an LLD round</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I don't announce "now I'll apply SOLID". I name the principle at the moment the design uses it:</p>
+      <ul>
+        <li><strong>Parking lot</strong>: fee rules per vehicle and per hour are a <code>PricingStrategy</code> (OCP). A truck that can't park in a compact spot is a <strong>capability check</strong> on the spot, not an override that raises (LSP).</li>
+        <li><strong>Notification system</strong>: the service depends on a <code>Channel</code> interface; e-mail, SMS and push are passed in (DIP). Retry and logging wrap channels instead of living inside them (SRP).</li>
+        <li><strong>Vending machine, ATM</strong>: each state is its own class, so adding "maintenance mode" doesn't touch the others (OCP, SRP).</li>
+        <li><strong>Library or booking</strong>: the search screen gets a reader interface, the admin tool gets the writer (ISP).</li>
+        <li><strong>Every round</strong>: storage behind a repository interface with an in-memory implementation, so the demo and the tests need no database (DIP).</li>
+      </ul>
+      <p>And when I <strong>wouldn't</strong> bother: a 50-line script, a type with one implementation and no test seam, or a variation that hasn't happened yet. An interface costs a file, a name and a jump in the IDE. I add it when it buys a second implementation, a fake for tests, or a team boundary.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Linking each principle to a familiar LLD prompt shows you'll actually use it at minute 20.</li>
+        <li><b>Seniority signal</b>The "when I wouldn't" paragraph. It's the line between principled and dogmatic.</li>
+        <li><b>Common mistake</b>An interface for every class, including value objects such as Money.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. COMPARE ===================== -->
+<section class="phase" id="p-compare" aria-labelledby="h-compare">
+  <div class="phase-head"><span class="phase-tag">4 · Compare</span><h2 id="h-compare">The five on one table</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Read across: the smell you'd spot in a code review, the usual fix, and what overdoing it looks like.</caption>
+      <thead><tr><th scope="col">Principle</th><th scope="col">Smell</th><th scope="col">Usual fix</th><th scope="col">Pattern that carries it</th><th scope="col">Overdone</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">S · Single responsibility</th><td>Class edited by several teams; "and" in its description</td><td>Split by reason to change; keep data's own rules on it</td><td>Repository, Facade</td><td><span class="mark bad">Anaemic model</span>: logic scattered in "managers"</td></tr>
+        <tr><th scope="row">O · Open/closed</th><td><code>if/elif</code> on a type that keeps growing</td><td>Interface at the point of variation</td><td>Strategy, State, Decorator</td><td><span class="mark bad">Speculative</span> interfaces for changes that never come</td></tr>
+        <tr><th scope="row">L · Liskov substitution</th><td>Override raises; <code>isinstance</code> in callers</td><td>Composition, or a narrower base type</td><td>Composition over inheritance</td><td><span class="mark meh">Rarely overdone</span>: just avoid deep hierarchies</td></tr>
+        <tr><th scope="row">I · Interface segregation</th><td>Implementers stub methods they can't honour</td><td>Role interfaces per client</td><td><code>typing.Protocol</code>, CQRS split</td><td><span class="mark bad">Interface per method</span></td></tr>
+        <tr class="pick"><th scope="row">D · Dependency inversion</th><td><code>new</code> of infrastructure inside business logic</td><td>Constructor injection of owned abstractions</td><td>Repository, Adapter, Abstract Factory</td><td><span class="mark meh">DI container</span> for a 200-line program</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="beat">
+    <div class="say">
+      <p>The highlighted row is the one I'd fight hardest for in an interview: without DIP the demo needs real infrastructure, and the code isn't testable at all.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul><li><b>Why say this</b>Ending on the "overdone" column shows judgement, not just knowledge.</li><li><b>Draw now</b>Nothing new. Point back at the five letters from minute 1.</li></ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. IN CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · In code</span><h2 id="h-code">The test that proves the design</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>If they ask "how do I know this is better?", I show the test. No database, no network, no mocking library, and each test name reads as a rule of the business:</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_dip.py · <code>python3 -m unittest test_dip</code> (next to dip.py)</figcaption>
+        <pre><code>import unittest
+
+from dip import FakeGateway, InMemoryOrders, OrderService, OrderStatus
+
+
+class OrderServiceTest(unittest.TestCase):
+    def setUp(self) -&gt; None:
+        self.repo, self.gw = InMemoryOrders(), FakeGateway(decline_over=1_000)
+        self.svc = OrderService(self.repo, self.gw)
+
+    def test_successful_charge_marks_order_paid(self) -&gt; None:
+        self.assertIs(self.svc.place("asha", 999).status, OrderStatus.PAID)
+
+    def test_declined_charge_is_recorded_not_raised(self) -&gt; None:
+        order = self.svc.place("asha", 1_001)
+        self.assertIs(self.repo.get(order.order_id).status, OrderStatus.PAYMENT_FAILED)
+
+    def test_each_order_uses_its_own_idempotency_key(self) -&gt; None:
+        a, b = self.svc.place("a", 1), self.svc.place("b", 1)
+        self.assertEqual(self.gw.calls, [f"order-{a.order_id}", f"order-{b.order_id}"])
+        self.assertNotEqual(a.order_id, b.order_id)
+
+    def test_rejects_non_positive_amounts_before_charging(self) -&gt; None:
+        with self.assertRaises(ValueError):
+            self.svc.place("a", 0)
+        self.assertEqual(self.gw.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+      <ul class="script">
+        <li>The before version can't have this test at all. That's the whole argument for SOLID in one file.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Testability is the concrete, measurable benefit. It ends the "isn't this just more classes?" debate.</li>
+        <li><b>If short on time</b>Say the four test names aloud. Skip the code.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Isn't SRP just "a class should do one thing"?</summary><div class="ans"><p>No. "Do one thing" is advice for functions. SRP is about one <strong>reason to change</strong>, which in practice means one actor or team that asks for changes. An <code>Invoice</code> can have five methods and still have one responsibility if they all change for finance's reasons.</p></div></details>
+    <details><summary>Doesn't OCP just give me a hundred tiny classes?</summary><div class="ans"><p>Only if I apply it everywhere. I apply it at points of variation the business has already shown me, usually after the second or third variant. Elsewhere a plain <code>if</code> is cheaper to read. In Python, small strategies can be functions in a dict, which avoids class sprawl.</p></div></details>
+    <details><summary>How does LSP apply in Python, with duck typing?</summary><div class="ans"><p>It applies more, because nothing checks it for me. Any object passed where a <code>PaymentMethod</code> is expected must honour the same contract: same accepted inputs, same promises, no surprise exceptions. Type checkers like mypy catch signature mismatches, but only tests catch broken behaviour.</p></div></details>
+    <details><summary>Dependency inversion vs dependency injection vs IoC container?</summary><div class="ans"><p>Inversion is the principle: policy depends on abstractions it owns. Injection is the technique: pass dependencies in, usually through the constructor. A container is a tool that does the wiring automatically, like Spring in Java. For an LLD round I wire by hand in <code>main()</code>, which is clearer than any container.</p></div></details>
+    <details><summary>ABC or Protocol for interfaces in Python?</summary><div class="ans"><p>An <code>abc.ABC</code> when I own the implementations and want a missing method to fail at construction. A <code>typing.Protocol</code> when I want structural typing, for example to accept a third-party class I can't make inherit from mine. Both are checked by mypy; only ABC is checked at runtime by default.</p></div></details>
+    <details><summary>Which principle do you break on purpose?</summary><div class="ans"><p>OCP, most often. I write the <code>if</code> first and extract a strategy when the second real variant arrives, because guessing the wrong axis of change costs more than a small refactor later. I keep DIP even in small programs, since one constructor parameter buys testability.</p></div></details>
+    <details><summary>Does SOLID apply to microservices?</summary><div class="ans"><p>The ideas carry over. SRP becomes "one service per business capability and owning team". ISP becomes small, client-specific APIs, such as a backend-for-frontend. DIP becomes depending on a contract, like a protobuf schema or an event, not on another service's database.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"Single responsibility means each class does only one thing."</p><p class="yes">"Each class has one reason to change: finance's tax rules don't live in the same class as design's layout."</p></li>
+    <li><p class="no">"I'll make an interface for everything, to follow SOLID."</p><p class="yes">"I'll put an interface where the prompt says things vary, pricing here, and keep the rest concrete."</p></li>
+    <li><p class="no">"Square extends Rectangle because a square is a rectangle."</p><p class="yes">"Square can't keep Rectangle's set_width promise, so I won't inherit; they share an area() interface."</p></li>
+    <li><p class="no">"The service creates its own database connection."</p><p class="yes">"The service takes an OrderRepository in its constructor; main passes Postgres, tests pass an in-memory one."</p></li>
+    <li><p class="no">"SOLID makes the code clean."</p><p class="yes">"SOLID makes the next requirement a new class, and the test run under a second without a database."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>SRP: one reason to change per class, so finance, design and ops each edit their own file.</li>
+      <li>OCP: put an interface at the point of variation, so a new rule is one new class and no edits.</li>
+      <li>LSP: a subclass keeps every promise of its parent; if an override raises, use composition instead.</li>
+      <li>ISP: give each client a small role interface, like a reader for reports and a writer for admin.</li>
+      <li>DIP: business logic owns its abstractions and gets details injected, which is what makes it testable.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="collab-editor.html"><small>← Previous</small><span class="title">Design a collaborative document editor</span></a>
+  <a class="next" href="oop-uml.html"><small>Next →</small><span class="title">OOP and class diagrams</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('dip-svg');
+  var before = document.getElementById('dip-before');
+  var after = document.getElementById('dip-after');
+  var impl = document.getElementById('dip-impl');
+  function box(parent, o) { o.parent = parent; return SD.classBox(svg, o); }
+  function note(parent, x, y, text) { SD.svgEl('text', { 'class': 'sd-ann', x: x, y: y, text: text }, parent); }
+
+  // Step 1: before
+  var s0 = box(before, { x: 40, y: 120, w: 250, name: 'OrderService', fields: ['-db: PostgresOrders', '-cards: CardClient'], methods: ['+place(user, cents) Order'] });
+  var pg0 = box(before, { x: 560, y: 60, w: 220, name: 'PostgresOrders', methods: ['+insert(row)'] });
+  var cc0 = box(before, { x: 560, y: 220, w: 220, name: 'CardClient', methods: ['+charge(card, cents)'] });
+  SD.relate(svg, s0, pg0, { kind: 'assoc', from: 'right', ft: 0.3, to: 'left', elbow: 'h', label: 'creates + calls', parent: before });
+  SD.relate(svg, s0, cc0, { kind: 'assoc', from: 'right', ft: 0.7, to: 'left', elbow: 'h', parent: before });
+  note(before, 40, 300, 'Business logic points down at infrastructure.');
+
+  // Step 2: policy layer owns the abstractions
+  var zone = SD.svgEl('g', { 'class': 'sd-zone', transform: 'translate(20 12)' }, after);
+  SD.svgEl('rect', { width: 600, height: 316, rx: 8 }, zone);
+  SD.svgEl('text', { x: 10, y: 18, text: 'Policy layer: owns the interfaces' }, zone);
+  var s1 = box(after, { x: 40, y: 120, w: 250, name: 'OrderService', focal: true, fields: ['-repo: OrderRepository', '-payments: PaymentGateway'], methods: ['+place(user, cents) Order'] });
+  var repo = box(after, { x: 370, y: 36, w: 220, name: 'OrderRepository', kind: 'interface', methods: ['+save(order)', '+get(order_id) Order'] });
+  var pay = box(after, { x: 370, y: 212, w: 220, name: 'PaymentGateway', kind: 'interface', methods: ['+charge(user, cents, key) bool'] });
+  SD.relate(svg, s1, repo, { kind: 'assoc', from: 'right', ft: 0.3, to: 'left', elbow: 'h', parent: after });
+  SD.relate(svg, s1, pay, { kind: 'assoc', from: 'right', ft: 0.7, to: 'left', elbow: 'h', parent: after });
+
+  // Step 3: details implement them from outside
+  var pg = box(impl, { x: 660, y: 16, w: 200, name: 'PostgresOrders', methods: ['+save / +get'] });
+  var mem = box(impl, { x: 660, y: 92, w: 200, name: 'InMemoryOrders', methods: ['+save / +get'] });
+  var card = box(impl, { x: 660, y: 190, w: 200, name: 'CardGateway', methods: ['+charge(...)'] });
+  var fake = box(impl, { x: 660, y: 266, w: 200, name: 'FakeGateway', methods: ['+charge(...)'] });
+  SD.relate(svg, pg, repo, { kind: 'implement', from: 'left', to: 'right', tt: 0.3, elbow: 'h', parent: impl });
+  SD.relate(svg, mem, repo, { kind: 'implement', from: 'left', to: 'right', tt: 0.7, elbow: 'h', parent: impl });
+  SD.relate(svg, card, pay, { kind: 'implement', from: 'left', to: 'right', tt: 0.3, elbow: 'h', parent: impl });
+  SD.relate(svg, fake, pay, { kind: 'implement', from: 'left', to: 'right', tt: 0.7, elbow: 'h', parent: impl });
+})();
+</script>
+</body>
+</html>

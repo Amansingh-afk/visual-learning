@@ -1,0 +1,710 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rate limiter · System design</title>
+<meta name="description" content="Design a distributed rate limiter, answered as you would say it in a 45-minute system design interview: requirements, estimates, API, algorithms, Redis with Lua, failure handling and trade-offs.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Rate limiter</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · HLD question 2 of 16</p>
+  <h1>Design a distributed rate limiter</h1>
+  <p class="big-idea">Forty gateways must agree on one counter per caller without adding latency: the design is about <em>an atomic token bucket in a shared store, and what to do the moment that store is slow</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: mid to senior</span><span>Uses: <a href="caching.html">caching</a>, <a href="sharding.html">sharding</a>, <a href="reliability.html">reliability</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a rate limiter for our public API. Each customer has limits, like 1,000 requests a minute, and the limits must hold even though requests are spread across many gateway servers.</p>
+    <p class="sd-q-meta">Asked on its own or as a deep dive inside another design. The word "distributed" is the whole question.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know the algorithms (fixed window, sliding log, sliding window counter, token bucket, GCRA) and their real costs in memory and accuracy?</li>
+      <li>Can you make a read-modify-write atomic across many servers, and do you spot the race in "GET, check, SET"?</li>
+      <li>Do you decide what happens when the limiter itself fails, and keep it off the critical latency path?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before I draw anything, let me pin down what we limit, where, and how exact it has to be. Those three answers change the design more than the scale does.</p>
+      <ul class="req">
+        <li><b>F1</b> Limit requests per <strong>identity</strong>: API key for customers, user id for logged-in apps, IP for anonymous traffic.</li>
+        <li><b>F2</b> Rules are configurable per route and per plan, for example "free plan: 10 per second burst, 1,000 per minute".</li>
+        <li><b>F3</b> A request over the limit gets <code>429 Too Many Requests</code> with <code>Retry-After</code> and remaining-quota headers.</li>
+        <li><b>F4</b> Several windows at once: a short burst limit and a longer sustained limit on the same key.</li>
+        <li class="out"><b>—</b> Out of scope: DDoS protection at the network layer (that's the CDN or scrubbing layer), and monthly billing quotas, which need exact, durable counting.</li>
+      </ul>
+      <p>And the non-functional side:</p>
+      <ul class="req">
+        <li><b>N1</b> Scale: <strong>1 million requests a second at peak</strong> across about 40 gateway nodes, and around 10 million active keys.</li>
+        <li><b>N2</b> Added latency: <strong>under 2 ms at p99</strong>. The limiter runs on every request, so it is pure overhead.</li>
+        <li><b>N3</b> <span class="hl">If the limiter breaks, the API must keep working.</span> I'd rather let some extra traffic through for a minute than return errors to every customer.</li>
+        <li><b>N4</b> Accuracy: within a few percent of the limit is fine. A customer at 1,000 a minute may occasionally get 1,030, never 2,000.</li>
+      </ul>
+      <p>So: a shared, very hot, small-state counter service where availability beats exactness.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>"How exact?" and "what if it fails?" are the two questions that decide everything here. Ask them before scale.</li>
+        <li><b>Draw now</b>Two columns, F and N. Underline N3: fail open.</li>
+        <li><b>Seniority signal</b>Separating rate limiting (approximate, fast) from quota billing (exact, durable). They are different systems.</li>
+        <li><b>Common mistake</b>Jumping to "Redis INCR" before agreeing which identity you limit and what "per minute" means.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The numbers that matter are calls per second to the shared store and the memory per key, because that's what picks the algorithm.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Peak = 3 × average. 3 rules per key. A small Redis hash (2 fields) ≈ 100 B with key and overhead. A sorted-set entry ≈ 64 B. One Lua call per request.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Requests, peak</td><td>given</td><td>1,000,000 /s</td></tr>
+            <tr><td>Requests per day</td><td>(1,000,000 ÷ 3) × 86,400</td><td>≈ 29 billion</td></tr>
+            <tr><td>Token-bucket state</td><td>10 M keys × 3 rules × 100 B</td><td>≈ 3 GB</td></tr>
+            <tr><td>Sliding-log state (one 1,000/min rule)</td><td>10 M keys × 1,000 entries × 64 B</td><td>≈ 640 GB</td></tr>
+            <tr><td>Store calls, peak</td><td>1 script per request</td><td>1,000,000 /s</td></tr>
+            <tr class="total"><td>Redis primaries</td><td>1,000,000 ÷ 40,000 planned per primary</td><td>25 (+25 replicas)</td></tr>
+            <tr><td>Network to the store</td><td>1,000,000 × ≈ 200 B</td><td>≈ 200 MB/s</td></tr>
+            <tr><td>Gateway nodes</td><td>1,000,000 ÷ 25,000 per node</td><td>40</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Three decisions fall out. <strong>One</strong>: token-bucket state is 3 GB, so it fits in memory easily; a sliding log would be about 200 times bigger, so I won't use a log for high limits. <strong>Two</strong>: a million calls a second is too much for one Redis, but 25 shards each running at about half their capacity is comfortable. A short Lua script runs at roughly 80,000 calls a second per primary; I plan for 40,000. <strong>Three</strong>: the store round trip inside a zone is about 0.3-0.5 ms, which fits the 2 ms budget, so a central store is affordable.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>The 3 GB vs 640 GB comparison kills the sliding log with one line of arithmetic.</li>
+        <li><b>Draw now</b>The small table in a corner. Circle "25 primaries".</li>
+        <li><b>Seniority signal</b>Planning shards at half capacity, and checking the latency budget against a real round-trip time.</li>
+        <li><b>Common mistake</b>Estimating storage in terabytes. Limiter state is tiny; throughput and latency are the constraints.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The API contract</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>There are two interfaces: what the API caller sees, and the internal check the gateway makes. The external one is just headers. I'll follow the IETF <code>RateLimit</code> header fields so client libraries can back off on their own.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>What a caller sees, and the internal check</figcaption>
+        <pre><code>GET /v1/orders
+Authorization: Bearer &lt;api key&gt;
+
+HTTP/1.1 200 OK
+RateLimit-Policy: "per_min";q=1000;w=60, "burst";q=10;w=1
+RateLimit: "per_min";r=412;t=23           // 412 left, window resets in 23 s
+
+HTTP/1.1 429 Too Many Requests
+Retry-After: 2
+{ "error": "rate_limited", "rule": "burst", "retry_after_ms": 1840 }
+
+// internal check. My design: a LIBRARY call inside the gateway filter, which runs the
+// Lua script on Redis directly (no extra hop). Shown here as the request shape a separate
+// rate-limit service would take (Envoy RLS style, gRPC), the option when many proxies share it.
+POST /internal/ratelimit/check
+{ "domain": "public-api", "hits": 1,
+  "descriptors": [{"api_key": "k_42"}, {"route": "GET /v1/orders"}] }
+{ "allowed": false, "rule": "burst", "remaining": 0, "retry_after_ms": 1840 }</code></pre>
+      </figure>
+      <p>The check takes <code>hits</code>, so an expensive endpoint like a bulk export can cost 10 tokens. <code>429</code> always carries <code>Retry-After</code>: without it, clients retry immediately and make the overload worse.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>Response headers are the product here. Naming <code>Retry-After</code> shows you think about client behaviour.</li>
+        <li><b>Draw now</b>One line: <code>check(key, rule, cost) → allowed, remaining, retry_after</code>.</li>
+        <li><b>Seniority signal</b>Weighted cost per request, not just a count.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Rules and counters</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Two kinds of data with opposite needs. <strong>Rules</strong> are small, change rarely and must be consistent, so they live in a database and are pushed to every gateway. <strong>Counters</strong> are tiny, change on every request and can be lost without harm, so they live only in Redis, with a TTL.</p>
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>Rules table (source of truth) and the Redis key layout</figcaption>
+        <pre><code>CREATE TABLE rate_rules (
+  rule_id     TEXT PRIMARY KEY,              -- 'free.per_min'
+  plan        TEXT NOT NULL,                 -- free | pro | enterprise
+  route       TEXT NOT NULL DEFAULT '*',     -- 'POST /v1/exports' or '*'
+  id_type     TEXT NOT NULL,                 -- api_key | user_id | ip
+  capacity    INT  NOT NULL,                 -- bucket size = allowed burst
+  refill_rate NUMERIC NOT NULL,              -- tokens per second
+  shadow      BOOLEAN NOT NULL DEFAULT TRUE, -- log only, do not block (for rollout)
+  version     BIGINT NOT NULL
+);
+
+-- Redis (counters only, no source of truth):
+--   key   {k_42}:free.per_min        -- {hash tag} puts every rule of k_42 on one shard
+--   value HASH  tokens=412.6  ts=1764240000.123
+--   TTL   2 × (capacity / refill_rate): idle keys disappear on their own</code></pre>
+      </figure>
+      <p>The <code>shadow</code> flag matters in practice: a new or tighter rule runs in log-only mode for a few days, so we see who it would block before it blocks anyone.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>Splitting durable config from disposable counters justifies "Redis without persistence" for the hot data.</li>
+        <li><b>Draw now</b>Two boxes: "rules (Postgres → pushed)" and "counters (Redis, TTL)".</li>
+        <li><b>Seniority signal</b>The hash tag, so a multi-rule script touches one shard; and shadow mode for safe rollout.</li>
+        <li><b>Common mistake</b>Reading rules from the database on every request.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>First, <strong>where</strong> the limiter runs. In the client is useless, because clients can't be trusted. A separate rate-limit service is clean and language-neutral, but adds a network hop. I'll put it <strong>in the API gateway as a filter that calls Redis directly</strong>: one hop, and the gateway already knows the API key and the route.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Distributed rate limiter: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 430" role="img" aria-label="Clients call API gateways. Each gateway runs a limiter filter that calls a sharded Redis cluster with an atomic token bucket script, then either forwards the request to backend APIs or returns 429. A rules service pushes rules to the gateways. Gateways send usage events to Kafka for analytics, fall back to local buckets if Redis is slow, and a second region syncs usage asynchronously.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 196)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Client</text><text class="sd-ts" x="52" y="40">API key k_42</text></g>
+        <g class="sd-lb" transform="translate(200 196)"><rect width="150" height="52" rx="6"/><text class="sd-t" x="75" y="23">API gateway ×40</text><text class="sd-ts" x="75" y="40">limiter filter</text></g>
+        <g class="sd-svc" transform="translate(716 196)"><rect width="148" height="52" rx="6"/><text class="sd-t" x="74" y="23">Backend APIs</text><text class="sd-ts" x="74" y="40">orders · search</text></g>
+        <path class="sd-arrow" d="M120 212 H200"/>
+        <path class="sd-arrow" d="M350 222 H716"/>
+        <text class="sd-elabel mid" x="533" y="214">allowed: forward</text>
+        <path class="sd-arrow reply" d="M200 236 H120"/>
+        <text class="sd-elabel mid" x="160" y="262">429 Retry-After</text>
+      </g>
+      <g data-step="2">
+        <g class="sd-cache focal" transform="translate(400 318)"><rect width="180" height="56" rx="6"/><text class="sd-t" x="90" y="24">Redis Cluster</text><text class="sd-ts" x="90" y="42">25 primaries · Lua</text></g>
+        <path class="sd-arrow focal" d="M300 248 V340 H400"/>
+        <text class="sd-elabel mid" x="350" y="332">EVALSHA bucket</text>
+        <path class="sd-arrow reply" d="M400 362 H260 V248"/>
+        <text class="sd-elabel mid" x="330" y="390">allowed, remaining</text>
+        <g class="sd-num" transform="translate(160 212)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(300 290)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(260 300)"><circle r="9"/><text>3</text></g>
+        <g class="sd-num" transform="translate(640 222)"><circle r="9"/><text>4</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc" transform="translate(200 40)"><rect width="150" height="52" rx="6"/><text class="sd-t" x="75" y="23">Rules service</text><text class="sd-ts" x="75" y="40">Postgres → etcd</text></g>
+        <path class="sd-arrow async" d="M275 92 V196"/>
+        <text class="sd-elabel start" x="283" y="150">watch: push rules</text>
+      </g>
+      <g data-step="4">
+        <g class="sd-queue" transform="translate(500 40)"><rect width="150" height="44" rx="6"/><line x1="122" y1="8" x2="122" y2="36"/><line x1="132" y1="8" x2="132" y2="36"/><line x1="142" y1="8" x2="142" y2="36"/><text class="sd-t" x="60" y="20">Kafka</text><text class="sd-ts" x="60" y="35">usage · 429 events</text></g>
+        <g class="sd-svc" transform="translate(716 36)"><rect width="148" height="52" rx="6"/><text class="sd-t" x="74" y="23">Usage analytics</text><text class="sd-ts" x="74" y="40">Flink → ClickHouse</text></g>
+        <path class="sd-arrow async" d="M350 204 H420 V62 H500"/>
+        <text class="sd-elabel start" x="428" y="130">sampled usage</text>
+        <path class="sd-arrow async" d="M650 62 H716"/>
+        <g class="sd-note" transform="translate(16 300)"><rect width="196" height="40" rx="3"/><text x="8" y="16">Redis slow (&gt; 5 ms)? local bucket</text><text x="8" y="31">at limit ÷ 40, fail open</text></g>
+      </g>
+      <g data-step="5">
+        <g class="sd-zone" transform="translate(628 290)"><rect width="236" height="124" rx="8"/><text x="10" y="18">Region B (same design)</text></g>
+        <g class="sd-lb" transform="translate(644 330)"><rect width="96" height="44" rx="6"/><text class="sd-t" x="48" y="27">Gateways</text></g>
+        <g class="sd-cache" transform="translate(756 330)"><rect width="92" height="44" rx="6"/><text class="sd-t" x="46" y="27">Redis</text></g>
+        <path class="sd-arrow async both" d="M580 346 H628"/>
+        <text class="sd-elabel mid" x="604" y="338">sync 1 s</text>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Gateway in front of everything"><b>Gateway in front of everything.</b> Every request passes an L7 gateway that authenticates the API key. The limiter is a filter inside it: allowed requests go on to the backends, others get 429 with <code>Retry-After</code>.</li>
+      <li data-title="Shared counters in Redis (hot path)"><b>Shared counters, the hot path.</b> (1) Request arrives. (2) The filter runs one Lua script on the Redis shard that owns the key: refill, check, deduct, atomically. (3) Redis answers allowed and remaining in about 0.5 ms. (4) The gateway forwards or rejects.</li>
+      <li data-title="Rules pushed, not pulled"><b>Rules pushed, not pulled.</b> Rules live in Postgres; the rules service publishes a versioned snapshot to etcd, and every gateway watches it and keeps the rules in memory. A rule change reaches all gateways in about a second.</li>
+      <li data-title="Analytics and the fallback"><b>Analytics and the fallback.</b> Gateways emit sampled usage and every 429 to Kafka for dashboards and abuse detection, never waiting on it. If Redis is slower than 5 ms, the filter uses a local in-memory bucket at the limit divided by the number of gateways.</li>
+      <li data-title="Second region"><b>Second region.</b> Each region enforces limits against its own Redis. For a global limit, regions exchange usage deltas every second and each subtracts what the other used, so the global error is bounded by one second of traffic.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / reply</li><li><i class="focal"></i>hot path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Sizing check: 1 million checks a second over 25 shards is 40,000 per shard. A key always maps to the same shard, because Redis Cluster hashes the <code>{k_42}</code> hash tag to one of its 16,384 slots, so a customer's rules are on one shard and one script call checks them all.</p>
+      <p class="stage">I point at the reply arrow.</p>
+      <p>The gateway holds a connection pool to every shard and pipelines calls, so the cost per check is one round trip, not a new connection. With a 5 ms timeout and a circuit breaker, a broken shard can't hold gateway threads hostage.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Placing the limiter (client vs gateway vs service) is a decision interviewers expect you to make out loud.</li>
+        <li><b>Draw now</b>Client, gateway, backends in a row; Redis below the gateway; number the check 1-4.</li>
+        <li><b>Seniority signal</b>Hash tags for Redis Cluster slots, a timeout on the limiter call, and rules pushed rather than read per request.</li>
+        <li><b>Common mistake</b>Putting the limiter behind the load balancer on each backend: each backend then sees only a slice of a customer's traffic.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Three things decide whether this works: <strong>the algorithm</strong>, <strong>making the update atomic</strong>, and <strong>hot keys plus failure</strong>. I'll start with the algorithm unless you'd prefer another.</p>
+      <h3>Deep dive A: which algorithm</h3>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-26</span></p>
+      <ul>
+        <li><b>Why say this</b>Offering the order keeps you driving. Algorithms first is the natural order: they decide the state you must update atomically.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Rate limiting algorithms for a limit of N requests per window W. The accent row is the choice.</caption>
+      <thead><tr><th scope="col">Algorithm</th><th scope="col">State per key</th><th scope="col">Accuracy</th><th scope="col">Bursts</th><th scope="col">Notes</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Fixed window</th><td>1 counter (<code>INCR</code> + <code>EXPIRE</code>)</td><td><span class="mark bad">Poor</span>: up to 2N across a window boundary</td><td>Uncontrolled at the edge</td><td>Simplest; fine for daily quotas</td></tr>
+        <tr><th scope="row">Sliding log</th><td>N timestamps (sorted set)</td><td><span class="mark good">Exact</span></td><td>None beyond N</td><td>640 GB at our numbers; only for small N</td></tr>
+        <tr><th scope="row">Sliding window counter</th><td>2 counters</td><td><span class="mark meh">Good</span>: weights the previous window</td><td>Smoothed</td><td>Assumes even traffic in the last window</td></tr>
+        <tr class="pick"><th scope="row">Token bucket</th><td>2 numbers: tokens, last time</td><td><span class="mark good">Good</span></td><td>Allowed up to capacity, then the refill rate</td><td>Burst and rate are separate knobs; gives Retry-After directly</td></tr>
+        <tr><th scope="row">Leaky bucket / GCRA</th><td>1 number: theoretical arrival time</td><td><span class="mark good">Good</span></td><td>Smooth output rate</td><td>GCRA is a token bucket in one number: it stores only the time the next request is allowed, and rejects if now is earlier than that minus the burst allowance (the redis-cell module)</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <p>I'll take the <strong>token bucket</strong>. A bucket holds up to <em>capacity</em> tokens and refills at <em>rate</em> per second. Each request takes one token. "1,000 a minute with bursts of 50" is capacity 50, rate 16.7 per second. Nothing runs in the background: each check computes the refill from the time since the last check.</p>
+      <p>For long windows such as "10,000 a day", I use a fixed-window counter instead: the 2N boundary problem is harmless at that scale and it costs one <code>INCR</code>.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 26-29</span></p>
+      <ul>
+        <li><b>Draw now</b>A timeline with a window boundary at 1:00 and two bursts of N at 0:59 and 1:01: the fixed-window flaw in one picture.</li>
+        <li><b>Seniority signal</b>Different algorithms for different windows, and knowing GCRA exists.</li>
+        <li><b>Common mistake</b>Calling the token bucket and the leaky bucket the same thing without saying what differs (one allows bursts, the other smooths output).</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: making it atomic</h3>
+      <p>The naive version is: read the bucket, compute, write it back. Two gateways doing that at the same moment for the same key both read 1 token left, both allow, and both write 0. Under a burst that lets through many times the limit. This is a classic <strong>read-modify-write race</strong>.</p>
+      <p>The fix is to run the whole read-compute-write <strong>inside Redis as a Lua script</strong>. Redis executes a script to completion before any other command on that shard, so it's atomic with no locks. I also take the time from Redis's own <code>TIME</code>, not from the gateway, so 40 gateways with slightly different clocks can't disagree about the refill.</p>
+      <figure class="sd-code" data-lang="text">
+        <figcaption>token_bucket.lua · loaded once with SCRIPT LOAD, called with EVALSHA</figcaption>
+        <pre><code>-- token_bucket.lua · EVALSHA sha 2 {k_42}:free.burst {k_42}:free.per_min  10 10  1000 16.667  1
+-- KEYS: one bucket per rule, all with the same {hash tag}, so all on one shard.
+-- ARGV: capacity and refill_per_sec for each key, in KEYS order, then the cost.
+-- All-or-nothing (F4): refill and check every bucket; deduct only if ALL pass, so a request
+-- the burst rule rejects does not spend the per-minute budget.
+-- Runs atomically inside Redis: no other command touches these keys mid-script.
+-- TIME is non-deterministic, so this needs script effects replication (the default since
+-- Redis 5, the only mode since Redis 7); older setups need the gateway to pass `now` in.
+local n    = #KEYS
+local cost = tonumber(ARGV[2 * n + 1])
+
+local t    = redis.call('TIME')                      -- Redis clock, not the gateway's
+local now  = tonumber(t[1]) + tonumber(t[2]) / 1e6
+
+local tokens, allowed, retry_ms, rule = {}, 1, 0, 0
+for i = 1, n do
+  local cap, rate = tonumber(ARGV[2 * i - 1]), tonumber(ARGV[2 * i])
+  local b  = redis.call('HMGET', KEYS[i], 'tokens', 'ts')
+  local tk = tonumber(b[1]) or cap                   -- new key starts full
+  local ts = tonumber(b[2]) or now
+  tk = math.min(cap, tk + (now - ts) * rate)         -- lazy refill
+  tokens[i] = tk
+  if tk &lt; cost then
+    allowed = 0
+    local wait = math.ceil((cost - tk) / rate * 1000)
+    if wait &gt; retry_ms then retry_ms, rule = wait, i end   -- report the slowest rule
+  end
+end
+
+local remaining = -1
+for i = 1, n do
+  local cap, rate = tonumber(ARGV[2 * i - 1]), tonumber(ARGV[2 * i])
+  if allowed == 1 then tokens[i] = tokens[i] - cost end
+  redis.call('HSET', KEYS[i], 'tokens', tokens[i], 'ts', now)
+  redis.call('PEXPIRE', KEYS[i], math.ceil(cap / rate * 1000) * 2)   -- idle keys clean up
+  local left = math.floor(tokens[i])
+  if remaining &lt; 0 or left &lt; remaining then remaining = left end
+end
+return { allowed, remaining, retry_ms, rule }        -- rule = 1-based index of the blocker</code></pre>
+      </figure>
+      <p>For F4, several rules on one key, the script above already takes all the rule keys: it checks every bucket first and deducts only if all pass, so a request rejected by the burst rule doesn't use up the per-minute budget. Because of the hash tag, all those keys are on the same shard, which Redis Cluster requires for a multi-key script.</p>
+      <p>Here is the same logic in Python, with a lock standing in for Redis's one-script-at-a-time execution, and the sliding window counter for comparison. The race test is the point: 50 threads, 1,000 tokens, exactly 1,000 winners.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="40">
+        <figcaption>limiters.py · runnable: <code>python3 limiters.py</code></figcaption>
+        <pre><code>"""Reference implementation of the limiter logic that runs inside Redis.
+
+TokenBucket is the single-rule bucket. MultiRuleBucket mirrors the Lua script: every
+rule of a key checked together, all-or-nothing. SlidingWindowCounter is the
+cheaper approximation. A lock stands in for Redis running one script at a time.
+"""
+from __future__ import annotations
+
+import math
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable
+
+Clock = Callable[[], float]
+
+
+@dataclass(frozen=True)
+class Decision:
+    allowed: bool
+    remaining: int
+    retry_after: float          # seconds until the next request could pass (0 if allowed)
+
+
+class TokenBucket:
+    """Up to `capacity` tokens, refilled at `rate` tokens per second.
+
+    State per key is two numbers: (tokens, last_refill_ts). Refill is computed
+    lazily on each call, so nothing runs in the background.
+    """
+
+    def __init__(self, capacity: int, rate: float, clock: Clock = time.monotonic) -&gt; None:
+        if capacity &lt;= 0 or rate &lt;= 0:
+            raise ValueError("capacity and rate must be positive")
+        self.capacity, self.rate, self.clock = capacity, rate, clock
+        self._state: dict[str, tuple[float, float]] = {}
+        self._lock = threading.Lock()
+
+    def acquire(self, key: str, cost: int = 1) -&gt; Decision:
+        with self._lock:                                   # the script is atomic in Redis
+            now = self.clock()
+            tokens, ts = self._state.get(key, (float(self.capacity), now))
+            tokens = min(self.capacity, tokens + (now - ts) * self.rate)
+            if tokens &gt;= cost:
+                tokens -= cost
+                decision = Decision(True, math.floor(tokens), 0.0)
+            else:
+                decision = Decision(False, math.floor(tokens), (cost - tokens) / self.rate)
+            self._state[key] = (tokens, now)
+            return decision
+
+
+@dataclass(frozen=True)
+class Rule:
+    name: str
+    capacity: int
+    rate: float                 # tokens per second
+
+
+class MultiRuleBucket:
+    """F4: several buckets per key (burst + sustained). Refill and check them all,
+    deduct only if every one passes, exactly like token_bucket.lua."""
+
+    def __init__(self, rules: list[Rule], clock: Clock = time.monotonic) -&gt; None:
+        self.rules, self.clock = rules, clock
+        self._state: dict[tuple[str, str], tuple[float, float]] = {}
+        self._lock = threading.Lock()
+
+    def acquire(self, key: str, cost: int = 1) -&gt; tuple[Decision, str | None]:
+        with self._lock:                                   # one script call in Redis
+            now = self.clock()
+            tokens: list[float] = []
+            blocker, wait = None, 0.0
+            for r in self.rules:
+                tk, ts = self._state.get((key, r.name), (float(r.capacity), now))
+                tk = min(r.capacity, tk + (now - ts) * r.rate)
+                tokens.append(tk)
+                if tk &lt; cost and (cost - tk) / r.rate &gt; wait:
+                    blocker, wait = r.name, (cost - tk) / r.rate
+            ok = blocker is None
+            for r, tk in zip(self.rules, tokens):
+                self._state[(key, r.name)] = (tk - cost if ok else tk, now)
+            left = min(math.floor(tk - cost if ok else tk) for tk in tokens)
+            return Decision(ok, left, wait), blocker
+
+
+class SlidingWindowCounter:
+    """Approximate sliding window from two fixed-window counters.
+
+    estimate = previous_count * (1 - elapsed_fraction) + current_count
+    Two integers per key; error is small when traffic is roughly even.
+    """
+
+    def __init__(self, limit: int, window: float, clock: Clock = time.monotonic) -&gt; None:
+        self.limit, self.window, self.clock = limit, window, clock
+        self._counts: dict[tuple[str, int], int] = {}
+        self._lock = threading.Lock()
+
+    def acquire(self, key: str) -&gt; Decision:
+        with self._lock:
+            now = self.clock()
+            win = int(now // self.window)
+            elapsed = (now % self.window) / self.window
+            prev = self._counts.get((key, win - 1), 0)
+            curr = self._counts.get((key, win), 0)
+            estimate = prev * (1 - elapsed) + curr
+            if estimate + 1 &gt; self.limit:
+                return Decision(False, 0, (1 - elapsed) * self.window)
+            self._counts[(key, win)] = curr + 1
+            self._counts.pop((key, win - 2), None)         # Redis would use EXPIRE instead
+            return Decision(True, int(self.limit - estimate - 1), 0.0)
+
+
+class FakeClock:
+    def __init__(self, t: float = 1_000.0) -&gt; None:
+        self.t = t
+
+    def __call__(self) -&gt; float:
+        return self.t
+
+    def advance(self, dt: float) -&gt; None:
+        self.t += dt
+
+
+if __name__ == "__main__":
+    clock = FakeClock()
+
+    # 10 requests/s sustained, bursts of up to 20.
+    tb = TokenBucket(capacity=20, rate=10, clock=clock)
+    burst = [tb.acquire("user:42").allowed for _ in range(25)]
+    assert burst.count(True) == 20 and burst[-1] is False
+    denied = tb.acquire("user:42")
+    assert not denied.allowed and abs(denied.retry_after - 0.1) &lt; 1e-9
+    clock.advance(0.5)                                     # 0.5 s refills 5 tokens
+    assert [tb.acquire("user:42").allowed for _ in range(6)].count(True) == 5
+    assert tb.acquire("user:7").allowed                    # keys are independent
+
+    # Atomicity: 50 threads race for 1,000 tokens on one key; exactly 1,000 win.
+    frozen = FakeClock()
+    race = TokenBucket(capacity=1_000, rate=1, clock=frozen)
+    wins: list[int] = [0] * 50
+
+    def hammer(i: int) -&gt; None:
+        wins[i] = sum(race.acquire("hot").allowed for _ in range(100))
+
+    threads = [threading.Thread(target=hammer, args=(i,)) for i in range(50)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sum(wins) == 1_000, sum(wins)
+
+    # Multi-rule, all-or-nothing: 10 per second burst AND 1,000 per minute.
+    clock = FakeClock()
+    mr = MultiRuleBucket([Rule("burst", 10, 10), Rule("per_min", 1_000, 1_000 / 60)], clock=clock)
+    results = [mr.acquire("k_42") for _ in range(15)]
+    assert sum(d.allowed for d, _ in results) == 10
+    assert all(rule == "burst" for d, rule in results[10:])
+    per_min_tokens, _ = mr._state[("k_42", "per_min")]
+    assert math.floor(per_min_tokens) == 990             # the 5 rejects spent nothing
+    clock.advance(1.0)
+    d, rule = mr.acquire("k_42")
+    assert d.allowed and rule is None and d.remaining == 9
+
+    # Sliding window counter: 100 per 60 s. A fixed window would allow 200
+    # across the boundary; the weighted estimate does not.
+    clock = FakeClock(t=0.0)
+    sw = SlidingWindowCounter(limit=100, window=60, clock=clock)
+    clock.advance(59)
+    assert sum(sw.acquire("ip:1").allowed for _ in range(100)) == 100
+    clock.advance(2)                                       # 1 s into the next window
+    assert sum(sw.acquire("ip:1").allowed for _ in range(100)) &lt;= 2
+    clock.advance(30)                                      # half the old window has slid out
+    assert 45 &lt;= sum(sw.acquire("ip:1").allowed for _ in range(100)) &lt;= 52
+    print("ok: token bucket, multi-rule bucket and sliding window behave as specified")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 29-34</span></p>
+      <ul>
+        <li><b>Why say this</b>The race in GET-check-SET is the question inside the question. Name it before the interviewer does.</li>
+        <li><b>Draw now</b>Two gateways, one key, two arrows reading "1 left" at the same time. Then the word "Lua".</li>
+        <li><b>Seniority signal</b>Using the store's clock, and the all-or-nothing multi-rule check.</li>
+        <li><b>Common mistake</b>Proposing a distributed lock per key. It costs two extra round trips per request and fails badly when the lock holder stalls.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: hot keys, and the limiter failing</h3>
+      <p><strong>Hot keys.</strong> One large customer at 100,000 requests a second lands on one shard, more than the 40,000 I planned. Two fixes. First, <strong>local token leasing</strong>: each gateway takes tokens from Redis in batches, say 100 at a time, and spends them from memory. That cuts Redis calls for that key by about 100 times. The cost is accuracy: up to 100 tokens per gateway can sit unused, so I only turn it on for keys above a threshold. Second, give very large customers a separate rule key per route, which spreads them over shards.</p>
+      <p><strong>Redis slow or down.</strong> The filter calls Redis with a <strong>5 ms timeout</strong> behind a circuit breaker. On timeout it does not return an error. It falls back to a <strong>local bucket at the limit divided by the gateway count</strong>, so 1,000 a minute becomes 25 a minute per gateway. With round-robin load balancing that's close to right; with skewed balancing it's looser, which is the fail-open trade-off we agreed in N3. For abuse-sensitive routes like login, I'd fail closed instead and say so in the rule.</p>
+      <p><strong>Replication.</strong> Each primary has a replica with automatic failover. Replication is asynchronous, so a failover can lose the last few hundred milliseconds of counts and some customers get a little extra. That's acceptable for N4, and it's why counters don't need persistence.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 34-38</span></p>
+      <ul>
+        <li><b>Why say this</b>"What if Redis is down?" is guaranteed. Have a number (5 ms), a fallback (each of N gateways enforces 1/N of the limit locally) and a per-route policy (open vs closed).</li>
+        <li><b>Seniority signal</b>Token leasing for hot keys, with its accuracy cost stated.</li>
+        <li><b>Common mistake</b>Saying "Redis is highly available" and moving on. The asynchronous replica loses counts on failover; say why that's fine here.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Here is what breaks, and what it costs us.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Redis shard down</th><td>Checks for 1/25 of keys time out</td><td>Replica failover in seconds; meanwhile each of the 40 gateways enforces 1/40 of the limit locally; alert on fallback rate</td></tr>
+            <tr><th scope="row">Hot key</th><td>One shard saturates, latency rises for every key on it</td><td>Token leasing for keys over a threshold; per-route keys for the largest tenants</td></tr>
+            <tr><th scope="row">Bad rule pushed</th><td>Legitimate traffic blocked fleet-wide</td><td>Shadow mode first; versioned rules with one-click rollback; alert on the 429 rate per rule</td></tr>
+            <tr><th scope="row">Retry storms</th><td>Rejected clients retry at once and multiply load</td><td><code>Retry-After</code> on every 429; client SDKs use exponential backoff with jitter</td></tr>
+            <tr><th scope="row">Region partition</th><td>Global limits drift</td><td>Each region enforces its share; deltas reconcile when the link returns</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The trade-offs I chose: <strong>availability over exactness</strong>, failing open with a bounded overshoot; <strong>a central store over pure local limits</strong>, paying 0.5 ms per request for accuracy; and <strong>approximate global limits across regions</strong>, because a synchronous cross-region check would add 50-100 ms to every request.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>Each line is effect plus mitigation. The bad-rule row shows operational experience.</li>
+        <li><b>Seniority signal</b>Naming the cross-region latency you refuse to pay, with a number.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up: the limiter is a filter in the API gateway. Rules are pushed from a config service. Counters are token buckets in a 25-shard Redis Cluster, updated by one atomic Lua script per request using Redis's clock, about 0.5 ms. Hot keys use local token leasing; a slow Redis falls back to local buckets and fails open. Usage and 429s flow to Kafka for analytics.</p>
+      <p>Next I'd add adaptive limits that tighten when backends report overload (load shedding, not just per-customer fairness), and a self-serve page where customers see their usage.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>The recap names each decision once with its number. Adaptive limits show you know rate limiting is also overload protection.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why not keep the counters in each gateway's memory?</summary><div class="ans"><p>Each gateway would see only about 1/40 of a customer's traffic, so I'd have to set the local limit to the limit divided by 40, and any imbalance in load balancing makes that wrong. With sticky routing by API key it works better, but one gateway then carries all of a big customer's traffic. Local limits are my fallback, not my primary.</p></div></details>
+    <details><summary>How is the sliding window counter computed?</summary><div class="ans"><p>I keep a counter for the current fixed window and the previous one. The estimate is previous × (fraction of the previous window still inside the sliding window) + current. At 15 seconds into a minute, that's 0.75 × previous + current. It's two integers per key and usually within a few percent of the exact log.</p></div></details>
+    <details><summary>Redis Cluster or a single Redis with replicas?</summary><div class="ans"><p>A single primary tops out around 80,000 script calls a second, and we need a million, so we must shard. Redis Cluster does it with 16,384 hash slots and client-side routing, so a check is still one hop. Memory is only 3 GB, so it's purely a throughput decision.</p></div></details>
+    <details><summary>How do you rate limit per IP behind NAT or IPv6?</summary><div class="ans"><p>Many users can share one IPv4 address behind carrier NAT, so IP limits are loose and only for anonymous traffic. For IPv6 I limit per /64 prefix, because one host can trivially rotate addresses inside its /64. Authenticated traffic always uses the API key or user id.</p></div></details>
+    <details><summary>Should a rejected request count against the limit?</summary><div class="ans"><p>For the burst rule, no: the script deducts only when it allows, so a client that backs off recovers. For abuse rules like login attempts, failed attempts should count, and I'd add a longer penalty window after repeated 429s.</p></div></details>
+    <details><summary>How would you test it before turning it on?</summary><div class="ans"><p>Shadow mode: the filter computes the decision and logs it with the rule id, but never blocks. After a few days of production traffic we know exactly which customers each rule would hit, and we can raise limits or warn them first. Then we flip one rule at a time.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"I'll use Redis INCR."</p><p class="yes">"A token bucket updated by one Lua script, so read, refill, check and deduct are atomic on the shard, using Redis's clock."</p></li>
+    <li><p class="no">"If Redis goes down we return 503."</p><p class="yes">"5 ms timeout and a circuit breaker, then each of our 40 gateways enforces 1/40 of the limit locally: we fail open with a bounded overshoot, except on login, which fails closed."</p></li>
+    <li><p class="no">"Sliding log is the most accurate, so I'll use it."</p><p class="yes">"A sliding log needs 640 GB at 1,000 per minute for 10 M keys; a token bucket needs 3 GB and is accurate enough for N4."</p></li>
+    <li><p class="no">"Use a distributed lock so the counter is correct."</p><p class="yes">"No lock: Redis runs a script to completion, which makes the update atomic in one round trip."</p></li>
+    <li><p class="no">"Limits are global across all regions."</p><p class="yes">"Each region enforces locally and syncs deltas every second; a synchronous global check would add 50-100 ms per request."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>The limiter is a filter in the API gateway, limiting per API key, user or IP, with rules pushed to every gateway.</li>
+      <li>A token bucket per key and rule needs two numbers, so 10 million keys with 3 rules fit in about 3 GB.</li>
+      <li>One Lua script per request on a 25-shard Redis Cluster makes refill-check-deduct atomic in about 0.5 ms, using Redis's clock.</li>
+      <li>Hot keys lease tokens in batches of 100; a Redis timeout over 5 ms falls back to local buckets, each gateway allowing 1/40 of the limit, and fails open.</li>
+      <li>Every 429 carries Retry-After; usage goes to Kafka; regions enforce locally and sync deltas every second.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="url-shortener.html"><small>← Previous</small><span class="title">Design a URL shortener</span></a>
+  <a class="next" href="unique-id.html"><small>Next →</small><span class="title">Design a distributed unique ID generator</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

@@ -1,0 +1,752 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>K-means clustering · Visual ML notes</title>
+<meta name="description" content="Clustering and K-means: the assign and update steps, the SSE objective, initialisation, k-means++, local optima and the elbow method.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="index.html" aria-current="page">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Machine learning</a></li>
+    <li aria-current="page">K-means</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Machine learning · Topic 15 of 16 · Trees, ensembles &amp; unsupervised learning</p>
+  <h1>Clustering &amp; K-means</h1>
+  <p class="big-idea">No labels, only points. Plant <i>k</i> flags, <em>send everyone to their nearest flag, then move each flag to the middle of its crowd</em>. Repeat until nobody moves.</p>
+  <div class="hero-meta"><span>About 20 minutes</span><span>Needs: averages and straight-line distance</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Spill a jar of beads on a table. Nobody tells you the colour names, but you can still see clumps. You put a flag in each clump. Each bead belongs to its nearest flag. Then you nudge each flag to the centre of its beads, and some beads now find a different flag nearer. After a few rounds the flags stop moving.</p>
+  </div>
+  <p>So far every model had answers to learn from (<span class="t">supervised learning</span>). <span class="t">Clustering</span> is <span class="t">unsupervised learning</span>: there are only the inputs, and the goal is to find groups of similar points. K-means is the standard algorithm for it.</p>
+  <ul>
+    <li>Each <strong>clump</strong> is a <span class="t">cluster</span>; the rule saying which bead goes to which clump is a <span class="t">clustering</span>.</li>
+    <li>Each <strong>flag</strong> is a <span class="t">centroid</span> <span class="m"><i>μ</i><sub>ℓ</sub></span>: the average position of its cluster's points.</li>
+    <li>"<strong>How far are beads from their flags, in total?</strong>" is the <span class="t">SSE</span> (sum of squared errors, also called <span class="t">inertia</span> or within-cluster sum of squares). K-means tries to make it small.</li>
+    <li>The <strong>number of flags</strong> is <span class="m"><i>k</i></span>. You choose it before you start.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Step through K-means</h3>
+    <p>100 unlabelled points. Big diamonds are the centres; you can drag them. Shading shows which centre is nearest everywhere. Press Step to alternate between <strong>assign</strong> (points join the nearest centre) and <strong>update</strong> (centres move to the mean of their points). The right panel is the elbow chart.</p>
+  </div>
+  <div class="viz-grid">
+    <div class="viz-stage"><svg id="v1-svg" role="img" aria-label="Points coloured by cluster, the regions closest to each centre, and draggable centres."></svg></div>
+    <div class="viz-stage"><svg id="v1-elbow" role="img" aria-label="Elbow chart: the best SSE found for each number of clusters k, with the current k marked."></svg></div>
+  </div>
+  <div class="viz-stage"><svg id="v1-sse" role="img" aria-label="SSE after each step of the current run."></svg></div>
+  <div class="controls">
+    <div class="control grow">
+      <label for="v1-k">Clusters <span class="m"><i>k</i></span></label>
+      <input type="range" id="v1-k" min="1" max="6" step="1" value="4">
+      <output id="v1-k-out" for="v1-k"></output>
+    </div>
+    <div class="control">
+      <span class="label" id="v1-i-label">Start</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-i-label">
+        <input type="radio" name="v1-i" id="v1-i-r" value="random" checked><label for="v1-i-r">Random points</label>
+        <input type="radio" name="v1-i" id="v1-i-pp" value="pp"><label for="v1-i-pp">k-means++</label>
+        <input type="radio" name="v1-i" id="v1-i-bad" value="bad"><label for="v1-i-bad">Bad start</label>
+      </div>
+    </div>
+    <div class="btn-row">
+      <button class="btn" type="button" id="v1-step">Step: assign</button>
+      <button class="btn primary" type="button" id="v1-run">Run</button>
+      <button class="btn" type="button" id="v1-new">New start</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Iteration</span><span class="v" id="v1-it">0</span></div>
+    <div class="readout"><span class="k">Points that switched</span><span class="v" id="v1-moved">—</span></div>
+    <div class="readout accent"><span class="k">SSE</span><span class="v" id="v1-sse-v">—</span></div>
+    <div class="readout"><span class="k">Best SSE known for this k</span><span class="v" id="v1-best">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Watch one round.</strong> <i>k</i> = 4, random start. Press Step twice: first every point picks a colour, then the diamonds jump to the middle of their colour. The SSE chart only ever goes down.</span><button class="btn small" type="button" data-try="watch">Set it up</button></li>
+    <li><span><strong>Bad start.</strong> All four centres begin inside one clump. Run it: k-means splits that clump and merges two real clumps. It stops, but at a worse SSE than the best known: a local optimum.</span><button class="btn small" type="button" data-try="bad">Set it up</button></li>
+    <li><span><strong>Spread the start.</strong> Use k-means++ and Run. Its starts are spread out, so it usually lands on the good answer.</span><button class="btn small" type="button" data-try="pp">Set it up</button></li>
+    <li><span><strong>Find the elbow.</strong> Look at the right panel. SSE always falls as <i>k</i> grows, but the drop is big up to <i>k</i> = 4 and small after. That bend is the elbow.</span><button class="btn small" type="button" data-try="elbow">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Data:</strong> four seeded clumps of 25 points. <strong>Elbow chart:</strong> for each <i>k</i>, the lowest SSE from 10 k-means++ restarts. Ties in "nearest centre" go to the lower-numbered centre. An empty cluster keeps its old centre.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Start.</strong> Pick <i>k</i> starting centres, for example <i>k</i> random data points.</li>
+    <li><strong>Assign.</strong> Each point joins the cluster of its nearest centre (straight-line, Euclidean distance). This can only lower or keep each point's squared distance.</li>
+    <li><strong>Update.</strong> Move each centre to the mean of its points. The mean is the single spot with the smallest total squared distance to a set of points, so SSE can only fall or stay.</li>
+    <li><strong>Repeat until nothing moves.</strong> SSE never rises and there are only finitely many ways to split <i>n</i> points into <i>k</i> groups, so it always stops. This alternating recipe is <span class="t">Lloyd's algorithm</span>.</li>
+    <li><strong>But only at a local optimum.</strong> It stops where no single step helps, which is not always the best clustering. The answer depends on the start. Finding the true best is <span class="t">NP-hard</span> (no fast method is known).</li>
+  </ol>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Iteration</th><th>Cluster 1</th><th>Cluster 2</th><th>New centres μ₁, μ₂</th><th class="num">SSE</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>x₂, x₃, x₅, x₆, x₈, x₉</td><td>x₁, x₄, x₇</td><td>(4.5, 2.5), (3.67, 1)</td><td class="num">61.67</td></tr>
+        <tr><td>2</td><td>x₅ … x₉</td><td>x₁ … x₄</td><td>(6.2, 2.2), (1.75, 1.75)</td><td class="num">23.10</td></tr>
+        <tr><td>3</td><td>x₆ … x₉</td><td>x₁ … x₅</td><td>(7, 2), (2, 2)</td><td class="num">12.00</td></tr>
+        <tr><td>4</td><td colspan="3">no point changes cluster: converged</td><td class="num">12.00</td></tr>
+      </tbody>
+      <caption>Nine points (1,1), (1,3), (2,2), (3,1), (3,3), (6,2), (7,1), (7,3), (8,2) with k = 2, starting from centres (3, 3) and (3, 1); ties go to cluster 1. Final SSE = 4 + 8 = 12.</caption>
+    </table>
+  </div>
+</section>
+
+<!-- ============ VIZ 2: 1-D local optimum ============ -->
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Where you start decides where you end</h3>
+    <p>Six points on a line, <i>k</i> = 3. Drag the three hollow starting centres. K-means runs to the end at once; filled diamonds show where the centres finish, and the colour of each point shows its final cluster.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Six points on a number line, three draggable starting centres and the final centres K-means reaches from them."></svg>
+  </div>
+  <div class="controls">
+    <div class="btn-row">
+      <button class="btn" type="button" id="v2-pp">k-means++ start</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Starts</span><span class="v" id="v2-start">0</span></div>
+    <div class="readout"><span class="k">Final centres</span><span class="v" id="v2-end">0</span></div>
+    <div class="readout accent"><span class="k">Final SSE</span><span class="v" id="v2-sse">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Stuck.</strong> Starts 1, 2 and 15. Two centres sit inside the same true group, and the third must cover 10, 11, 20, 21. It converges at once with SSE = 101.</span><button class="btn small" type="button" data-try2="stuck">Set it up</button></li>
+    <li><span><strong>One per group.</strong> Starts 1, 10, 20. Final centres 1.5, 10.5, 20.5 and SSE = 6 × 0.5<sup>2</sup> = 1.5.</span><button class="btn small" type="button" data-try2="good">Set it up</button></li>
+    <li><span><strong>k-means++.</strong> Press the button a few times. After the first random centre, far-away points are much more likely to be chosen next, so it almost always finds the 1.5 answer.</span><button class="btn small" type="button" data-try2="pp">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Data:</strong> 1, 2, 10, 11, 20, 21. <strong>k-means++:</strong> the first centre is a random data point; each next centre is a data point picked with probability proportional to <span class="m"><i>D</i>(<i>x</i>)<sup>2</sup></span>, its squared distance to the nearest centre already chosen.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-practice">
+  <h3 id="s-practice">Using K-means well</h3>
+  <ol class="steps">
+    <li><strong>Start well.</strong> Random points, a <span class="t">random partition</span> (random labels, then means), or <span class="t">k-means++</span>. Points {1, 2, 10, 11} with first centre 1: <i>D</i><sup>2</sup> = 0, 1, 81, 100, so the next centre is 10 or 11 with probability 181/182.</li>
+    <li><strong>Restart.</strong> Run several times from different starts and keep the lowest SSE (<span class="t">multiple restarts</span>).</li>
+    <li><strong>Choose <i>k</i>.</strong> SSE always falls as <i>k</i> grows (with <i>k</i> = <i>n</i> it is 0), so you cannot pick the <i>k</i> with the smallest SSE. The <span class="t">elbow method</span> picks the <i>k</i> where the drop suddenly gets small. Business needs or <span class="t">silhouette scores</span> (a score from −1 to 1: how much closer a point is to its own cluster than to the next one) also help.</li>
+    <li><strong>Standardise features.</strong> Distances mix units, so a feature in thousands would dominate.</li>
+  </ol>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>K-means likes round, similar-sized clusters, because it uses squared straight-line distance. It fails on long thin or nested (ring inside ring) shapes. Outliers drag means. A cluster can end up empty if no point is nearest its centre.</p>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">03</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Supervised vs unsupervised</dt><dd>With labels <i>y</i> to learn from, vs inputs <i>x</i> only.</dd></div>
+    <div><dt>Clustering</dt><dd>Grouping unlabelled points so that similar ones share a group. Formally a map <i>C</i> from points to cluster numbers 1…<i>K</i>.</dd></div>
+    <div><dt>Cluster</dt><dd>A set of points with similar features.</dd></div>
+    <div><dt>Euclidean distance</dt><dd><span class="m">‖<i>x</i> − <i>z</i>‖ = √(Σ<sub><i>j</i></sub> (<i>x</i><sub><i>j</i></sub> − <i>z</i><sub><i>j</i></sub>)<sup>2</sup>)</span>: straight-line distance.</dd></div>
+    <div><dt>Within-cluster spread W(C<sub>ℓ</sub>)</dt><dd>Sum of squared distances between all pairs in a cluster, divided by its size.</dd></div>
+    <div><dt>Centroid μ<sub>ℓ</sub></dt><dd>The mean of a cluster's points.</dd></div>
+    <div><dt>SSE / inertia / WCSS</dt><dd>Σ ‖<i>x</i><sub><i>i</i></sub> − <i>μ</i><sub><i>C</i>(<i>i</i>)</sub>‖<sup>2</sup>: total squared distance to own centroid. K-means minimises it.</dd></div>
+    <div><dt>K-means (Lloyd's algorithm)</dt><dd>Alternate assign-to-nearest and move-to-mean until nothing changes.</dd></div>
+    <div><dt>Assignment step</dt><dd>Each point joins its nearest centre.</dd></div>
+    <div><dt>Update step</dt><dd>Each centre moves to the mean of its points.</dd></div>
+    <div><dt>Convergence</dt><dd>No point changes cluster. Always happens in finitely many steps.</dd></div>
+    <div><dt>Local optimum</dt><dd>A stopping point that no single step can improve, but not the best overall.</dd></div>
+    <div><dt>NP-hard</dt><dd>No known fast method finds the exact best clustering.</dd></div>
+    <div><dt>Initialisation</dt><dd>How the starting centres are picked: random points, random partition, k-means++.</dd></div>
+    <div><dt>k-means++</dt><dd>Pick each next starting centre with probability ∝ <i>D</i>(<i>x</i>)<sup>2</sup>, spreading them out.</dd></div>
+    <div><dt>Multiple restarts</dt><dd>Run several times, keep the lowest SSE.</dd></div>
+    <div><dt>Elbow method</dt><dd>Plot SSE against <i>k</i> and pick the bend.</dd></div>
+    <div><dt>Silhouette score</dt><dd>A score from −1 to 1 per point: how much closer it is to its own cluster than to the nearest other one. Higher is better.</dd></div>
+    <div><dt>Empty cluster</dt><dd>A centre that no point is nearest to.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">04</span>The maths, gently</h2>
+  <h3>The objective</h3>
+  <div class="math">SSE = Σ<sub><i>i</i>=1</sub><sup><i>N</i></sup> ‖<i>x</i><sub><i>i</i></sub> − <i>μ</i><sub><i>C</i>(<i>i</i>)</sub>‖<sup>2</sup>,&nbsp;&nbsp; <i>μ</i><sub>ℓ</sub> = (1/<i>m</i><sub>ℓ</sub>) Σ<sub><i>i</i> ∈ <i>C</i><sub>ℓ</sub></sub> <i>x</i><sub><i>i</i></sub></div>
+  <dl class="where">
+    <div><dt><i>x</i><sub><i>i</i></sub></dt><dd>data point <i>i</i> (a vector of <i>d</i> features)</dd></div>
+    <div><dt><i>C</i>(<i>i</i>)</dt><dd>the cluster number point <i>i</i> belongs to</dd></div>
+    <div><dt><i>μ</i><sub>ℓ</sub></dt><dd>centroid of cluster ℓ</dd></div>
+    <div><dt><i>m</i><sub>ℓ</sub></dt><dd>number of points in cluster ℓ</dd></div>
+    <div><dt>‖·‖<sup>2</sup></dt><dd>squared straight-line distance</dd></div>
+  </dl>
+  <h3>Pairs or centroids: the same thing</h3>
+  <p>Why it matters: K-means is also making each cluster tight (points close to each other), not only close to its flag.</p>
+  <div class="math">(1/<i>m</i><sub>ℓ</sub>) Σ<sub><i>i</i>, <i>j</i> ∈ <i>C</i><sub>ℓ</sub></sub> ‖<i>x</i><sub><i>i</i></sub> − <i>x</i><sub><i>j</i></sub>‖<sup>2</sup> = 2 Σ<sub><i>i</i> ∈ <i>C</i><sub>ℓ</sub></sub> ‖<i>x</i><sub><i>i</i></sub> − <i>μ</i><sub>ℓ</sub>‖<sup>2</sup></div>
+  <dl class="where">
+    <div><dt>left side</dt><dd>the within-cluster spread: all ordered pairs inside the cluster</dd></div>
+    <div><dt>right side</dt><dd>twice the cluster's SSE about its centroid</dd></div>
+  </dl>
+  <p>So minimising average pairwise spread is the same as minimising SSE. Check: cluster {(1,1), (1,3), (2,2), (3,1), (3,3)} has centroid (2, 2) and squared distances 2, 2, 0, 2, 2, so the right side is 2 × 8 = 16. The 25 ordered pairs sum to 80, and 80/5 = 16.</p>
+  <h3>Why the update step uses the mean</h3>
+  <p>For points <i>y</i><sub>1</sub>, …, <i>y</i><sub><i>m</i></sub>, the total squared distance to a spot <i>c</i> is <span class="m"><i>f</i>(<i>c</i>) = Σ (<i>y</i><sub><i>i</i></sub> − <i>c</i>)<sup>2</sup></span>. Its slope is <span class="m">−2Σ(<i>y</i><sub><i>i</i></sub> − <i>c</i>)</span>, zero exactly when <i>c</i> is the mean. So moving the centre to the mean is the best move for fixed assignments.</p>
+  <p><strong>The stuck example in numbers.</strong> Starts 1, 2, 15 on {1, 2, 10, 11, 20, 21}: the third centre ends at (10 + 11 + 20 + 21)/4 = 15.5, so SSE = 0 + 0 + 5.5<sup>2</sup> + 4.5<sup>2</sup> + 4.5<sup>2</sup> + 5.5<sup>2</sup> = 101. The natural answer has SSE 1.5.</p>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">05</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>Clustering groups unlabelled points. K-means minimises SSE: total squared distance from each point to its own centroid.</li>
+      <li>Alternate: assign each point to its nearest centre; move each centre to the mean of its points.</li>
+      <li>SSE never increases and the algorithm always stops, but only at a local optimum that depends on the start.</li>
+      <li>Use k-means++ starts and several restarts; keep the lowest SSE.</li>
+      <li>Choose <i>k</i> in advance, for example with the elbow plot. SSE alone always prefers more clusters.</li>
+      <li>Standardise features. K-means suits round, similar-sized clusters and is pulled by outliers.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">06</span>Go deeper</h2>
+  <p>K-means run by hand, a start that gets stuck, every formula in one place, and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" role="group" id="ws1" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: K-means on nine points, k = 2</h4>
+      <p>Points <i>x</i><sub>1</sub> … <i>x</i><sub>9</sub> = (1, 1), (1, 3), (2, 2), (3, 1), (3, 3), (6, 2), (7, 1), (7, 3), (8, 2). Start <span class="m"><i>μ</i><sub>1</sub> = (3, 3)</span>, <span class="m"><i>μ</i><sub>2</sub> = (3, 1)</span>. Ties go to cluster 1.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="Nine points coloured by their current cluster, with the two centres drawn as diamonds. The centres move right and left over the iterations until the two clumps are found."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Squared distances, e.g. <i>x</i><sub>7</sub> = (7, 1): to <i>μ</i><sub>1</sub> 16 + 4 = 20, to <i>μ</i><sub>2</sub> 16 + 0 = 16 → cluster 2. <i>x</i><sub>3</sub> = (2, 2): 2 and 2, a tie → cluster 1.</div>
+          <p class="step-why">The assign step: every point joins its nearest centre. Squared distance picks the same winner as distance and avoids square roots.</p></li>
+        <li><div class="step-work">Cluster 1 = {<i>x</i><sub>2</sub>, <i>x</i><sub>3</sub>, <i>x</i><sub>5</sub>, <i>x</i><sub>6</sub>, <i>x</i><sub>8</sub>, <i>x</i><sub>9</sub>}, cluster 2 = {<i>x</i><sub>1</sub>, <i>x</i><sub>4</sub>, <i>x</i><sub>7</sub>}.</div>
+          <p class="step-why">The bad start splits the data top/bottom instead of left/right.</p></li>
+        <li><div class="step-work">Update: <i>μ</i><sub>1</sub> = (27/6, 15/6) = (4.5, 2.5), <i>μ</i><sub>2</sub> = (11/3, 3/3) ≈ (3.67, 1). SSE = 43 + 18.67 = 61.67.</div>
+          <p class="step-why">Each centre moves to the mean of its points: the spot with the smallest total squared distance to them. (Every SSE on this page is measured after the update step, with the new centres.)</p></li>
+        <li><div class="step-work">Iteration 2: cluster 1 = {<i>x</i><sub>5</sub> … <i>x</i><sub>9</sub>}, cluster 2 = {<i>x</i><sub>1</sub> … <i>x</i><sub>4</sub>}. New <i>μ</i><sub>1</sub> = (6.2, 2.2), <i>μ</i><sub>2</sub> = (1.75, 1.75). SSE = 23.10.</div>
+          <p class="step-why">Check two points. <i>x</i><sub>3</sub> = (2, 2): to (4.5, 2.5) 6.25 + 0.25 = 6.5, to (3.67, 1) 2.78 + 1 = 3.78 → cluster 2. <i>x</i><sub>5</sub> = (3, 3): to (4.5, 2.5) 2.25 + 0.25 = 2.5, to (3.67, 1) 0.44 + 4 = 4.44 → cluster 1. The split turns left/right. Only <i>x</i><sub>5</sub> is still on the wrong side.</p></li>
+        <li><div class="step-work">Iteration 3: <i>x</i><sub>5</sub> = (3, 3) is 3.125 from <i>μ</i><sub>2</sub> but 10.88 from <i>μ</i><sub>1</sub>, so it switches. <i>μ</i><sub>1</sub> = (7, 2), <i>μ</i><sub>2</sub> = (2, 2). SSE = 4 + 8 = 12.</div>
+          <p class="step-why">One point changed sides, and both centres jumped to the middles of the two clumps.</p></li>
+        <li><div class="step-work">Iteration 4: every point is already with its nearest centre. Nothing changes: converged.</div>
+          <p class="step-why">When an assign step moves nobody, the update step changes nothing either, so the algorithm stops.</p></li>
+        <li><div class="step-work">SSE: 61.67 → 23.10 → 12.00. It never rose.</div>
+          <p class="step-why">Both steps can only lower or keep the SSE. That is why K-means always stops.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" role="group" id="ws2" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: a start that gets stuck, and the fix</h4>
+      <p>Six points on a line: 1, 2, 10, 11, 20, 21. k = 3, starting centres 1, 2 and 15.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="A number line with six points in three pairs, coloured by the centre they belong to, and the centres drawn as triangles above the line. Later steps add the natural centres for comparison, then the k-means plus plus squared distances as bars."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Assign: 1 → centre 1, 2 → centre 2. Point 10 is 9, 8 and 5 away, so → centre 15. So are 11, 20 and 21.</div>
+          <p class="step-why">Two centres crowd into the left clump. The third has to cover the other two clumps.</p></li>
+        <li><div class="step-work">Update: centres 1, 2 and (10 + 11 + 20 + 21)/4 = 15.5.</div>
+          <p class="step-why">The third centre settles between the two right-hand clumps, close to neither.</p></li>
+        <li><div class="step-work">Assign again: 10 is 8 from centre 2 but 5.5 from 15.5, so it stays. Nothing moves: converged.</div>
+          <p class="step-why">No single step can fix the bad start. K-means is stuck in a local optimum.</p></li>
+        <li><div class="step-work">SSE = 0 + 0 + 5.5<sup>2</sup> + 4.5<sup>2</sup> + 4.5<sup>2</sup> + 5.5<sup>2</sup> = 101. The natural centres 1.5, 10.5, 20.5 give 6 × 0.5<sup>2</sup> = 1.5.</div>
+          <p class="step-why">The stuck answer is about 67 times worse than the obvious one.</p></li>
+        <li><div class="step-work">k-means++: first centre 1. <i>D</i>(<i>x</i>)<sup>2</sup> = 0, 1, 81, 100, 361, 400; total 943.</div>
+          <p class="step-why">Each point's squared distance to the nearest chosen centre. Far points get big numbers.</p></li>
+        <li><div class="step-work">P(next centre is 10, 11, 20 or 21) = (81 + 100 + 361 + 400)/943 = 942/943 ≈ 0.999.</div>
+          <p class="step-why">Picking with probability ∝ <i>D</i><sup>2</sup> almost never puts a second centre in the same clump. Add several restarts and keep the lowest SSE.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>The K-means objective (SSE)</h4>
+      <div class="math">SSE = Σ<sub><i>i</i>=1</sub><sup><i>N</i></sup> ‖<i>x</i><sub><i>i</i></sub> − <i>μ</i><sub><i>C</i>(<i>i</i>)</sub>‖<sup>2</sup></div>
+      <dl class="where">
+        <div><dt><i>x</i><sub><i>i</i></sub></dt><dd>data point <i>i</i></dd></div>
+        <div><dt><i>C</i>(<i>i</i>)</dt><dd>the cluster point <i>i</i> belongs to</dd></div>
+        <div><dt><i>μ</i><sub><i>C</i>(<i>i</i>)</sub></dt><dd>that cluster's centroid</dd></div>
+      </dl>
+      <p class="use-when">you score a clustering or compare restarts (lower is better).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Centroid</h4>
+      <div class="math"><i>μ</i><sub>ℓ</sub> = (1/<i>m</i><sub>ℓ</sub>) Σ<sub><i>i</i> ∈ <i>C</i><sub>ℓ</sub></sub> <i>x</i><sub><i>i</i></sub></div>
+      <dl class="where">
+        <div><dt><i>m</i><sub>ℓ</sub></dt><dd>number of points in cluster ℓ</dd></div>
+      </dl>
+      <p class="use-when">you do the update step.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Euclidean distance</h4>
+      <div class="math">‖<i>x</i> − <i>z</i>‖ = √(Σ<sub><i>j</i></sub> (<i>x</i><sub><i>j</i></sub> − <i>z</i><sub><i>j</i></sub>)<sup>2</sup>)</div>
+      <dl class="where">
+        <div><dt><i>j</i></dt><dd>runs over the features</dd></div>
+      </dl>
+      <p class="use-when">you do the assign step (compare squared distances; same winner).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Pairs or centroids</h4>
+      <div class="math">(1/<i>m</i><sub>ℓ</sub>) Σ<sub><i>i</i>, <i>j</i> ∈ <i>C</i><sub>ℓ</sub></sub> ‖<i>x</i><sub><i>i</i></sub> − <i>x</i><sub><i>j</i></sub>‖<sup>2</sup> = 2 Σ<sub><i>i</i> ∈ <i>C</i><sub>ℓ</sub></sub> ‖<i>x</i><sub><i>i</i></sub> − <i>μ</i><sub>ℓ</sub>‖<sup>2</sup></div>
+      <dl class="where">
+        <div><dt>left side</dt><dd>within-cluster spread over all ordered pairs</dd></div>
+        <div><dt>right side</dt><dd>twice the cluster's SSE (80/5 = 16 = 2 × 8 for the left clump)</dd></div>
+      </dl>
+      <p class="use-when">you want to see that K-means also makes clusters tight, not only close to their flags.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Why the mean</h4>
+      <div class="math left"><i>f</i>(<i>c</i>) = Σ (<i>y</i><sub><i>i</i></sub> − <i>c</i>)<sup>2</sup><br><i>f</i>′(<i>c</i>) = −2 Σ (<i>y</i><sub><i>i</i></sub> − <i>c</i>) = 0 ⇔ <i>c</i> = mean</div>
+      <dl class="where">
+        <div><dt><i>c</i></dt><dd>a candidate centre</dd></div>
+        <div><dt><i>y</i><sub><i>i</i></sub></dt><dd>the points currently assigned to it</dd></div>
+      </dl>
+      <p class="use-when">you need to justify the update step.</p>
+    </li>
+    <li class="formula-card">
+      <h4>k-means++ start</h4>
+      <div class="math">P(pick <i>x</i>) = <i>D</i>(<i>x</i>)<sup>2</sup> / Σ<sub><i>z</i></sub> <i>D</i>(<i>z</i>)<sup>2</sup></div>
+      <dl class="where">
+        <div><dt><i>D</i>(<i>x</i>)</dt><dd>distance from <i>x</i> to the nearest centre chosen so far</dd></div>
+      </dl>
+      <p class="use-when">you choose starting centres that are spread out (Example 2).</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Converged means the best clustering"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>When nothing moves, K-means has found the answer.</p></div>
+        <div class="mistake-right"><p>It has found a local optimum. Starting at 1, 2, 15 ends with SSE 101; the natural answer has 1.5. Use k-means++ and several restarts.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Two number lines with points 1, 2, 10, 11, 20, 21. Top: stuck centres at 1, 2 and 15.5, SSE 101. Bottom: centres at 1.5, 10.5 and 20.5, SSE 1.5."></svg>
+        <figcaption>Same data, same k: stuck (top) vs natural (bottom).</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"Choose the k with the lowest SSE"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Try k = 1 to 10 and keep the smallest SSE.</p></div>
+        <div class="mistake-right"><p>SSE always falls as k grows; with k = <i>N</i> it is 0. Look for the elbow, where the drop suddenly gets small, or use silhouette scores.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Units do not matter"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Cluster income (in thousands) and age (in years) as they are.</p></div>
+        <div class="mistake-right"><p>Distance mixes the units, so income alone would decide the clusters. Standardise every feature first.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"K-means finds any shape of cluster"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>A ring inside a ring gives two clusters.</p></div>
+        <div class="mistake-right"><p>Squared straight-line distance to a centre favours round, similar-sized blobs. Rings and long thin shapes get cut in the wrong places.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"One odd point cannot hurt"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>An outlier only affects itself.</p></div>
+        <div class="mistake-right"><p>Means are dragged by outliers. The cluster {1, 2, 3} has centre 2; add 30 and the centre jumps to 9, far from every real member.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="pca.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Principal component analysis</span><span class="lead-why">The other big unsupervised tool: squash many features into a few before you plot or cluster.</span></a></li>
+    <li><a class="lead-card" href="vectors-projections.html"><span class="lead-kicker">Look back</span><span class="lead-title">Vectors, dot product &amp; projection</span><span class="lead-why">Distances and lengths, the raw material of every assign step.</span></a></li>
+    <li><a class="lead-card" href="linear-regression.html"><span class="lead-kicker">Same idea</span><span class="lead-title">Linear regression, least squares &amp; R²</span><span class="lead-why">Squared error again: there too, the mean is the best constant guess.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="ensembles.html"><small>← Previous</small><span class="title">Bagging, random forests &amp; AdaBoost</span></a>
+  <a class="next" href="pca.html"><small>Next →</small><span class="title">Principal component analysis</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var HUES = ['blue', 'red', 'green', 'violet', 'gold', 'ink2'];
+  function d2(a, b) { var dx = a[0] - b[0], dy = a[1] - b[1]; return dx * dx + dy * dy; }
+  function nearest(x, M) { var b = 0; for (var k = 1; k < M.length; k++) if (d2(x, M[k]) < d2(x, M[b]) - 1e-12) b = k; return b; }
+  function sseOf(X, A, M) { var s = 0; X.forEach(function (x, i) { s += d2(x, M[A[i]]); }); return s; }
+  function means(X, A, M) {
+    return M.map(function (m, k) {
+      var sx = 0, sy = 0, n = 0;
+      X.forEach(function (x, i) { if (A[i] === k) { sx += x[0]; sy += x[1]; n++; } });
+      return n ? [sx / n, sy / n] : m.slice();
+    });
+  }
+  /** k-means++ starting centres (data points), using rng. */
+  function plusplus(X, k, rng) {
+    var M = [X[Math.floor(rng() * X.length)].slice()];
+    while (M.length < k) {
+      var D = X.map(function (x) { return d2(x, M[nearest(x, M)]); }), tot = V.sum(D), r = rng() * tot, i = 0;
+      while (i < X.length - 1 && r >= D[i]) { r -= D[i]; i++; }
+      M.push(X[i].slice());
+    }
+    return M;
+  }
+  function runToEnd(X, M) {
+    var A = null;
+    for (var it = 0; it < 200; it++) {
+      var na = X.map(function (x) { return nearest(x, M); });
+      if (A && na.every(function (v, i) { return v === A[i]; })) break;
+      A = na; M = means(X, A, M);
+    }
+    return { A: A, M: M, sse: sseOf(X, A, M) };
+  }
+
+  /* ================= VIZ 1 ================= */
+  var rngD = V.rng(31), X = [], CENTRES = [[2.2, 2.4], [7.4, 2.8], [3.2, 7.4], [7.6, 7.6]];
+  CENTRES.forEach(function (c) { for (var i = 0; i < 25; i++) X.push([V.clamp(V.gauss(rngD, c[0], 0.85), 0.1, 9.9), V.clamp(V.gauss(rngD, c[1], 0.85), 0.1, 9.9)]); });
+  // elbow: best of 10 k-means++ restarts per k
+  var rngE = V.rng(5), ELBOW = [];
+  for (var k = 1; k <= 8; k++) { var best = Infinity; for (var r = 0; r < 10; r++) best = Math.min(best, runToEnd(X, plusplus(X, k, rngE)).sse); ELBOW.push(best); }
+  var svg1 = V.$('#v1-svg');
+  var P1 = V.plot(svg1, { w: 420, h: 420, m: { t: 16, r: 16, b: 40, l: 40 }, x: [0, 10], y: [0, 10] });
+  var heat1 = P1.layer('heat');
+  V.axes(P1.layer('axes', true), P1.xs, P1.ys, { xTicks: 5, yTicks: 5, grid: false, xLabel: 'x₁', yLabel: 'x₂' });
+  var trailG = P1.layer('trail'), ptsG = P1.layer('pts'), cenG = P1.layer('cen', true);
+  var G1 = 42, cells1 = [];
+  for (var gj = 0; gj < G1; gj++) for (var gi = 0; gi < G1; gi++) cells1.push(V.svg('rect', { x: P1.x0 + gi * P1.iw / G1, y: P1.y1 + gj * P1.ih / G1, width: P1.iw / G1 + 0.6, height: P1.ih / G1 + 0.6 }, heat1));
+  var dots1 = X.map(function (x) { return V.svg('circle', { cx: P1.xs(x[0]), cy: P1.ys(x[1]), r: 4.5, 'stroke-width': 0.8 }, ptsG); });
+  var svgE = V.$('#v1-elbow');
+  var PE = V.plot(svgE, { w: 340, h: 420, m: { t: 16, r: 16, b: 40, l: 52 }, x: [0.5, 8.5], y: [0, ELBOW[0] * 1.08] });
+  V.axes(PE.layer('axes', true), PE.xs, PE.ys, { xTicks: 8, yTicks: 5, xLabel: 'k', yLabel: 'best SSE' });
+  var elG = PE.layer('el'), elCur = PE.layer('cur', true);
+  V.svg('path', { d: V.path(ELBOW.map(function (v, i) { return [PE.xs(i + 1), PE.ys(v)]; })), 'class': 'curve s-blue' }, elG);
+  ELBOW.forEach(function (v, i) { V.svg('circle', { cx: PE.xs(i + 1), cy: PE.ys(v), r: 3.5, 'class': 'f-blue' }, elG); });
+  V.svg('text', { x: PE.xs(4) + 10, y: PE.ys(ELBOW[3]) - 12, 'class': 'ann', text: 'elbow' }, elG);
+  var svgS = V.$('#v1-sse');
+  var PS = V.plot(svgS, { w: 640, h: 150, m: { t: 14, r: 16, b: 38, l: 52 }, x: [0, 10], y: [0, 100] });
+  var sAx = PS.layer('axes', true), sLine = V.svg('path', { 'class': 'curve s-accent' }, PS.layer('l')), sBest = V.svg('line', { 'class': 'curve thin dashed s-green' }, PS.layer('b'));
+  var s1 = { k: 4, init: 'random', M: [], A: null, phase: 'assign', it: 0, hist: [], moved: null, trail: [], done: false, seed: 1 };
+  function initCentres() {
+    var r = V.rng(100 + s1.seed), M;
+    if (s1.init === 'pp') M = plusplus(X, s1.k, r);
+    else if (s1.init === 'bad') { M = []; for (var i = 0; i < s1.k; i++) M.push(X[i].slice()); }   // all from the first clump
+    else { var idx = V.shuffle(V.range(X.length), r).slice(0, s1.k); M = idx.map(function (i) { return X[i].slice(); }); }
+    s1.M = M; s1.A = null; s1.phase = 'assign'; s1.it = 0; s1.hist = []; s1.moved = null; s1.trail = M.map(function (m) { return [m.slice()]; }); s1.done = false;
+    draw1();
+  }
+  function step1() {
+    if (s1.done) return false;
+    if (s1.phase === 'assign') {
+      var na = X.map(function (x) { return nearest(x, s1.M); });
+      var moved = s1.A ? na.filter(function (v, i) { return v !== s1.A[i]; }).length : X.length;
+      s1.it++;
+      if (s1.A && moved === 0) { s1.done = true; s1.moved = 0; draw1(); return false; }
+      s1.A = na; s1.moved = moved; s1.hist.push(sseOf(X, s1.A, s1.M)); s1.phase = 'update';
+    } else {
+      s1.M = means(X, s1.A, s1.M);
+      s1.M.forEach(function (m, k) { s1.trail[k].push(m.slice()); });
+      s1.hist.push(sseOf(X, s1.A, s1.M)); s1.phase = 'assign';
+    }
+    draw1();
+    return true;
+  }
+  function draw1() {
+    var M = s1.M;
+    dots1.forEach(function (d, i) {
+      if (s1.A) V.attr(d, { 'class': 'f-' + HUES[s1.A[i]] + ' s-surface' });
+      else V.attr(d, { 'class': 'f-muted s-surface' });
+    });
+    V.clear(trailG);
+    s1.trail.forEach(function (tr, k) {
+      if (tr.length > 1) V.svg('path', { d: V.path(tr.map(function (p) { return [P1.xs(p[0]), P1.ys(p[1])]; })), 'class': 'curve thin dashed s-' + HUES[k] }, trailG);
+    });
+    V.clear(cenG);
+    M.forEach(function (m, k) {
+      var g = V.svg('g', { transform: 'translate(' + P1.xs(m[0]) + ',' + P1.ys(m[1]) + ')' }, cenG);
+      V.svg('circle', { r: 16, 'class': 'ring' }, g);
+      V.svg('rect', { x: -8, y: -8, width: 16, height: 16, rx: 2, transform: 'rotate(45)', 'class': 'f-' + HUES[k] + ' s-ink', 'stroke-width': 2 }, g);
+      V.drag(g, {
+        svg: svg1, keyStep: 6, label: 'Centre ' + (k + 1) + '. Drag, or use arrow keys.',
+        getPos: function () { return { x: P1.xs(s1.M[k][0]), y: P1.ys(s1.M[k][1]) }; },
+        onMove: function (p) {
+          s1.M[k] = [V.clamp(P1.xs.invert(p.x), 0, 10), V.clamp(P1.ys.invert(p.y), 0, 10)];
+          s1.trail[k] = [s1.M[k].slice()]; s1.phase = 'assign'; s1.done = false;
+          g.setAttribute('transform', 'translate(' + P1.xs(s1.M[k][0]) + ',' + P1.ys(s1.M[k][1]) + ')');
+          lightDraw();
+        },
+        onEnd: function () { draw1(); }
+      });
+    });
+    lightDraw();
+  }
+  /** Readouts, SSE chart, elbow marker and shading (no centre rebuild, safe during drags). */
+  function lightDraw() {
+    var c = V.colors(), M = s1.M;
+    cells1.forEach(function (cell, idx) {
+      var i = idx % G1, j = Math.floor(idx / G1);
+      cell.setAttribute('fill', V.mix(c.surface, c[HUES[nearest([(i + 0.5) * 10 / G1, 10 - (j + 0.5) * 10 / G1], M)]], 0.16));
+    });
+    var bestK = ELBOW[s1.k - 1], cur = s1.A ? sseOf(X, s1.A, M) : null;
+    var n = Math.max(10, s1.hist.length), top = Math.max(bestK * 2, s1.hist.length ? Math.max.apply(null, s1.hist) * 1.05 : 0);
+    PS.xs = V.scale([0, n], [PS.x0, PS.x1]); PS.ys = V.scale([0, top], [PS.y0, PS.y1]);
+    V.axes(sAx, PS.xs, PS.ys, { xTicks: 5, yTicks: 3, xLabel: 'half-steps (assign, update, …)', yLabel: 'SSE' });
+    sLine.setAttribute('d', s1.hist.length > 1 ? V.path(s1.hist.map(function (v, i) { return [PS.xs(i + 1), PS.ys(v)]; })) : '');
+    V.attr(sBest, { x1: PS.x0, x2: PS.x1, y1: PS.ys(bestK), y2: PS.ys(bestK) });
+    V.clear(elCur);
+    V.svg('circle', { cx: PE.xs(s1.k), cy: PE.ys(bestK), r: 7, 'class': 'f-accent' }, elCur);
+    V.text('#v1-it', s1.it);
+    V.text('#v1-moved', s1.moved === null ? '—' : s1.moved);
+    V.text('#v1-sse-v', cur === null ? '—' : V.fmt(cur, 2));
+    V.text('#v1-best', V.fmt(bestK, 2));
+    V.text('#v1-step', s1.done ? 'Converged' : 'Step: ' + s1.phase);
+    V.$('#v1-step').disabled = s1.done;
+    var el = V.$('#v1-verdict'), msg, cls = '';
+    if (s1.done) {
+      if (cur <= bestK * 1.001) { msg = 'Converged: no point switched. SSE ' + V.fmt(cur, 2) + ' matches the best known for k = ' + s1.k + '.'; cls = 'good'; }
+      else { msg = 'Converged, but at SSE ' + V.fmt(cur, 2) + ', worse than the best known ' + V.fmt(bestK, 2) + '. This is a local optimum: no single step helps, yet a better clustering exists.'; cls = 'bad'; }
+    } else if (!s1.A) msg = 'Centres placed. Next: assign every point to its nearest centre.';
+    else if (s1.phase === 'update') msg = s1.moved + ' point(s) changed cluster. Next: move each centre to the mean of its points.';
+    else msg = 'Centres moved to their means; SSE dropped to ' + V.fmt(cur, 2) + '. Next: re-assign points.';
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  var run1 = V.ticker(step1, 0.45).onStop(function () { V.text('#v1-run', 'Run'); });
+  V.$('#v1-step').addEventListener('click', function () { run1.stop(); step1(); });
+  V.$('#v1-run').addEventListener('click', function () {
+    if (run1.running()) { run1.stop(); return; }
+    if (s1.done) initCentres();
+    if (V.reducedMotion()) { while (step1()) { /* to the end */ } return; }
+    V.text('#v1-run', 'Pause'); run1.start();
+  });
+  V.$('#v1-new').addEventListener('click', function () { run1.stop(); s1.seed++; initCentres(); });
+  var k1 = V.bindSlider('#v1-k', { out: '#v1-k-out', fmt: function (v) { return String(v); }, onInput: function (v) { run1.stop(); s1.k = v; initCentres(); } });
+  var i1 = V.bindRadios('v1-i', function (v) { run1.stop(); s1.init = v; initCentres(); });
+  var TRY1 = { watch: ['random', 4], bad: ['bad', 4], pp: ['pp', 4], elbow: ['pp', 4] };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY1[b.getAttribute('data-try')];
+      run1.stop(); i1.set(p[0], true); s1.init = p[0]; k1.set(p[1], true); s1.k = p[1]; s1.seed = 1;
+      initCentres();
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  initCentres();
+  V.onTheme(lightDraw);
+
+  /* ================= VIZ 2: 1-D local optimum ================= */
+  var P1D = [1, 2, 10, 11, 20, 21];
+  var svg2 = V.$('#v2-svg');
+  V.attr(svg2, { viewBox: '0 0 640 170' });
+  var xs2 = V.scale([0, 22], [30, 620]);
+  var s2 = { starts: [1, 2, 15], seed: 3 };
+  function run1D(starts) {
+    var c = starts.slice(), A = null;
+    for (var it = 0; it < 100; it++) {
+      var na = P1D.map(function (p) { var b = 0; for (var k = 1; k < c.length; k++) if (Math.abs(p - c[k]) < Math.abs(p - c[b]) - 1e-12) b = k; return b; });
+      if (A && na.every(function (v, i) { return v === A[i]; })) break;
+      A = na;
+      c = c.map(function (v, k) { var q = P1D.filter(function (_, i) { return A[i] === k; }); return q.length ? V.mean(q) : v; });
+    }
+    var sse = 0; P1D.forEach(function (p, i) { sse += (p - c[A[i]]) * (p - c[A[i]]); });
+    return { c: c, A: A, sse: sse };
+  }
+  var base2 = V.svg('g', {}, svg2), dyn2 = V.svg('g', {}, svg2), hand2 = V.svg('g', {}, svg2);
+  V.svg('line', { x1: xs2(0), x2: xs2(22), y1: 90, y2: 90, 'class': 'ax' }, base2);
+  for (var t = 0; t <= 22; t += 2) V.svg('text', { x: xs2(t), y: 112, 'class': 'tick', 'text-anchor': 'middle', text: String(t) }, base2);
+  V.svg('text', { x: 30, y: 22, 'class': 'lbl-muted', text: 'hollow: starting centres (drag)   filled: final centres' }, base2);
+  var handles2 = [0, 1, 2].map(function (k) {
+    var g = V.svg('g', {}, hand2);
+    V.svg('circle', { r: 16, 'class': 'ring' }, g);
+    V.svg('rect', { x: -8, y: -8, width: 16, height: 16, rx: 2, transform: 'rotate(45)', 'class': 'f-surface s-' + HUES[k], 'stroke-width': 2.5 }, g);
+    V.drag(g, {
+      svg: svg2, keyStep: xs2(0.5) - xs2(0), label: 'Starting centre ' + (k + 1) + '. Drag, or use left and right arrow keys.',
+      getPos: function () { return { x: xs2(s2.starts[k]), y: 50 }; },
+      onMove: function (p) { s2.starts[k] = V.clamp(Math.round(xs2.invert(p.x) * 2) / 2, 0, 22); draw2(); }
+    });
+    return g;
+  });
+  function draw2() {
+    var r = run1D(s2.starts);
+    V.clear(dyn2);
+    P1D.forEach(function (p, i) { V.svg('circle', { cx: xs2(p), cy: 90, r: 8, 'class': 'f-' + HUES[r.A[i]] + ' s-surface', 'stroke-width': 1.5 }, dyn2); });
+    r.c.forEach(function (c, k) {
+      V.svg('line', { x1: xs2(s2.starts[k]), y1: 60, x2: xs2(c), y2: 132, 'class': 'curve thin dotted s-' + HUES[k] }, dyn2);
+      V.svg('rect', { x: xs2(c) - 7, y: 140 - 7, width: 14, height: 14, rx: 2, transform: 'rotate(45 ' + xs2(c) + ' 140)', 'class': 'f-' + HUES[k] }, dyn2);
+    });
+    handles2.forEach(function (g, k) { g.setAttribute('transform', 'translate(' + xs2(s2.starts[k]) + ',50)'); });
+    V.text('#v2-start', s2.starts.map(function (v) { return V.num(v, 3); }).join(', '));
+    V.text('#v2-end', r.c.map(function (v) { return V.num(v, 3); }).join(', '));
+    V.text('#v2-sse', V.num(r.sse, 4));
+    var el = V.$('#v2-verdict');
+    el.className = 'verdict ' + (r.sse < 1.5 + 1e-9 ? 'good' : 'bad');
+    V.text(el, r.sse < 1.5 + 1e-9 ? 'The best answer: one centre per natural group, SSE 1.5.' : 'Converged, but SSE ' + V.num(r.sse, 4) + ' is far above the best 1.5. A local optimum: no assign or update step can fix it.');
+  }
+  /** k-means++ on the 1-D points. */
+  function pp1D(rng) {
+    var c = [P1D[Math.floor(rng() * P1D.length)]];
+    while (c.length < 3) {
+      var D = P1D.map(function (p) { var m = Infinity; c.forEach(function (q) { m = Math.min(m, (p - q) * (p - q)); }); return m; });
+      var r = rng() * V.sum(D), i = 0;
+      while (i < P1D.length - 1 && r >= D[i]) { r -= D[i]; i++; }
+      c.push(P1D[i]);
+    }
+    return c;
+  }
+  var rngPP = V.rng(77);
+  V.$('#v2-pp').addEventListener('click', function () { s2.starts = pp1D(rngPP); draw2(); });
+  var TRY2 = { stuck: [1, 2, 15], good: [1, 10, 20] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var k = b.getAttribute('data-try2');
+      s2.starts = k === 'pp' ? pp1D(rngPP) : TRY2[k].slice();
+      draw2();
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw2();
+})();
+/* ================= GO DEEPER: Lloyd stepper and stuck-start picture ================= */
+(function () {
+  'use strict';
+  var X = [[1, 1], [1, 3], [2, 2], [3, 1], [3, 3], [6, 2], [7, 1], [7, 3], [8, 2]];
+  function d2(a, b) { return (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]); }
+  function assign(C) { return X.map(function (x) { return d2(x, C[0]) <= d2(x, C[1]) ? 0 : 1; }); }
+  function update(A) {
+    return [0, 1].map(function (k) {
+      var p = X.filter(function (x, i) { return A[i] === k; });
+      return [V.mean(p.map(function (q) { return q[0]; })), V.mean(p.map(function (q) { return q[1]; }))];
+    });
+  }
+  function sse(A, C) { return V.sum(X.map(function (x, i) { return d2(x, C[A[i]]); })); }
+  // run Lloyd's algorithm and keep each (assignment, centres) pair
+  var C0 = [[3, 3], [3, 1]], A1 = assign(C0), C1 = update(A1), A2 = assign(C1), C2 = update(A2), A3 = assign(C2), C3 = update(A3);
+  var STATE = [
+    { A: A1, C: C0, cap: 'start centres (3, 3) and (3, 1)' },
+    { A: A1, C: C0, cap: 'assigned: 6 points vs 3 points' },
+    { A: A1, C: C1, cap: 'SSE = ' + V.fmt(sse(A1, C1), 2) },
+    { A: A2, C: C2, cap: 'SSE = ' + V.fmt(sse(A2, C2), 2) },
+    { A: A3, C: C3, cap: 'SSE = ' + V.fmt(sse(A3, C3), 2) },
+    { A: assign(C3), C: C3, cap: 'converged, SSE = ' + V.fmt(sse(A3, C3), 2) },
+    { A: A3, C: C3, cap: 'SSE 61.67 → 23.10 → 12.00' }
+  ];
+  var P = V.plot(V.$('#ws1-svg'), { w: 320, h: 230, m: { t: 16, r: 12, b: 34, l: 30 }, x: [0, 9], y: [0, 4] });
+  V.axes(P.layer('axes', true), P.xs, P.ys, { xTicks: 9, yTicks: 4, xLabel: 'x₁', yLabel: 'x₂' });
+  var dots = P.layer('dots'), cen = P.layer('cen', true);
+  function diamond(c, k) {
+    var x = P.xs(c[0]), y = P.ys(c[1]), r = 9;
+    V.svg('path', { d: 'M' + x + ',' + (y - r) + 'L' + (x + r) + ',' + y + 'L' + x + ',' + (y + r) + 'L' + (x - r) + ',' + y + 'Z', 'class': (k ? 'fs-blue s-blue' : 'fs-red s-red'), 'stroke-width': 2 }, cen);
+  }
+  V.stepper('#ws1', { onStep: function (i) {
+    var s = STATE[i];
+    V.clear(dots); V.clear(cen);
+    X.forEach(function (x, k) { V.svg('circle', { cx: P.xs(x[0]), cy: P.ys(x[1]), r: 5, 'class': i === 0 ? 'f-muted' : (s.A[k] ? 'f-blue' : 'f-red') }, dots); });
+    s.C.forEach(diamond);
+    V.text('#ws1-cap', 'μ₁ = (' + V.fmt(s.C[0][0], 2) + ', ' + V.fmt(s.C[0][1], 2) + '), μ₂ = (' + V.fmt(s.C[1][0], 2) + ', ' + V.fmt(s.C[1][1], 2) + '); ' + s.cap);
+  } });
+
+  /* ---- Mistake picture: stuck vs natural centres on a line ---- */
+  /* ---- Example 2 stepper: stuck start on a number line ---- */
+  (function () {
+    var svg = V.$('#ws2-svg');
+    V.attr(svg, { viewBox: '0 0 320 200' });
+    var L = [1, 2, 10, 11, 20, 21], xs = V.scale([0, 22], [16, 304]), Y = 80;
+    var COL = ['f-blue', 'f-red', 'f-violet'];
+    V.svg('line', { 'class': 'ax', x1: 16, x2: 304, y1: Y, y2: Y }, svg);
+    L.forEach(function (v) { V.svg('text', { x: xs(v), y: Y + 20, 'text-anchor': 'middle', 'class': 'tick', text: String(v) }, svg); });
+    var dyn = V.svg('g', null, svg);
+    function nearest(v, c) { var b = 0; c.forEach(function (cc, k) { if (Math.abs(v - cc) < Math.abs(v - c[b])) b = k; }); return b; }
+    var STEPS = [
+      { c: [1, 2, 15], cap: 'centres 1, 2, 15: four points join 15' },
+      { c: [1, 2, 15.5], cap: 'third centre moves to 15.5' },
+      { c: [1, 2, 15.5], cap: 'nothing moves: stuck' },
+      { c: [1, 2, 15.5], ghost: [1.5, 10.5, 20.5], cap: 'stuck SSE 101 vs natural SSE 1.5 (grey)' },
+      { c: [1], d2: true, cap: 'k-means++: D² from centre 1, total 943' },
+      { c: [1], d2: true, hi: true, cap: 'P(next centre in another clump) = 942/943' }
+    ];
+    function draw(i) {
+      var st = STEPS[i];
+      V.clear(dyn);
+      L.forEach(function (v) {
+        var k = st.d2 ? 0 : nearest(v, st.c);
+        V.svg('circle', { cx: xs(v), cy: Y, r: 5, 'class': st.d2 ? 'f-blue' : COL[k] }, dyn);
+        if (st.d2) {
+          var d2 = (v - 1) * (v - 1), h = d2 / 400 * 60;
+          V.svg('rect', { x: xs(v) - 4, y: Y + 30, width: 8, height: Math.max(h, 0.5), 'class': st.hi && v >= 10 ? 'f-accent' : 'f-muted' }, dyn);
+          V.svg('text', { x: xs(v), y: Y + 34 + h + 11, 'text-anchor': 'middle', 'class': 'tick', text: String(d2) }, dyn);
+        }
+      });
+      st.c.forEach(function (v, k) {
+        V.svg('path', { d: 'M' + xs(v) + ',' + (Y - 12) + 'l7,-10l-14,0z', 'class': st.d2 ? 'f-accent' : COL[k] }, dyn);
+        V.svg('text', { x: xs(v), y: Y - 28, 'text-anchor': 'middle', 'class': 'lbl-sm', text: String(v) }, dyn);
+      });
+      (st.ghost || []).forEach(function (v) {
+        V.svg('path', { d: 'M' + xs(v) + ',' + (Y + 34) + 'l7,10l-14,0z', 'class': 'f-muted' }, dyn);
+      });
+      V.text('#ws2-cap', st.cap);
+    }
+    V.stepper('#ws2', { onStep: draw });
+  })();
+
+  var m = V.$('#mk1-svg');
+  V.attr(m, { viewBox: '0 0 420 160' });
+  var L = [1, 2, 10, 11, 20, 21], xs = V.scale([0, 22], [20, 400]);
+  [{ y: 50, c: [1, 2, 15.5], t: 'stuck: SSE 101' }, { y: 120, c: [1.5, 10.5, 20.5], t: 'natural: SSE 1.5' }].forEach(function (row) {
+    V.svg('line', { 'class': 'ax', x1: 20, x2: 400, y1: row.y, y2: row.y }, m);
+    L.forEach(function (v) { V.svg('circle', { cx: xs(v), cy: row.y, r: 5, 'class': 'f-blue' }, m); });
+    row.c.forEach(function (v) { V.svg('path', { d: 'M' + xs(v) + ',' + (row.y - 18) + 'l7,-8l-14,0z', 'class': 'f-accent' }, m); });
+    V.svg('text', { x: 20, y: row.y - 30, 'class': 'lbl-sm', text: row.t }, m);
+    L.forEach(function (v) { V.svg('text', { x: xs(v), y: row.y + 18, 'text-anchor': 'middle', 'class': 'tick', text: String(v) }, m); });
+  });
+})();
+</script>
+</body>
+</html>

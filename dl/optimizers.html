@@ -1,0 +1,813 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Optimizers · Visual DL notes</title>
+<meta name="description" content="SGD, momentum, AdaGrad, RMSProp and Adam racing down the same narrow valley, plus epochs, batch size and learning-rate schedules.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+  .formula-map > li { min-width: 0; }   /* long formulas scroll inside their card on phones */
+  .switches { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+  .readouts.five { grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="index.html" aria-current="page">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Deep learning &amp; generative AI</a></li>
+    <li aria-current="page">Optimizers</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Deep learning · Topic 5 of 17 · Neural network basics</p>
+  <h1>Optimizers: SGD, momentum, RMSProp, Adam</h1>
+  <p class="big-idea">An optimizer decides how to turn gradients into weight changes. Plain descent steps straight downhill; better optimizers <em>remember where they were going and size each step to the terrain</em>.</p>
+  <div class="hero-meta"><span>About 20 minutes</span><span>Needs: gradient and learning rate (topics 1 and 4)</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>You walk down a foggy hillside to the valley floor. You can only feel the slope under your feet. Plain descent: step downhill. Momentum: be a heavy ball that keeps some of its speed, so it rolls through small bumps and does not zig-zag. Adaptive methods: take short, careful steps where the ground is steep and bumpy, and long strides where it is gentle and steady.</p>
+  </div>
+  <p>Every optimizer starts from the same rule: move each parameter against its gradient. They differ in what extra memory they keep.</p>
+  <ul>
+    <li>The <strong>step downhill</strong> is <span class="t">gradient descent</span>: <span class="m"><i>θ</i> ← <i>θ</i> − <i>η</i> · ∇<sub><i>θ</i></sub>L</span>, with <span class="t">learning rate</span> <i>η</i>.</li>
+    <li>The <strong>heavy ball's speed</strong> is <span class="t">momentum</span>: a running blend of past steps.</li>
+    <li><strong>Sizing each step to the terrain</strong> is an <span class="t">adaptive learning rate</span>: divide by how big that parameter's gradients usually are (AdaGrad, RMSProp).</li>
+    <li><strong>Both at once</strong> is <span class="t">Adam</span>, the usual default.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Race five optimizers down a narrow valley</h3>
+    <p>The rings are contour lines of the loss <span class="m">L = 0.1<i>θ</i><sub>1</sub><sup>2</sup> + 2<i>θ</i><sub>2</sub><sup>2</sup></span>: gentle left to right, 20 times steeper up and down. All racers start at the hollow circle (drag it) and use the same learning rate <i>η</i>.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="Contour map of a narrow valley with the paths of several optimizers from a shared start point."></svg>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-loss" role="img" aria-label="Loss on a log scale against step number for each optimizer."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">SGD (plain)</span></li>
+    <li class="c-green"><span class="swatch"></span><span class="c-muted">Momentum</span></li>
+    <li class="c-gold"><span class="swatch"></span><span class="c-muted">AdaGrad</span></li>
+    <li class="c-violet"><span class="swatch"></span><span class="c-muted">RMSProp</span></li>
+    <li class="c-accent"><span class="swatch"></span><span class="c-muted">Adam</span></li>
+  </ul>
+  <div class="controls">
+    <div class="switches" role="group" aria-label="Optimizers in the race">
+      <label class="switch"><input type="checkbox" id="v1-on-sgd" checked> SGD</label>
+      <label class="switch"><input type="checkbox" id="v1-on-mom" checked> Momentum</label>
+      <label class="switch"><input type="checkbox" id="v1-on-ada"> AdaGrad</label>
+      <label class="switch"><input type="checkbox" id="v1-on-rms" checked> RMSProp</label>
+      <label class="switch"><input type="checkbox" id="v1-on-adam" checked> Adam</label>
+    </div>
+    <div class="control grow">
+      <label for="v1-eta">Learning rate <span class="m"><i>η</i></span></label>
+      <input type="range" id="v1-eta" min="0.01" max="0.6" step="0.01" value="0.1">
+      <output id="v1-eta-out" for="v1-eta"></output>
+    </div>
+    <label class="switch"><input type="checkbox" id="v1-noise"> Noisy gradients (mini-batch)</label>
+    <div class="btn-row">
+      <button class="btn" type="button" id="v1-step">Step</button>
+      <button class="btn primary" type="button" id="v1-run">Run</button>
+      <button class="btn" type="button" id="v1-reset">Reset</button>
+    </div>
+  </div>
+  <div class="readouts five" aria-live="polite">
+    <div class="readout"><span class="k">SGD</span><span class="v" id="v1-r-sgd">—</span></div>
+    <div class="readout"><span class="k">Momentum</span><span class="v" id="v1-r-mom">—</span></div>
+    <div class="readout"><span class="k">AdaGrad</span><span class="v" id="v1-r-ada">—</span></div>
+    <div class="readout"><span class="k">RMSProp</span><span class="v" id="v1-r-rms">—</span></div>
+    <div class="readout accent"><span class="k">Adam</span><span class="v" id="v1-r-adam">—</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>The default race.</strong> <span class="m"><i>η</i> = 0.1</span>, press Run. SGD zig-zags and needs 189 steps to get the loss below 0.001. Momentum (59), RMSProp (57) and Adam (70) are about three times faster.</span><button class="btn small" type="button" data-try="base">Set it up</button></li>
+    <li><span><strong>AdaGrad runs out of steam.</strong> Add AdaGrad at <span class="m"><i>η</i> = 0.1</span>. Its divisor keeps growing, so its steps keep shrinking. It is still far from the bottom after 300 steps.</span><button class="btn small" type="button" data-try="ada">Set it up</button></li>
+    <li><span><strong>Timid learning rate.</strong> <span class="m"><i>η</i> = 0.01</span>. SGD crawls and does not arrive in 300 steps. Momentum still arrives (157 steps): its speed builds up to 10 times a single step.</span><button class="btn small" type="button" data-try="slow">Set it up</button></li>
+    <li><span><strong>Past the limit.</strong> <span class="m"><i>η</i> = 0.55</span>. Predict first: does plain SGD survive? It blows up in the steep direction. There the loss is 2<i>θ</i><sub>2</sub><sup>2</sup>, whose slope is 4<i>θ</i><sub>2</sub>. So each step multiplies <i>θ</i><sub>2</sub> by (1 − 4<i>η</i>), and that factor passes −1 once <i>η</i> &gt; 2/4 = 0.5. The adaptive methods divide by the gradient size, so they survive.</span><button class="btn small" type="button" data-try="boom">Set it up</button></li>
+    <li><span><strong>Real training is noisy.</strong> Turn on noisy gradients. Each step now sees a mini-batch estimate. They still reach the bottom area, but the loss chart jitters up and down instead of falling smoothly, and the paths wobble.</span><button class="btn small" type="button" data-try="noise">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Settings:</strong> start (−4.5, 1.2), budget 300 steps, "arrived" when the loss falls below 0.001. Momentum μ = 0.9; RMSProp ρ = 0.9; Adam β<sub>1</sub> = 0.9, β<sub>2</sub> = 0.999; ε = 10<sup>−8</sup>. Noise adds a seeded random error with standard deviation 0.3 to each gradient component. The readouts show the step on which each racer arrived, or its current loss.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Plain SGD zig-zags.</strong> The steep direction gets big gradients, so it overshoots across the valley. The gentle direction gets small gradients, so progress along the floor is slow.</li>
+    <li><strong>Momentum averages out the zig-zag.</strong> Pushes across the valley flip sign each step and cancel inside the velocity. Pushes along the floor agree and add up. With μ = 0.9 the step along a steady slope grows toward 10 times a single step.</li>
+    <li><strong>AdaGrad and RMSProp equalise the directions.</strong> They divide each parameter's step by the root of its recent squared gradients. Steep directions get smaller steps, gentle ones bigger steps. AdaGrad uses a running <em>sum</em>, which only grows, so its steps decay to zero. RMSProp uses a fading <em>average</em> instead.</li>
+    <li><strong>Adam combines the two.</strong> A momentum-style average of gradients for direction, an RMSProp-style average of squared gradients for scale, and a <span class="t">bias correction</span> for the first few steps. Why the correction? Adam's averages start at 0, so for the first few steps they are too small. Bias correction scales them up until enough history has built up.</li>
+    <li><strong>The learning rate still matters.</strong> Too large: the loss oscillates or diverges. Too small: painfully slow training.</li>
+    <li><strong>Weight decay keeps weights small.</strong> Shrink every weight by a tiny fraction each step. Weights then stay small unless the data really needs them. AdamW is Adam with this shrink applied directly to the weights.</li>
+  </ol>
+  <h3>How much data per step</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Variant</th><th>Gradient from</th><th>Pros and cons</th></tr></thead>
+      <tbody>
+        <tr><td><span class="t">Batch GD</span></td><td>the whole dataset</td><td>smooth and stable, but slow and memory-heavy</td></tr>
+        <tr><td><span class="t">Stochastic GD (SGD)</span></td><td>one example</td><td>fast and noisy; the noise can help escape shallow minima</td></tr>
+        <tr><td><strong><span class="t">Mini-batch SGD</span></strong></td><td>a batch of <i>B</i> examples (for example 64)</td><td>the standard; a good balance; BatchNorm relies on it</td></tr>
+      </tbody>
+      <caption>In deep learning, "SGD" usually means mini-batch SGD.</caption>
+    </table>
+  </div>
+</section>
+
+<!-- ============ VIZ 2 ============ -->
+<section class="story" aria-labelledby="s-sched">
+  <h2 id="s-sched"><span class="num">03</span>Epochs, batches and learning-rate schedules</h2>
+  <p>One <span class="t">epoch</span> is one pass over the whole training set. With <i>N</i> examples and batch size <i>B</i>, an epoch has ⌈<i>N</i>/<i>B</i>⌉ <span class="t">iterations</span> (weight updates); ⌈ ⌉ means "round up". Many runs also change the learning rate as training goes on, following a <span class="t">learning-rate schedule</span>: big steps early to make fast progress, small steps late to settle into the bottom.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Plan a training run on 60,000 images</h3>
+    <p>Choose a batch size, a number of epochs and a schedule. The chart shows the learning rate at every update, starting from <i>η</i><sub>0</sub> = 0.1. Thin vertical lines mark epoch boundaries.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Learning rate against update number for the chosen schedule."></svg>
+  </div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-s-label">Schedule</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-s-label">
+        <input type="radio" name="v2-s" id="v2-s-const" value="const"><label for="v2-s-const">Constant</label>
+        <input type="radio" name="v2-s" id="v2-s-step" value="step" checked><label for="v2-s-step">Step decay</label>
+        <input type="radio" name="v2-s" id="v2-s-inv" value="inv"><label for="v2-s-inv">1/(1 + kt)</label>
+        <input type="radio" name="v2-s" id="v2-s-cos" value="cos"><label for="v2-s-cos">Cosine</label>
+        <input type="radio" name="v2-s" id="v2-s-warm" value="warm"><label for="v2-s-warm">Warm-up + cosine</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v2-b">Batch size <span class="m"><i>B</i></span></label>
+      <input type="range" id="v2-b" min="4" max="10" step="1" value="7">
+      <output id="v2-b-out" for="v2-b"></output>
+    </div>
+    <div class="control grow">
+      <label for="v2-e">Epochs</label>
+      <input type="range" id="v2-e" min="1" max="30" step="1" value="10">
+      <output id="v2-e-out" for="v2-e"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Iterations per epoch ⌈N/B⌉</span><span class="v" id="v2-ipe">0</span></div>
+    <div class="readout"><span class="k">Size of last batch</span><span class="v" id="v2-last">0</span></div>
+    <div class="readout accent"><span class="k">Total updates</span><span class="v" id="v2-tot">0</span></div>
+    <div class="readout"><span class="k">Final learning rate</span><span class="v" id="v2-fin">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Worked example.</strong> <span class="m"><i>B</i> = 128</span>, 10 epochs: 60,000/128 = 468.75, rounded up to 469 iterations per epoch. The last batch has only 96 images. 10 epochs = 4,690 updates.</span><button class="btn small" type="button" data-try2="note">Set it up</button></li>
+    <li><span><strong>Small batches, many updates.</strong> <span class="m"><i>B</i> = 16</span>: 3,750 updates per epoch, each one cheap and noisy.</span><button class="btn small" type="button" data-try2="small">Set it up</button></li>
+    <li><span><strong>Gentle start.</strong> Pick warm-up + cosine. The rate climbs for the first 5% of updates, then glides down to 0. Large models are often trained this way.</span><button class="btn small" type="button" data-try2="warm">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Schedules:</strong> step decay multiplies <i>η</i> by 0.1 at 50% and again at 75% of training; 1/(1 + <i>kt</i>) uses <i>k</i> = 0.5 per epoch; cosine is <i>η</i><sub>0</sub> · ½(1 + cos(π<i>t</i>/<i>T</i>)) over <i>T</i> total updates; warm-up rises linearly over the first 5%.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">04</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Optimizer</dt><dd>The rule that turns gradients into weight updates.</dd></div>
+    <div><dt>Learning rate (η)</dt><dd>Step size. Too large oscillates or diverges; too small crawls.</dd></div>
+    <div><dt>Batch GD / SGD / mini-batch SGD</dt><dd>Gradient from all data / one example / a batch of <i>B</i> examples.</dd></div>
+    <div><dt>Epoch</dt><dd>One pass over the whole training set.</dd></div>
+    <div><dt>Iteration</dt><dd>One weight update; ⌈<i>N</i>/<i>B</i>⌉ per epoch.</dd></div>
+    <div><dt>Momentum (μ)</dt><dd>A decaying sum of past steps (velocity); μ ≈ 0.9.</dd></div>
+    <div><dt>Nesterov momentum</dt><dd>Momentum that measures the gradient at the look-ahead point θ − μv.</dd></div>
+    <div><dt>Adaptive learning rate</dt><dd>A separate effective step size for each parameter, set by its gradient history.</dd></div>
+    <div><dt>AdaGrad</dt><dd>Divide by the root of the running <em>sum</em> of squared gradients; steps decay to zero.</dd></div>
+    <div><dt>RMSProp</dt><dd>Divide by the root of a moving <em>average</em> of squared gradients (ρ ≈ 0.9).</dd></div>
+    <div><dt>Adam</dt><dd>Momentum + RMSProp + bias correction. Defaults β<sub>1</sub> = 0.9, β<sub>2</sub> = 0.999, η = 10<sup>−3</sup>.</dd></div>
+    <div><dt>First / second moment</dt><dd>Adam's running average of gradients (m) / of squared gradients (v).</dd></div>
+    <div><dt>Bias correction</dt><dd>Dividing m and v by (1 − β<sup>t</sup>) because they start at 0.</dd></div>
+    <div><dt>ε (epsilon)</dt><dd>A tiny number (10<sup>−8</sup>) so we never divide by zero.</dd></div>
+    <div><dt>Weight decay (λ)</dt><dd>Also shrink every weight a little each step; L2 regularization as an update.</dd></div>
+    <div><dt>AdamW</dt><dd>Adam with weight decay applied directly to the weights, separate from the adaptive scaling.</dd></div>
+    <div><dt>Learning-rate schedule</dt><dd>A plan for changing η during training: step decay, 1/t, cosine, warm-up.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">05</span>The maths, gently</h2>
+  <h3>Plain gradient descent</h3>
+  <div class="math"><i>θ</i> ← <i>θ</i> − <i>η</i> · ∇<sub><i>θ</i></sub>L</div>
+  <dl class="where">
+    <div><dt><i>θ</i></dt><dd>all the parameters</dd></div>
+    <div><dt><i>η</i></dt><dd>the learning rate</dd></div>
+    <div><dt>∇<sub><i>θ</i></sub>L</dt><dd>the gradient of the loss with respect to the parameters</dd></div>
+  </dl>
+
+  <h3>Momentum</h3>
+  <div class="math left"><i>v</i> ← <i>μ</i> · <i>v</i> + <i>η</i> · <i>g</i><br><i>θ</i> ← <i>θ</i> − <i>v</i></div>
+  <dl class="where">
+    <div><dt><i>g</i></dt><dd>the current gradient</dd></div>
+    <div><dt><i>v</i></dt><dd>the velocity, a decaying sum of past steps, starting at 0</dd></div>
+    <div><dt><i>μ</i></dt><dd>the momentum factor, about 0.9</dd></div>
+  </dl>
+  <p>Constant gradient <i>g</i> = 1, <i>η</i> = 0.1, <i>μ</i> = 0.9: step 1 gives <i>v</i> = 0.1, step 2 gives 0.9 × 0.1 + 0.1 = 0.19, step 3 gives 0.9 × 0.19 + 0.1 = 0.271. The step keeps growing toward <i>η</i>/(1 − <i>μ</i>) = 0.1/0.1 = 1: up to 10 times plain SGD along a steady direction.</p>
+
+  <h3>AdaGrad and RMSProp</h3>
+  <div class="math left">AdaGrad:&nbsp; <i>G</i> ← <i>G</i> + <i>g</i><sup>2</sup>;&nbsp;&nbsp; <i>θ</i> ← <i>θ</i> − <i>η</i> · <i>g</i> / (√<i>G</i> + <i>ε</i>)<br>RMSProp:&nbsp; <i>E</i> ← <i>ρE</i> + (1 − <i>ρ</i>)<i>g</i><sup>2</sup>;&nbsp;&nbsp; <i>θ</i> ← <i>θ</i> − <i>η</i> · <i>g</i> / (√<i>E</i> + <i>ε</i>)</div>
+  <dl class="where">
+    <div><dt><i>G</i></dt><dd>running sum of squared gradients (it only grows)</dd></div>
+    <div><dt><i>E</i></dt><dd>moving average of squared gradients</dd></div>
+    <div><dt><i>ρ</i></dt><dd>how slowly <i>E</i> forgets, about 0.9</dd></div>
+    <div><dt><i>ε</i></dt><dd>about 10<sup>−8</sup>, to avoid dividing by zero</dd></div>
+  </dl>
+  <p>All operations are per parameter. Parameters with big gradients take smaller steps; rarely updated ones take bigger steps.</p>
+
+  <h3>Adam</h3>
+  <div class="math left"><i>m</i> ← <i>β</i><sub>1</sub><i>m</i> + (1 − <i>β</i><sub>1</sub>)<i>g</i><br><i>v</i> ← <i>β</i><sub>2</sub><i>v</i> + (1 − <i>β</i><sub>2</sub>)<i>g</i><sup>2</sup><br><i>m̂</i> = <i>m</i> / (1 − <i>β</i><sub>1</sub><sup><i>t</i></sup>),&nbsp;&nbsp; <i>v̂</i> = <i>v</i> / (1 − <i>β</i><sub>2</sub><sup><i>t</i></sup>)<br><i>θ</i> ← <i>θ</i> − <i>η</i> · <i>m̂</i> / (√<i>v̂</i> + <i>ε</i>)</div>
+  <dl class="where">
+    <div><dt><i>m</i></dt><dd>moving average of gradients (the momentum part), starts at 0</dd></div>
+    <div><dt><i>v</i></dt><dd>moving average of squared gradients (the scale part), starts at 0</dd></div>
+    <div><dt><i>β</i><sub>1</sub>, <i>β</i><sub>2</sub></dt><dd>forgetting rates, defaults 0.9 and 0.999</dd></div>
+    <div><dt><i>t</i></dt><dd>the step number 1, 2, 3, …</dd></div>
+    <div><dt><i>m̂</i>, <i>v̂</i></dt><dd>the bias-corrected averages</dd></div>
+  </dl>
+  <p>First step (<i>t</i> = 1) with <i>g</i> = 0.5 and <i>η</i> = 0.001: <i>m</i> = 0.1 × 0.5 = 0.05 and <i>v</i> = 0.001 × 0.25 = 0.00025. Corrected: <i>m̂</i> = 0.05/0.1 = 0.5 and <i>v̂</i> = 0.00025/0.001 = 0.25. Step = 0.001 × 0.5/√0.25 = 0.001. Without correction it would be 0.001 × 0.05/√0.00025 ≈ 0.001 × 3.16: distorted. The first step has size about <i>η</i> whatever the gradient's size.</p>
+  <p>Why the correction? <i>m</i> and <i>v</i> start at 0, so early on they are too small. Dividing by (1 − <i>β</i><sup><i>t</i></sup>) scales them up; as <i>t</i> grows, <i>β</i><sup><i>t</i></sup> → 0 and the correction fades away.</p>
+
+  <h3>Weight decay</h3>
+  <div class="math"><i>w</i> ← <i>w</i> − <i>η</i>(∂<i>E</i>/∂<i>w</i> + <i>λw</i>)</div>
+  <dl class="where">
+    <div><dt><i>E</i></dt><dd>the data loss</dd></div>
+    <div><dt><i>λ</i></dt><dd>the decay strength</dd></div>
+  </dl>
+  <p><i>w</i> = 2, data gradient 0, <i>λ</i> = 0.1, <i>η</i> = 0.1: <i>w</i> = 2 − 0.1 × (0 + 0.1 × 2) = 1.98. With no data pressure the weight shrinks 1% per step. <strong>AdamW</strong> applies this decay directly to the weights. With plain Adam, an L2 term would be divided by √<i>v̂</i> and become uneven across parameters.</p>
+  <p>Seen in practice: AlexNet and VGG used SGD + momentum + weight decay; Inception-v3 used RMSProp; Adam (<i>η</i> = 10<sup>−3</sup>) and AdamW are common modern defaults.</p>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>The last batch of an epoch is usually smaller: 60,000 images in batches of 128 leave 96 for the last one. And the same <i>η</i> means different things to different optimizers: SGD's step scales with the gradient, Adam's step is about <i>η</i> regardless.</p>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">06</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>Mini-batch SGD is the basic loop; iterations per epoch = ⌈<i>N</i>/<i>B</i>⌉.</li>
+      <li>Momentum = running average of gradients (speed); up to 1/(1 − μ) = 10× a single step.</li>
+      <li>AdaGrad divides by the summed squared gradients (steps die out); RMSProp by a moving average.</li>
+      <li>Adam = momentum + RMSProp + bias correction; β<sub>1</sub> = 0.9, β<sub>2</sub> = 0.999, η = 10<sup>−3</sup>.</li>
+      <li>AdamW = Adam with decoupled weight decay.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ 07 GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">07</span>Go deeper</h2>
+  <p>Momentum and Adam worked through by hand, the bookkeeping of epochs and weight decay, every formula in one place, and the traps people fall into.</p>
+
+  <!-- 1. Worked examples -->
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" id="ws1" role="group" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: momentum builds up speed</h4>
+      <p>A steady slope: the gradient is <span class="m"><i>g</i> = 1</span> at every step. Learning rate <span class="m"><i>η</i> = 0.1</span>, momentum <span class="m"><i>μ</i> = 0.9</span>, velocity starts at <span class="m"><i>v</i> = 0</span>. Rule: <span class="m"><i>v</i> ← <i>μv</i> + <i>ηg</i></span>, then <span class="m"><i>θ</i> ← <i>θ</i> − <i>v</i></span>.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="Step size against step number. Plain SGD stays flat at 0.1. The momentum step grows from 0.1 toward a dashed ceiling at 1."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Step 1: <i>v</i> = 0.9 × 0 + 0.1 × 1 = 0.1.</div>
+          <p class="step-why">With no speed yet, the first step is the same as plain SGD: <i>η</i> × <i>g</i> = 0.1.</p></li>
+        <li><div class="step-work">Step 2: <i>v</i> = 0.9 × 0.1 + 0.1 = 0.19.</div>
+          <p class="step-why">We kept 90% of the old velocity and added the new push. The step almost doubled.</p></li>
+        <li><div class="step-work">Step 3: <i>v</i> = 0.9 × 0.19 + 0.1 = 0.271.</div>
+          <p class="step-why">The ball keeps speeding up while the slope points the same way.</p></li>
+        <li><div class="step-work">Step 10: <i>v</i> ≈ 0.651.</div>
+          <p class="step-why">The pattern is <i>v</i> = 0.1 × (1 + 0.9 + 0.9<sup>2</sup> + … + 0.9<sup>9</sup>). That sum is (1 − 0.9<sup>10</sup>) / (1 − 0.9) ≈ 6.51, so <i>v</i> ≈ 0.1 × 6.51 = 0.651. It keeps growing, but more and more slowly.</p></li>
+        <li><div class="step-work">Ceiling: <i>η</i> / (1 − <i>μ</i>) = 0.1 / 0.1 = 1.</div>
+          <p class="step-why">As the number of steps <i>n</i> grows, 0.9<sup><i>n</i></sup> → 0, so the sum (1 − 0.9<sup><i>n</i></sup>) / (1 − 0.9) tends to 1 / (1 − 0.9) = 10, and <i>v</i> tends to 0.1 × 10 = 1. On a steady slope momentum ends up taking steps 10 times bigger than plain SGD. If the gradient flipped sign each step instead, the pushes would cancel inside <i>v</i>: that is how momentum damps zig-zags.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" id="ws2" role="group" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: Adam's first step</h4>
+      <p>Step <span class="m"><i>t</i> = 1</span>, gradient <span class="m"><i>g</i> = 0.5</span>, defaults <span class="m"><i>β</i><sub>1</sub> = 0.9</span>, <span class="m"><i>β</i><sub>2</sub> = 0.999</span>, <span class="m"><i>η</i> = 0.001</span>. Both averages <i>m</i> and <i>v</i> start at 0.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="Bars comparing the size of the first update: Adam with bias correction, Adam without bias correction, and plain SGD, for gradient 0.5 and for gradient 50."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work"><i>m</i> = 0.9 × 0 + 0.1 × 0.5 = 0.05; &nbsp;<i>v</i> = 0.999 × 0 + 0.001 × 0.5<sup>2</sup> = 0.00025.</div>
+          <p class="step-why">Both running averages start at 0, so after one step they hold only a small share of the gradient. They are too small.</p></li>
+        <li><div class="step-work"><i>m̂</i> = 0.05 / (1 − 0.9<sup>1</sup>) = 0.5; &nbsp;<i>v̂</i> = 0.00025 / (1 − 0.999<sup>1</sup>) = 0.25.</div>
+          <p class="step-why">Bias correction scales them back up. Now <i>m̂</i> is the gradient and <i>v̂</i> is the gradient squared, as they should be.</p></li>
+        <li><div class="step-work">Step = 0.001 × 0.5 / (√0.25 + 10<sup>−8</sup>) = 0.001 × 0.5 / 0.5 ≈ 0.001.</div>
+          <p class="step-why">The gradient divided by its own size is about 1, so the step is about <i>η</i>.</p></li>
+        <li><div class="step-work">Without correction: 0.001 × 0.05 / √0.00025 ≈ 0.001 × 3.16 ≈ 0.0032.</div>
+          <p class="step-why">The tiny <i>v</i> on the bottom is shrunk more than the tiny <i>m</i> on top, so the first step comes out about 3 times too big.</p></li>
+        <li><div class="step-work">Same step with <i>g</i> = 50: <i>m̂</i> = 50, <i>v̂</i> = 2500, step = 0.001 × 50/50 ≈ 0.001. Plain SGD would step 0.001 × 50 = 0.05.</div>
+          <p class="step-why">A gradient 100 times bigger gave the same Adam step. Adam's steps are about <i>η</i> whatever the gradient's size; SGD's grow with the gradient.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws3-title">
+    <div class="stepper-head">
+      <h4 id="ws3-title">Example 3: epochs, batches and weight decay</h4>
+      <p>60,000 training images, batch size <span class="m"><i>B</i> = 128</span>, 10 epochs. Then one weight-decay step.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">60,000 / 128 = 468.75, so ⌈468.75⌉ = 469 iterations per epoch.</div>
+          <p class="step-why">Each iteration uses one batch. We round up because the leftover images still form a batch.</p></li>
+        <li><div class="step-work">Last batch: 60,000 − 468 × 128 = 96 images.</div>
+          <p class="step-why">468 full batches use 59,904 images; the last one is smaller.</p></li>
+        <li><div class="step-work">10 epochs × 469 = 4,690 weight updates.</div>
+          <p class="step-why">This total is the clock a learning-rate schedule runs on.</p></li>
+        <li><div class="step-work">Weight decay: <i>w</i> = 2, data gradient 0, <i>λ</i> = 0.1, <i>η</i> = 0.1 → <i>w</i> = 2 − 0.1 × (0 + 0.1 × 2) = 1.98.</div>
+          <p class="step-why">With nothing in the data pulling on it, the weight shrinks by 1% per step toward 0. The extra <i>λw</i> is the slope of the penalty (<i>λ</i>/2)<i>w</i><sup>2</sup>; the next page shows that penalty as L2 regularisation. This steady shrink is L2 written as an update.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <!-- 2. Formula map -->
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Gradient descent step</h4>
+      <div class="math"><i>θ</i> ← <i>θ</i> − <i>η</i> · ∇<sub><i>θ</i></sub>L</div>
+      <dl class="where">
+        <div><dt><i>θ</i></dt><dd>all the parameters</dd></div>
+        <div><dt><i>η</i></dt><dd>learning rate</dd></div>
+        <div><dt>∇<sub><i>θ</i></sub>L</dt><dd>gradient from the whole data, one example, or a batch</dd></div>
+      </dl>
+      <p class="use-when">you want the simplest update; batch, stochastic and mini-batch GD differ only in where the gradient comes from.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Iterations per epoch</h4>
+      <div class="math">⌈<i>N</i> / <i>B</i>⌉<span class="eq-note">60,000 / 128 → 469</span></div>
+      <dl class="where">
+        <div><dt><i>N</i>, <i>B</i></dt><dd>training examples and batch size</dd></div>
+        <div><dt>⌈ ⌉</dt><dd>round up</dd></div>
+      </dl>
+      <p class="use-when">you plan a run or set a schedule's total number of updates.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Learning-rate schedules</h4>
+      <div class="math left">1/(1 + <i>kt</i>):&nbsp; <i>η</i><sub>0</sub> / (1 + <i>kt</i>)<br>cosine:&nbsp; <i>η</i><sub>0</sub> · ½(1 + cos(π<i>t</i>/<i>T</i>))</div>
+      <dl class="where">
+        <div><dt><i>η</i><sub>0</sub></dt><dd>starting learning rate</dd></div>
+        <div><dt><i>t</i>, <i>T</i> (cosine)</dt><dd>update number, out of <i>T</i> total updates</dd></div>
+        <div><dt><i>t</i> (1/(1 + <i>kt</i>) example)</dt><dd>epoch number</dd></div>
+        <div><dt><i>k</i></dt><dd>decay speed</dd></div>
+      </dl>
+      <p class="use-when">you want big steps early and small steps late; step decay instead multiplies <i>η</i> by 0.1 at set points.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Momentum</h4>
+      <div class="math left"><i>v</i> ← <i>μv</i> + <i>ηg</i><br><i>θ</i> ← <i>θ</i> − <i>v</i><span class="eq-note">steady gradient: steps grow toward <i>ηg</i> / (1 − <i>μ</i>), 10× for <i>μ</i> = 0.9</span></div>
+      <dl class="where">
+        <div><dt><i>v</i></dt><dd>velocity, starts at 0</dd></div>
+        <div><dt><i>μ</i></dt><dd>momentum factor, about 0.9</dd></div>
+        <div><dt><i>g</i></dt><dd>current gradient</dd></div>
+      </dl>
+      <p class="use-when">plain SGD zig-zags across a narrow valley or crawls along a gentle slope.</p>
+    </li>
+    <li class="formula-card">
+      <h4>AdaGrad</h4>
+      <div class="math"><i>G</i> ← <i>G</i> + <i>g</i><sup>2</sup>;&nbsp; <i>θ</i> ← <i>θ</i> − <i>η</i><i>g</i> / (√<i>G</i> + <i>ε</i>)</div>
+      <dl class="where">
+        <div><dt><i>G</i></dt><dd>running sum of squared gradients, only grows</dd></div>
+        <div><dt><i>ε</i></dt><dd>about 10<sup>−8</sup>, avoids dividing by 0</dd></div>
+      </dl>
+      <p class="use-when">some parameters are updated rarely (sparse features); its steps die out over time.</p>
+    </li>
+    <li class="formula-card">
+      <h4>RMSProp</h4>
+      <div class="math"><i>E</i> ← <i>ρE</i> + (1 − <i>ρ</i>)<i>g</i><sup>2</sup>;&nbsp; <i>θ</i> ← <i>θ</i> − <i>η</i><i>g</i> / (√<i>E</i> + <i>ε</i>)</div>
+      <dl class="where">
+        <div><dt><i>E</i></dt><dd>moving average of squared gradients</dd></div>
+        <div><dt><i>ρ</i></dt><dd>forgetting rate, about 0.9</dd></div>
+      </dl>
+      <p class="use-when">you want per-parameter step sizes that do not die out like AdaGrad's.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Adam</h4>
+      <div class="math left"><i>m</i> ← <i>β</i><sub>1</sub><i>m</i> + (1 − <i>β</i><sub>1</sub>)<i>g</i><br><i>v</i> ← <i>β</i><sub>2</sub><i>v</i> + (1 − <i>β</i><sub>2</sub>)<i>g</i><sup>2</sup><br><i>m̂</i> = <i>m</i> / (1 − <i>β</i><sub>1</sub><sup><i>t</i></sup>),&nbsp; <i>v̂</i> = <i>v</i> / (1 − <i>β</i><sub>2</sub><sup><i>t</i></sup>)<br><i>θ</i> ← <i>θ</i> − <i>η</i> · <i>m̂</i> / (√<i>v̂</i> + <i>ε</i>)</div>
+      <dl class="where">
+        <div><dt><i>m</i>, <i>v</i></dt><dd>averages of the gradient and of its square, start at 0</dd></div>
+        <div><dt><i>m̂</i>, <i>v̂</i></dt><dd>bias-corrected averages</dd></div>
+        <div><dt><i>β</i><sub>1</sub>, <i>β</i><sub>2</sub>, <i>η</i></dt><dd>defaults 0.9, 0.999, 10<sup>−3</sup></dd></div>
+        <div><dt><i>t</i></dt><dd>step number</dd></div>
+      </dl>
+      <p class="use-when">you want one sensible default optimizer for a new network.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Weight decay</h4>
+      <div class="math"><i>w</i> ← <i>w</i> − <i>η</i>(∂<i>E</i>/∂<i>w</i> + <i>λw</i>)</div>
+      <dl class="where">
+        <div><dt><i>E</i></dt><dd>data loss</dd></div>
+        <div><dt><i>λ</i></dt><dd>decay strength</dd></div>
+      </dl>
+      <p class="use-when">you want to keep weights small (L2 regularisation); with Adam, use AdamW so the decay is not divided by √<i>v̂</i>.</p>
+    </li>
+  </ul>
+
+  <!-- 3. Common mistakes -->
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"A learning rate means the same for SGD and Adam"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Swap SGD for Adam and keep the learning rate.</p></div>
+        <div class="mistake-right"><p>SGD's step is <i>η</i> × gradient; Adam's is about <i>η</i> whatever the gradient. With <i>g</i> = 50 and <i>η</i> = 0.001, SGD steps 0.05, Adam steps 0.001. Retune <i>η</i> when you switch.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Bias correction is a tiny detail"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Skip it: <i>m</i> and <i>v</i> settle down after a while anyway.</p></div>
+        <div class="mistake-right"><p>The early steps are distorted without it: the first step comes out about 3.16 times too big (0.0032 instead of 0.001). The correction fades by itself as <i>β</i><sup><i>t</i></sup> → 0.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Momentum just makes every step bigger"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Momentum is a larger learning rate in disguise.</p></div>
+        <div class="mistake-right"><p>It grows steps only where the gradient keeps the same sign. Where the gradient flips sign (across a narrow valley), the pushes cancel inside <i>v</i> and the zig-zag shrinks.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk3-svg" role="img" aria-label="A narrow valley seen from above. Plain gradient descent zig-zags across it in big sideways bounces; momentum takes a smoother path along the valley floor."></svg>
+        <figcaption>Narrow valley from above: plain GD (grey) bounces across; momentum (orange) runs along it.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"AdaGrad is just an older RMSProp"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>They do the same thing.</p></div>
+        <div class="mistake-right"><p>AdaGrad adds up every squared gradient forever, so √<i>G</i> keeps growing and its steps shrink toward 0. RMSProp keeps a moving average, so its steps stay alive.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"One epoch is one weight update"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>10 epochs = 10 updates.</p></div>
+        <div class="mistake-right"><p>An epoch is one pass over the data, made of ⌈<i>N</i>/<i>B</i>⌉ updates. 60,000 images at <i>B</i> = 128 give 469 updates per epoch, 4,690 in 10 epochs.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <!-- 4. Where this leads -->
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="regularization-normalization.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Regularization, dropout &amp; normalization</span><span class="lead-why">Weight decay is one regulariser; dropout and BatchNorm are the others every network uses.</span></a></li>
+    <li><a class="lead-card" href="../ml/gradient-descent.html"><span class="lead-kicker">Machine learning</span><span class="lead-title">Gradient descent, SGD &amp; momentum</span><span class="lead-why">The same ideas on small pictures you can drag: learning-rate limits, ravines and noisy SGD.</span></a></li>
+    <li><a class="lead-card" href="backprop.html"><span class="lead-kicker">Look back</span><span class="lead-title">Backpropagation &amp; vanishing gradients</span><span class="lead-why">Where the gradient <i>g</i> that every optimizer uses comes from.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="backprop.html"><small>← Previous</small><span class="title">Backpropagation &amp; vanishing gradients</span></a>
+  <a class="next" href="regularization-normalization.html"><small>Next →</small><span class="title">Regularization, dropout &amp; normalization</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ================= VIZ 1: race ================= */
+  var A = 0.1, B = 2, BUDGET = 300, TARGET = 1e-3;
+  function L(p) { return A * p[0] * p[0] + B * p[1] * p[1]; }
+  function G(p) { return [2 * A * p[0], 2 * B * p[1]]; }
+  var OPTS = [
+    { k: 'sgd', name: 'SGD', s: 's-blue', f: 'f-blue' },
+    { k: 'mom', name: 'Momentum', s: 's-green', f: 'f-green' },
+    { k: 'ada', name: 'AdaGrad', s: 's-gold', f: 'f-gold' },
+    { k: 'rms', name: 'RMSProp', s: 's-violet', f: 'f-violet' },
+    { k: 'adam', name: 'Adam', s: 's-accent', f: 'f-accent' }
+  ];
+  var s1 = { eta: 0.1, start: [-4.5, 1.2], noise: false, t: 0, racers: {} };
+
+  function stepOne(R, eta, t, noise) {
+    var p = R.path[R.path.length - 1], g = G(p), np = [0, 0];
+    if (noise) g = [g[0] + V.gauss(R.rng, 0, 0.3), g[1] + V.gauss(R.rng, 0, 0.3)];
+    for (var j = 0; j < 2; j++) {
+      if (R.k === 'sgd') np[j] = p[j] - eta * g[j];
+      else if (R.k === 'mom') { R.v[j] = 0.9 * R.v[j] + eta * g[j]; np[j] = p[j] - R.v[j]; }
+      else if (R.k === 'ada') { R.s[j] += g[j] * g[j]; np[j] = p[j] - eta * g[j] / (Math.sqrt(R.s[j]) + 1e-8); }
+      else if (R.k === 'rms') { R.s[j] = 0.9 * R.s[j] + 0.1 * g[j] * g[j]; np[j] = p[j] - eta * g[j] / (Math.sqrt(R.s[j]) + 1e-8); }
+      else {
+        R.m[j] = 0.9 * R.m[j] + 0.1 * g[j]; R.s[j] = 0.999 * R.s[j] + 0.001 * g[j] * g[j];
+        var mh = R.m[j] / (1 - Math.pow(0.9, t)), vh = R.s[j] / (1 - Math.pow(0.999, t));
+        np[j] = p[j] - eta * mh / (Math.sqrt(vh) + 1e-8);
+      }
+    }
+    R.path.push(np);
+    var l = L(np);
+    R.loss.push(l);
+    if (!isFinite(l) || l > 1e6) R.state = 'diverged';
+    else if (!R.arrived && l < TARGET) R.arrived = t;
+  }
+
+  var svg1 = V.$('#v1-svg'), svgL = V.$('#v1-loss');
+  var W = 640, H = 340, M = { t: 16, r: 16, b: 36, l: 40 };
+  var iw = W - M.l - M.r, ih = H - M.t - M.b, XR = 5.5, YR = XR * ih / iw;
+  var P = V.plot(svg1, { w: W, h: H, m: M, x: [-XR, XR], y: [-YR, YR] });
+  V.axes(P.layer('axes', true), P.xs, P.ys, { xTicks: 10, yTicks: 4, xLabel: 'θ₁', yLabel: 'θ₂', origin: true });
+  var kx = P.xs(1) - P.xs(0), ky = P.ys(0) - P.ys(1);
+  var cg = P.layer('cont');
+  [0.02, 0.1, 0.3, 0.7, 1.3, 2.1, 3.2, 4.5, 6].forEach(function (c, i) {
+    V.svg('ellipse', { cx: P.xs(0), cy: P.ys(0), rx: Math.sqrt(c / A) * kx, ry: Math.sqrt(c / B) * ky, 'class': i === 0 ? 'fs-green s-green thin' : 'f-none s-line thin' }, cg);
+  });
+  var pathsG = P.layer('paths'), dotsG = P.layer('dots');
+  var startH = V.svg('g', {}, P.layer('start', true));
+  V.svg('circle', { r: 16, 'class': 'ring' }, startH);
+  V.svg('circle', { r: 7, 'class': 'f-surface s-ink', 'stroke-width': 2 }, startH);
+  var PL = V.plot(svgL, { w: W, h: 170, m: { t: 12, r: 16, b: 32, l: 48 }, x: [0, BUDGET], y: [-4, 1] });
+  (function () {
+    var g = PL.layer('axes', true);
+    for (var e = -4; e <= 1; e++) {
+      V.svg('line', { x1: PL.x0, x2: PL.x1, y1: PL.ys(e), y2: PL.ys(e), 'class': 'grid' }, g);
+      V.svg('text', { x: PL.x0 - 6, y: PL.ys(e) + 4, 'text-anchor': 'end', 'class': 'tick', text: e === 0 ? '1' : '10' + V.supText(e) }, g);
+    }
+    [0, 50, 100, 150, 200, 250, 300].forEach(function (t) { V.svg('text', { x: PL.xs(t), y: PL.y0 + 16, 'text-anchor': 'middle', 'class': 'tick', text: String(t) }, g); });
+    V.svg('line', { x1: PL.x0, x2: PL.x1, y1: PL.y0, y2: PL.y0, 'class': 'ax' }, g);
+    V.svg('line', { x1: PL.x0, x2: PL.x1, y1: PL.ys(-3), y2: PL.ys(-3), 'class': 'leader' }, g);
+    V.svg('text', { x: PL.x1 - 4, y: PL.ys(-3) - 4, 'text-anchor': 'end', 'class': 'ann', text: 'arrived (0.001)' }, g);
+    V.svg('text', { x: PL.x1 - 4, y: PL.ys(1) + 16, 'text-anchor': 'end', 'class': 'lbl-muted', text: 'loss (log scale)' }, g);
+  })();
+  var lossG = PL.layer('lines');
+
+  function on(k) { return V.$('#v1-on-' + k).checked; }
+  function reset1() {
+    run1.stop();
+    s1.t = 0;
+    OPTS.forEach(function (o, i) {
+      s1.racers[o.k] = { k: o.k, path: [s1.start.slice()], loss: [L(s1.start)], v: [0, 0], s: [0, 0], m: [0, 0], arrived: 0, state: '', rng: V.rng(21 + i) };
+    });
+    draw1();
+  }
+  function step1() {
+    if (s1.t >= BUDGET) return false;
+    s1.t++;
+    OPTS.forEach(function (o) { var R = s1.racers[o.k]; if (!R.state) stepOne(R, s1.eta, s1.t, s1.noise); });
+    draw1();
+    return s1.t < BUDGET;
+  }
+  function draw1() {
+    V.clear(pathsG); V.clear(dotsG); V.clear(lossG);
+    startH.setAttribute('transform', 'translate(' + P.xs(s1.start[0]) + ',' + P.ys(s1.start[1]) + ')');
+    OPTS.forEach(function (o) {
+      var R = s1.racers[o.k], show = on(o.k);
+      var pts = [];
+      for (var i = 0; i < R.path.length; i++) {
+        var q = R.path[i];
+        if (!isFinite(q[0]) || !isFinite(q[1]) || Math.abs(q[0]) > 50 || Math.abs(q[1]) > 50) break;
+        pts.push([P.xs(q[0]), P.ys(q[1])]);
+      }
+      if (show) {
+        if (pts.length > 1) V.svg('path', { d: V.path(pts), 'class': 'curve thin ' + o.s }, pathsG);
+        var last = pts[pts.length - 1];
+        if (last && !R.state) V.svg('circle', { cx: last[0], cy: last[1], r: 6, 'class': o.f }, dotsG);
+        var lp = [];
+        for (var j = 0; j < R.loss.length; j++) {
+          var lv = R.loss[j]; if (!isFinite(lv)) break;
+          lp.push([PL.xs(j), PL.ys(V.clamp(Math.log10(Math.max(lv, 1e-12)), -4.2, 1.2))]);
+        }
+        if (lp.length > 1) V.svg('path', { d: V.path(lp), 'class': 'curve thin ' + o.s }, lossG);
+      }
+      var txt = !show ? 'off' : (R.state === 'diverged' ? 'blew up' : (R.arrived ? 'arrived: ' + R.arrived : 'loss ' + V.num(R.loss[R.loss.length - 1], 2)));
+      V.text('#v1-r-' + o.k, txt);
+    });
+    var el = V.$('#v1-verdict'), msg = 'Step ' + s1.t + ' of ' + BUDGET + '. ';
+    if (s1.eta > 0.5 && on('sgd')) msg += 'η is above SGD\'s limit 2/λmax = 2/4 = 0.5 for the steep direction, so plain SGD cannot settle. ';
+    var arrived = OPTS.filter(function (o) { return on(o.k) && s1.racers[o.k].arrived; }).sort(function (a, b) { return s1.racers[a.k].arrived - s1.racers[b.k].arrived; });
+    if (arrived.length) msg += 'First to arrive: ' + arrived[0].name + ' (' + s1.racers[arrived[0].k].arrived + ' steps).';
+    else if (s1.t === 0) msg += 'Press Run to start the race.';
+    else msg += 'Nobody has reached a loss of 0.001 yet.';
+    if (s1.noise) msg += ' With noisy gradients the loss keeps jittering instead of falling smoothly.';
+    el.className = 'verdict';
+    V.text(el, msg);
+  }
+  var run1 = V.ticker(step1, 0.03).onStop(function () { V.text('#v1-run', 'Run'); });
+  var etaS = V.bindSlider('#v1-eta', { out: '#v1-eta-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s1.eta = v; reset1(); } });
+  var noiseC = V.bindCheck('#v1-noise', function (b) { s1.noise = b; reset1(); });
+  OPTS.forEach(function (o) { V.bindCheck('#v1-on-' + o.k, function () { draw1(); }); });
+  V.$('#v1-step').addEventListener('click', function () { run1.stop(); step1(); });
+  V.$('#v1-reset').addEventListener('click', reset1);
+  V.$('#v1-run').addEventListener('click', function () {
+    if (run1.running()) { run1.stop(); return; }
+    if (s1.t >= BUDGET) reset1();
+    if (V.reducedMotion()) { while (step1()) { /* jump */ } return; }
+    V.text('#v1-run', 'Pause');
+    run1.start();
+  });
+  V.drag(startH, {
+    svg: svg1, keyStep: 8, label: 'Start point. Drag, or use arrow keys.',
+    getPos: function () { return { x: P.xs(s1.start[0]), y: P.ys(s1.start[1]) }; },
+    onMove: function (p) { s1.start = [V.clamp(P.xs.invert(p.x), -XR + 0.2, XR - 0.2), V.clamp(P.ys.invert(p.y), -YR + 0.2, YR - 0.2)]; reset1(); }
+  });
+  var TRY1 = {
+    base: { eta: 0.1, on: ['sgd', 'mom', 'rms', 'adam'], noise: false },
+    ada: { eta: 0.1, on: ['sgd', 'ada', 'adam'], noise: false },
+    slow: { eta: 0.01, on: ['sgd', 'mom'], noise: false },
+    boom: { eta: 0.55, on: ['sgd', 'rms', 'adam'], noise: false },
+    noise: { eta: 0.1, on: ['sgd', 'mom', 'adam'], noise: true }
+  };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var t = TRY1[b.getAttribute('data-try')];
+      OPTS.forEach(function (o) { V.$('#v1-on-' + o.k).checked = t.on.indexOf(o.k) >= 0; });
+      noiseC.set(t.noise, true); s1.noise = t.noise;
+      etaS.set(t.eta, true); s1.eta = t.eta;
+      s1.start = [-4.5, 1.2];
+      reset1();
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  s1.eta = etaS.get();
+  reset1();
+
+  /* ================= VIZ 2: schedules ================= */
+  var N = 60000, ETA0 = 0.1;
+  var s2 = { sched: 'step', bexp: 7, E: 10 };
+  function lrAt(t, T, ipe) {
+    var ep = t / ipe;
+    switch (s2.sched) {
+      case 'const': return ETA0;
+      case 'step': return ETA0 * (t >= 0.75 * T ? 0.01 : t >= 0.5 * T ? 0.1 : 1);
+      case 'inv': return ETA0 / (1 + 0.5 * Math.floor(ep));
+      case 'cos': return ETA0 * 0.5 * (1 + Math.cos(Math.PI * t / T));
+      default:
+        var w = 0.05 * T;
+        if (t < w) return ETA0 * (t + 1) / w;
+        return ETA0 * 0.5 * (1 + Math.cos(Math.PI * (t - w) / (T - w)));
+    }
+  }
+  var svg2 = V.$('#v2-svg');
+  var P2 = V.plot(svg2, { w: 640, h: 260, m: { t: 18, r: 16, b: 36, l: 48 }, x: [0, 1], y: [0, 0.11] });
+  var ax2 = P2.layer('axes', true), ep2 = P2.layer('ep'), ln2 = P2.layer('line');
+  function draw2() {
+    var Bsz = Math.pow(2, s2.bexp), ipe = Math.ceil(N / Bsz), T = ipe * s2.E;
+    var lastB = N % Bsz || Bsz;
+    P2.xs = V.scale([0, T], [P2.x0, P2.x1]);
+    V.axes(ax2, P2.xs, P2.ys, { xTicks: 6, yTicks: 4, xLabel: 'update number', yLabel: 'learning rate η', fmtX: function (v) { return v >= 1000 ? V.num(v / 1000, 3) + 'k' : V.num(v, 3); } });
+    V.clear(ep2); V.clear(ln2);
+    if (s2.E <= 30) for (var e = 1; e < s2.E; e++) V.svg('line', { x1: P2.xs(e * ipe), x2: P2.xs(e * ipe), y1: P2.y1, y2: P2.y0, 'class': 'grid' }, ep2);
+    var pts = [], n = 600;
+    for (var i = 0; i <= n; i++) { var t = Math.min(T - 1, Math.round(i * (T - 1) / n)); pts.push([P2.xs(t), P2.ys(lrAt(t, T, ipe))]); }
+    V.svg('path', { d: V.path(pts), 'class': 'curve s-accent' }, ln2);
+    V.text('#v2-ipe', ipe.toLocaleString('en-US'));
+    V.text('#v2-last', String(lastB));
+    V.text('#v2-tot', T.toLocaleString('en-US'));
+    V.text('#v2-fin', V.num(lrAt(T - 1, T, ipe), 3));
+    var el = V.$('#v2-verdict');
+    var names = { const: 'A constant rate never shrinks, so noisy steps keep jittering at the end.', step: 'Step decay drops the rate ten-fold twice: fast progress first, then fine settling.', inv: '1/(1 + kt) shrinks the rate smoothly after each epoch.', cos: 'Cosine glides smoothly from η₀ down to 0.', warm: 'Warm-up avoids huge early steps while Adam\'s averages are still unreliable, then cosine decays.' };
+    V.text(el, N.toLocaleString('en-US') + ' / ' + Bsz + ' = ' + V.num(N / Bsz, 6) + (N % Bsz ? ', rounded up to ' + ipe : ' exactly, so ' + ipe) + ' updates per epoch. ' + names[s2.sched]);
+  }
+  var schR = V.bindRadios('v2-s', function (v) { s2.sched = v; draw2(); });
+  var bS = V.bindSlider('#v2-b', { out: '#v2-b-out', fmt: function (v) { return String(Math.pow(2, v)); }, onInput: function (v) { s2.bexp = v; draw2(); } });
+  var eS = V.bindSlider('#v2-e', { out: '#v2-e-out', fmt: function (v) { return String(v); }, onInput: function (v) { s2.E = v; draw2(); } });
+  var TRY2 = { note: ['step', 7, 10], small: ['step', 4, 10], warm: ['warm', 7, 10] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var t = TRY2[b.getAttribute('data-try2')];
+      schR.set(t[0], true); bS.set(t[1], true); eS.set(t[2], true);
+      s2.sched = t[0]; s2.bexp = t[1]; s2.E = t[2];
+      draw2();
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw2();
+})();
+/* ================= GO DEEPER: worked-example steppers and mistake pictures ================= */
+(function () {
+  'use strict';
+
+  /* ---- Example 1: momentum on a steady slope ---- */
+  var ETA = 0.1, MU = 0.9, VEL = [], v = 0;
+  for (var t = 0; t < 10; t++) { v = MU * v + ETA * 1; VEL.push(v); }
+  var svgA = V.$('#ws1-svg');
+  var PA = V.plot(svgA, { w: 320, h: 230, m: { t: 18, r: 12, b: 34, l: 36 }, x: [0.5, 10.5], y: [0, 1.1] });
+  V.axes(PA.layer('axes', true), PA.xs, PA.ys, { xTicks: 5, yTicks: 4, xLabel: 'step', yLabel: 'step size' });
+  var ceil = PA.layer('ceil', true);
+  V.svg('line', { x1: PA.xs(0.5), x2: PA.xs(10.5), y1: PA.ys(1), y2: PA.ys(1), 'class': 'curve thin dashed s-green' }, ceil);
+  V.svg('text', { x: PA.xs(1), y: PA.ys(1) - 6, 'class': 'lbl-sm', text: 'ceiling η/(1 − μ) = 1' }, ceil);
+  V.svg('line', { x1: PA.xs(0.5), x2: PA.xs(10.5), y1: PA.ys(0.1), y2: PA.ys(0.1), 'class': 'curve thin s-muted' }, ceil);
+  V.svg('text', { x: PA.xs(6.5), y: PA.ys(0.1) - 6, 'class': 'lbl-sm', text: 'plain SGD 0.1' }, ceil);
+  var barsA = PA.layer('bars', true);
+  var SHOWN = [1, 2, 3, 10, 10];
+  function drawA(i) {
+    V.clear(barsA);
+    for (var k = 0; k < SHOWN[i]; k++) {
+      var last = k === SHOWN[i] - 1;
+      V.svg('rect', { x: PA.xs(k + 1) - 9, y: PA.ys(VEL[k]), width: 18, height: PA.ys(0) - PA.ys(VEL[k]), rx: 2, 'class': last ? 'f-accent' : 'fs-blue s-blue' }, barsA);
+    }
+    V.text('#ws1-cap', 'step ' + SHOWN[i] + ': v = ' + V.num(VEL[SHOWN[i] - 1], 3) + (i === 4 ? ', heading for 1' : ''));
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Example 2: Adam's first step vs no correction vs SGD (log scale) ---- */
+  function adam1(g, correct) {
+    var m = 0.1 * g, vv = 0.001 * g * g;
+    if (correct) { m /= (1 - 0.9); vv /= (1 - 0.999); }
+    return 0.001 * m / (Math.sqrt(vv) + 1e-8);
+  }
+  var ROWS = [
+    { name: 'Adam, g = 0.5', v: adam1(0.5, true), from: 2 },
+    { name: 'no correction, g = 0.5', v: adam1(0.5, false), from: 3 },
+    { name: 'Adam, g = 50', v: adam1(50, true), from: 4 },
+    { name: 'SGD, g = 0.5', v: 0.001 * 0.5, from: 4 },
+    { name: 'SGD, g = 50', v: 0.001 * 50, from: 4 }
+  ];
+  var svgB = V.$('#ws2-svg');
+  V.attr(svgB, { viewBox: '0 0 320 230' });
+  var lx = V.scale([-4, -1], [130, 305]);
+  [-4, -3, -2, -1].forEach(function (e) {
+    V.svg('line', { x1: lx(e), x2: lx(e), y1: 20, y2: 196, 'class': 'grid' }, svgB);
+    V.svg('text', { x: lx(e), y: 212, 'text-anchor': 'middle', 'class': 'tick', text: '10' + V.supText(e) }, svgB);
+  });
+  V.svg('text', { x: 218, y: 226, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'size of first update (log scale)' }, svgB);
+  var rowsB = V.svg('g', {}, svgB);
+  function drawB(i) {
+    V.clear(rowsB);
+    ROWS.forEach(function (r, k) {
+      var y = 28 + k * 34;
+      V.svg('text', { x: 124, y: y + 13, 'text-anchor': 'end', 'class': 'lbl-sm', text: r.name }, rowsB);
+      if (i < r.from) return;
+      var w = lx(Math.log10(r.v)) - lx(-4);
+      V.svg('rect', { x: lx(-4), y: y, width: w, height: 18, rx: 3, 'class': k === 0 ? 'f-accent' : (r.name.indexOf('SGD') === 0 ? 'fs-violet s-violet' : 'fs-blue s-blue') }, rowsB);
+      V.svg('text', { x: Math.min(lx(-4) + w + 4, 290), y: y + 13, 'text-anchor': 'start', 'class': 'lbl-sm', text: V.num(r.v, 2) }, rowsB);
+    });
+    var cap = ['m = 0.05, v = 0.00025 (both too small)', 'm̂ = 0.5, v̂ = 0.25', 'Adam step ≈ ' + V.num(ROWS[0].v, 3), 'without correction ≈ ' + V.num(ROWS[1].v, 3), 'Adam ≈ 0.001 for both gradients; SGD 0.0005 and 0.05'];
+    V.text('#ws2-cap', cap[i]);
+  }
+  V.stepper('#ws2', { onStep: drawB });
+
+  /* ---- Mistake picture 3: narrow valley, GD vs momentum ---- */
+  var A = 1, B = 20;
+  function run(eta, mu, n) {
+    var p = [-9, 1.2], vel = [0, 0], out = [p.slice()];
+    for (var k = 0; k < n; k++) {
+      var gr = [A * p[0], B * p[1]];
+      vel = [mu * vel[0] + eta * gr[0], mu * vel[1] + eta * gr[1]];
+      p = [p[0] - vel[0], p[1] - vel[1]]; out.push(p.slice());
+    }
+    return out;
+  }
+  var svgM = V.$('#mk3-svg');
+  V.attr(svgM, { viewBox: '0 0 420 160' });
+  var xs = V.scale([-10, 1], [14, 406]), ys = V.scale([-2, 2], [150, 10]);
+  [0.5, 4, 16, 45].forEach(function (c) {
+    V.svg('ellipse', { cx: xs(0), cy: ys(0), rx: xs(Math.sqrt(2 * c / A)) - xs(0), ry: ys(0) - ys(Math.sqrt(2 * c / B)), 'class': 'f-none s-line' }, svgM);
+  });
+  var gd = run(0.09, 0, 25), mo = run(0.02, 0.8, 25);
+  V.svg('path', { 'class': 'curve thin s-muted', d: V.path(gd.map(function (p) { return [xs(p[0]), ys(p[1])]; })) }, svgM);
+  V.svg('path', { 'class': 'curve s-accent', d: V.path(mo.map(function (p) { return [xs(p[0]), ys(p[1])]; })) }, svgM);
+  V.svg('circle', { cx: xs(-9), cy: ys(1.2), r: 4, 'class': 'f-surface s-ink2' }, svgM);
+  V.svg('circle', { cx: xs(0), cy: ys(0), r: 4, 'class': 'f-green' }, svgM);
+})();
+</script>
+</body>
+</html>

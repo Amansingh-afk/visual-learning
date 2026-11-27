@@ -1,0 +1,811 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI content moderation · System design</title>
+<meta name="description" content="Design an AI content moderation system, answered as you would say it in a 45-minute interview: a multi-stage cascade of hashes, cheap classifiers, LLM review and human review queues, with policy versioning, appeals, the latency vs recall trade-off and adversarial users.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+<style>
+.sd-spine{margin:1.6rem 0 .75rem;padding:14px 18px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--radius);background:var(--surface)}
+.sd-spine ol{margin:.5rem 0 .7rem;padding-left:1.5rem}
+.sd-spine li{margin:.25rem 0}
+.sd-spine .ph{font-size:.72rem;font-weight:600;color:var(--muted);margin-left:.35rem;white-space:nowrap}
+.sd-spine .depth-note{font-size:.9rem;color:var(--muted);margin:0}
+.sd-words{margin:.5rem 0 .6rem;padding:8px 12px;list-style:none;border:1px dashed var(--line-strong);border-radius:var(--radius-sm);font-size:.88rem;color:var(--ink-2)}
+.sd-words li{margin:.2rem 0}
+.sd-words b{color:var(--ink)}
+.sd-words-label{display:block;font-size:.72rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-top:.4rem}
+.depth-rule{display:flex;align-items:center;gap:12px;margin:1.25rem 0 1.5rem;font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.depth-rule::before,.depth-rule::after{content:"";flex:1;border-top:1px dashed var(--line-strong)}
+.nd{font-size:.72rem;font-weight:600;color:var(--gold);background:var(--gold-soft);border-radius:var(--radius-sm);padding:1px 6px}
+.sd-push{list-style:none;padding:0;margin:0;display:grid;gap:12px}
+.sd-push li{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);padding:12px 16px}
+.sd-push .pq{font-weight:650;margin:0 0 .35rem}
+.sd-push .pa{margin:0;color:var(--ink-2)}
+.wb-full{margin-top:1rem}
+</style>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Content moderation</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+<header class="hero">
+  <p class="kicker">System design · AI-era design 11 of 16</p>
+  <h1>Design an AI content moderation system</h1>
+  <p class="big-idea">You can't send 500 million posts a day to an LLM or to people. The design is a <em>cascade: each stage is cheaper than the next, sees more traffic, and passes on only what it is unsure about</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: mid to senior</span><span>Uses: <a href="messaging.html">queues</a>, <a href="news-feed.html">news feed</a>, <a href="llm-evals-observability.html">LLM evals</a>, <a href="llm-inference-platform.html">LLM inference</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design the content moderation system for a large social app. Users post text and images. We need to catch spam, hate, violence and illegal content quickly, keep false removals low, and handle appeals.</p>
+    <p class="sd-q-meta">A classic that changed with LLMs. The strong answer is a cost-ordered cascade with explicit thresholds, not "run it through a model".</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Can you trade cost, latency, precision and recall with numbers, and put each check where it is cheapest?</li>
+      <li>Do you treat policy as versioned data, so decisions can be audited, appealed and re-run?</li>
+      <li>Do you expect adversaries who change their content to get past you?</li>
+    </ul>
+  </div>
+</section>
+
+<section class="sd-sec" id="spine" aria-labelledby="h-spine">
+  <div class="sd-spine">
+    <span class="sd-label" id="h-spine">The spine: the 12 lines to actually say, in order</span>
+    <span class="sd-words-label">Words you need first</span>
+    <ul class="sd-words">
+      <li><b>Perceptual hash</b>: a short image fingerprint that stays close after resizing or small edits (PDQ, PhotoDNA). Match by Hamming distance.</li>
+      <li><b>Cascade</b>: cheap checks on everything, expensive ones only on items still unsure.</li>
+      <li><b>Grey zone</b>: scores between the allow threshold and the remove threshold.</li>
+      <li><b>Precision / recall</b>: of what we removed, how much was bad / of what was bad, how much we removed.</li>
+    </ul>
+    <ol>
+      <li>I'll assume text and images, about 500 million items a day, across a few harm categories. <span class="ph">clarify</span></li>
+      <li>That's about 17,000 items a second at peak, so an LLM on everything is far too expensive. <span class="ph">estimate</span></li>
+      <li>So I build a cascade: hashes, then small classifiers, then an LLM, then humans. <span class="ph">design</span></li>
+      <li>Stage 1 matches exact and perceptual hashes of known bad content in microseconds. <span class="ph">design</span></li>
+      <li>Stage 2 runs small classifiers on every item in about 10 ms, with an allow and a remove threshold. <span class="ph">design</span></li>
+      <li>Stages 1 and 2 run before publish, under 100 ms; the rest runs after publish, with reach held back. <span class="ph">design</span></li>
+      <li>About 2% falls in the grey zone and goes to an LLM that reads the actual policy text. <span class="ph">deep dive</span></li>
+      <li>When the LLM is unsure, about 0.1% of items, a human decides from a queue sorted by risk times reach. <span class="ph">deep dive</span></li>
+      <li>Every decision stores the policy version and model versions, so we can audit and re-run it. <span class="ph">data</span></li>
+      <li>Before a policy change ships, I replay stored items under the draft and review what flips. <span class="ph">deep dive</span></li>
+      <li>Appeals go to a different reviewer, and the overturn rate measures each stage's quality. <span class="ph">deep dive</span></li>
+      <li>Against adversaries I normalise text, read text in images, and add account and behaviour signals. <span class="ph">trade-offs</span></li>
+    </ol>
+    <p class="depth-note">Everything below the spine is depth. Say the spine first, then open the part the interviewer digs into.</p>
+  </div>
+</section>
+
+<p class="depth-rule">Depth below</p>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before drawing, I want the content types, the harms, and how fast we must act.</p>
+      <ul class="req">
+        <li><b>F1</b> Check every new post, comment and image against a written policy.</li>
+        <li><b>F2</b> Actions: allow, remove, limit reach, or send to human review.</li>
+        <li><b>F3</b> Human review queues, with tools that show the policy and context.</li>
+        <li><b>F4</b> Appeals: a user can contest a decision and get a fresh review.</li>
+        <li><b>F5</b> Policy changes over time, and every decision says which policy version it used.</li>
+        <li class="out"><b>—</b> Out of scope: live video, direct messages with end-to-end encryption, legal reporting workflows.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> <strong>500 million items a day</strong>, about 90% text and 10% images.</li>
+        <li><b>N2</b> The checks before publish add <strong>under 100 ms</strong> to posting.</li>
+        <li><b>N3</b> Known illegal content (for example known child abuse images): <strong>blocked before anyone sees it</strong>.</li>
+        <li><b>N4</b> Wrong removals under about <strong>1 in 1,000</strong> posts, because they anger good users.</li>
+        <li><b>N5</b> Human review of high-reach items within <strong>1 hour</strong>.</li>
+      </ul>
+      <p>The tension is clear: <span class="hl">catch more harm (recall) without removing good posts (precision), at a cost we can pay</span>. Each harm category gets its own balance.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Naming precision vs recall per category sets up the thresholds you'll use later.</li>
+        <li><b>Draw now</b>A small table: category, recall target, precision target. Example: known illegal = recall first; mild insults = precision first.</li>
+        <li><b>Common mistake</b>One global "toxicity score" for all harms. Policies and costs differ by category.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The numbers here decide the shape of the cascade, so let me do them per stage.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Assumptions: peak = 3 × average. One GPU runs a small text classifier on about 2,000 short items a second (rough). Grey zone = 2% of items, about 1,050 tokens each (policy excerpt + item). Human share 0.1%; a reviewer clears 360-600 items in a 6-hour productive day (rough, text and images). Token prices are rough 2026 ranges: self-hosted small model $0.02-0.10 per 1 M, hosted API $0.15-1.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Items, average</td><td>500 M ÷ 86,400 s</td><td>≈ 5,800 /s</td></tr>
+            <tr><td>Items, peak</td><td>5,787 × 3</td><td>≈ 17,400 /s</td></tr>
+            <tr><td>Classifier GPUs at peak</td><td>17,400 ÷ 2,000</td><td>≈ 9 (run ≈ 20 with images and headroom)</td></tr>
+            <tr><td>Grey zone to the LLM</td><td>500 M × 2%</td><td>10 M/day, ≈ 350 /s peak</td></tr>
+            <tr><td>LLM tokens per day</td><td>10 M × 1,050</td><td>≈ 10.5 B tokens</td></tr>
+            <tr><td>LLM cost per day</td><td>10,500 × $0.02-0.10 (self-hosted) or $0.15-1 (API)</td><td>$210-1,050 or $1,600-10,500</td></tr>
+            <tr><td>If the LLM saw everything</td><td>500 M × 1,000 tokens × $0.05-1 per 1 M</td><td>$25,000-500,000/day</td></tr>
+            <tr class="total"><td>Human reviewers</td><td>500 k items ÷ 360-600 per person</td><td>≈ 830-1,400 people</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Two conclusions. The LLM is affordable on the 2% grey zone, but 50 times more expensive on everything. And humans are the costliest stage by far: every 0.01% of traffic we keep away from them saves about 100 people.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>The "$25k-500k a day if the LLM saw everything" line justifies the cascade in one breath.</li>
+        <li><b>Draw now</b>A funnel: 100% → 2% → 0.1%, with cost per item growing down the funnel.</li>
+        <li><b>Seniority signal</b>Counting people as a capacity, with hours per day.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The contract</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Moderation is a service the post path calls, plus internal APIs for reviewers and appeals.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>Moderation API</figcaption>
+        <pre><code>POST /v1/moderate                    // called synchronously by the post service, 100 ms budget
+{ "item_id": "p_91x", "author_id": "u_7", "text": "...", "image_ids": ["img_3"], "surface": "public_post" }
+HTTP/1.1 200 OK
+{ "action": "publish_limited", "reason": "pending_review", "policy_version": "2026-11-v7", "stage": "classifier" }
+// actions: publish | publish_limited (no recommendations until cleared) | block
+
+POST /v1/reviews/next?queue=hate&amp;lang=es      // reviewer tool pulls the next ticket
+POST /v1/reviews/r_552/decision  { "action": "remove", "rule": "H2.3", "note": "slur used as attack" }
+
+POST /v1/appeals  { "item_id": "p_91x", "reason": "it was a quote from a news article" }
+HTTP/1.1 202 Accepted</code></pre>
+      </figure>
+      <p>The sync call returns <code>publish_limited</code> for the grey zone. The post goes live for the author and followers, but it is not recommended until the slower stages clear it.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>"Limit reach while pending" removes the false choice between blocking and publishing.</li>
+        <li><b>Seniority signal</b>Every response carries <code>policy_version</code> and the stage that decided.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Decisions, policies, hashes</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>Logical schema</figcaption>
+        <pre><code>-- Append-only: one row per decision. Never update; a later decision supersedes.
+CREATE TABLE decisions (
+  item_id TEXT, decided_at TIMESTAMP, action TEXT, category TEXT,
+  stage TEXT,                 -- hash | classifier | llm | human | appeal
+  policy_version TEXT, model_versions JSONB, score REAL, reviewer_id TEXT,
+  PRIMARY KEY (item_id, decided_at));      -- Cassandra/Bigtable-style, by item
+
+CREATE TABLE policies (
+  version TEXT PRIMARY KEY,   -- '2026-11-v7'
+  rules_markdown TEXT,        -- what reviewers and the LLM read
+  thresholds JSONB,           -- {"hate": {"allow_below": 0.10, "remove_above": 0.97}, ...}
+  llm_prompt_version INT, effective_from TIMESTAMP);
+
+-- Known-bad hashes: exact SHA-256 in a key-value set; perceptual hashes (64-256 bits)
+-- in an index searched by Hamming distance. Shared industry lists for the worst harms.</code></pre>
+      </figure>
+      <p>Decisions are append-only. That gives a full history for appeals, audits and regulators, and lets me measure each stage later.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>Policy as data (rules, thresholds, prompt version) is what makes versioning real.</li>
+        <li><b>Common mistake</b>A single <code>status</code> column on the post. You lose why and when it changed.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>I'll draw the cascade left to right, in the order an item meets it.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Content moderation: the cascade</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 470" role="img" aria-label="A user posts through the post API. The item goes synchronously through hash matching and small classifiers; clear items are published. Grey-zone items go through Kafka to an LLM reviewer that reads the policy, which removes or labels confident cases and sends unsure ones to a human review queue sorted by risk times reach. Human reviewers decide, and every decision is written to an append-only decision log with the policy version. A policy registry supplies thresholds and prompts. Users can appeal; appeals enter the review queue for a different reviewer.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 40)"><rect width="110" height="52" rx="6"/><text class="sd-t" x="55" y="23">User</text><text class="sd-ts" x="55" y="40">post · image</text></g>
+        <g class="sd-lb" transform="translate(160 40)"><rect width="130" height="52" rx="6"/><text class="sd-t" x="65" y="23">Post API</text><text class="sd-ts" x="65" y="40">100 ms budget</text></g>
+        <g class="sd-svc" transform="translate(324 40)"><rect width="130" height="52" rx="6"/><text class="sd-t" x="65" y="23">Hash match</text><text class="sd-ts" x="65" y="40">SHA-256 · PDQ</text></g>
+        <g class="sd-svc focal" transform="translate(488 40)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Classifiers</text><text class="sd-ts" x="70" y="40">≈10 ms · every item</text></g>
+        <g class="sd-store" transform="translate(680 24)"><path d="M0 12 V84 A70 12 0 0 0 140 84 V12"/><ellipse cx="70" cy="12" rx="70" ry="12"/><text class="sd-t" x="70" y="50">Content store</text><text class="sd-ts" x="70" y="66">published items</text></g>
+        <path class="sd-arrow focal" d="M126 66 H160"/>
+        <path class="sd-arrow focal" d="M290 66 H324"/>
+        <path class="sd-arrow focal" d="M454 66 H488"/>
+        <path class="sd-arrow focal" d="M628 66 H680"/>
+        <text class="sd-elabel mid" x="654" y="56">allow</text>
+        <g class="sd-num" transform="translate(143 54)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(307 54)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(471 54)"><circle r="9"/><text>3</text></g>
+        <g class="sd-num" transform="translate(654 82)"><circle r="9"/><text>4</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-queue" transform="translate(488 170)"><rect width="140" height="44" rx="6"/><line x1="112" y1="8" x2="112" y2="36"/><line x1="122" y1="8" x2="122" y2="36"/><line x1="132" y1="8" x2="132" y2="36"/><text class="sd-t" x="56" y="20">Grey zone</text><text class="sd-ts" x="56" y="35">Kafka · 2%</text></g>
+        <g class="sd-svc" transform="translate(680 166)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">LLM review</text><text class="sd-ts" x="70" y="40">reads policy text</text></g>
+        <path class="sd-arrow async" d="M558 92 V170"/>
+        <path class="sd-arrow async" d="M628 192 H680"/>
+        <path class="sd-arrow" d="M750 166 V120"/>
+        <text class="sd-elabel start" x="756" y="146">remove · label</text>
+        <g class="sd-num" transform="translate(572 130)"><circle r="9"/><text>5</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-queue" transform="translate(680 290)"><rect width="140" height="44" rx="6"/><line x1="112" y1="8" x2="112" y2="36"/><line x1="122" y1="8" x2="122" y2="36"/><line x1="132" y1="8" x2="132" y2="36"/><text class="sd-t" x="56" y="20">Review queue</text><text class="sd-ts" x="56" y="35">risk × reach</text></g>
+        <g class="sd-client" transform="translate(488 286)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Human review</text><text class="sd-ts" x="70" y="40">≈1,000 reviewers</text></g>
+        <path class="sd-arrow async" d="M750 218 V290"/>
+        <text class="sd-elabel start" x="756" y="258">unsure</text>
+        <path class="sd-arrow" d="M680 312 H628"/>
+      </g>
+      <g data-step="4">
+        <g class="sd-store" transform="translate(488 380)"><path d="M0 10 V60 A70 10 0 0 0 140 60 V10"/><ellipse cx="70" cy="10" rx="70" ry="10"/><text class="sd-t" x="70" y="40">Decision log</text><text class="sd-ts" x="70" y="56">policy + model ver</text></g>
+        <g class="sd-svc" transform="translate(324 380)"><rect width="130" height="52" rx="6"/><text class="sd-t" x="65" y="23">Policy registry</text><text class="sd-ts" x="65" y="40">rules · thresholds</text></g>
+        <path class="sd-arrow" d="M558 338 V380"/>
+        <path class="sd-arrow async" d="M389 380 V92"/>
+        <text class="sd-elabel start" x="396" y="240">policy v7</text>
+      </g>
+      <g data-step="5">
+        <g class="sd-svc" transform="translate(160 290)"><rect width="130" height="52" rx="6"/><text class="sd-t" x="65" y="23">Appeals</text><text class="sd-ts" x="65" y="40">new reviewer</text></g>
+        <path class="sd-arrow" d="M71 92 V316 H160"/>
+        <text class="sd-elabel start" x="78" y="200">appeal</text>
+        <path class="sd-arrow async" d="M225 342 V458 H860 V312 H820"/>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Fast stages, before publish"><b>Fast stages, before publish.</b> (1) The user posts. (2) The post API calls hash matching: exact and perceptual hashes of known bad content. (3) Small classifiers score every item per category. (4) Clearly fine items are published; clearly bad ones are blocked.</li>
+      <li data-title="Grey zone to the LLM"><b>Grey zone to the LLM.</b> (5) Items between the two thresholds are published with limited reach and sent through Kafka to an LLM reviewer. It reads the policy text and acts on confident verdicts.</li>
+      <li data-title="Human review"><b>Human review.</b> Unsure LLM verdicts go to a review queue ordered by risk times reach. Reviewers see the item, context and the exact rule.</li>
+      <li data-title="Policy and audit"><b>Policy and audit.</b> Every stage reads thresholds and prompts from the policy registry, and every decision lands in an append-only log with the policy and model versions.</li>
+      <li data-title="Appeals"><b>Appeals.</b> A user appeal goes back into the review queue with a rule: it must go to a different reviewer than the one who decided.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / reply</li><li><i class="focal"></i>hot path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Let me walk one post. Hash lookup takes microseconds. The classifier call takes about 10 ms on a GPU, batched across requests. So the sync path costs about 20-30 ms in total, well inside 100 ms.</p>
+      <p>About 98% of items leave here as allow. Under 0.5% are blocked outright. The rest, about 2%, go async. The LLM answers within seconds, and humans within an hour for high reach.</p>
+      <p>Images take one extra step: I run OCR on them, because a lot of abuse is text inside a picture.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Splitting sync and async by cost shows you designed for N2 (100 ms).</li>
+        <li><b>Draw now</b>The funnel on its side: sync boxes on top, async below.</li>
+        <li><b>Seniority signal</b>OCR on images. Text-in-image is the most common bypass.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Three deep dives: <strong>the cascade and its thresholds</strong>, <strong>policy versions and appeals</strong>, and <strong>adversarial users</strong>. Which first? <span class="stage">Default: the cascade.</span></p>
+      <h3>Deep dive A: the cascade and its thresholds</h3>
+      <p>Each classifier gives a score from 0 to 1 per category. I set two thresholds per category, not one.</p>
+      <ul>
+        <li>Below <strong>allow_below</strong>, say 0.10: publish. This threshold is set for <strong>recall</strong>: almost no real harm should score this low.</li>
+        <li>Above <strong>remove_above</strong>, say 0.97: remove automatically. This one is set for <strong>precision</strong>: we must be right about 999 times in 1,000.</li>
+        <li>In between is the grey zone. Widening it catches more but costs more LLM and human time.</li>
+      </ul>
+      <p>I tune each threshold on a labelled set, from the precision-recall curve: remove_above where precision reaches about 99.9%, allow_below where recall reaches about 99.5%. The gap between them is the grey zone, and I size it to about 2% of traffic so the LLM stage stays affordable. Illegal content gets a wide grey zone and fast humans. Mild insults get a narrow one.</p>
+      <p>The LLM stage reads the policy text in its prompt, so policy changes don't need retraining. It returns a verdict, the rule it used, and a confidence. Only confident verdicts act alone. I use a mid-size open model on our own GPUs, with the long policy prefix cached <span class="nd">only if you can explain it in 2 sentences</span>, since every request shares it.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard version: <code>cascade.py</code> · write this first · runnable: <code>python3 cascade.py</code></figcaption>
+        <pre><code>import hashlib
+from collections import namedtuple
+
+Decision = namedtuple("Decision", "action stage policy")   # policy version is stored with every decision
+
+
+def moderate(text: str, known_bad: set[str], clf, llm, policy: str,
+             allow_below: float = 0.10, remove_above: float = 0.97) -&gt; Decision:
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    if digest in known_bad:                               # stage 1: microseconds
+        return Decision("remove", "hash", policy)
+    p = clf(text)                                         # stage 2: ~10 ms, sees everything
+    if p &lt; allow_below:
+        return Decision("allow", "classifier", policy)
+    if p &gt; remove_above:
+        return Decision("remove", "classifier", policy)
+    verdict, confidence = llm(text, policy)               # stage 3: only the grey zone
+    if confidence &gt;= 0.9:
+        return Decision(verdict, "llm", policy)
+    return Decision("human", "llm", policy)               # stage 4: a person decides
+
+
+if __name__ == "__main__":
+    bad = {hashlib.sha256(b"known spam blast").hexdigest()}
+    clf = lambda t: 0.99 if "buy pills" in t else 0.5 if "idiot" in t else 0.01
+    llm = lambda t, p: ("allow", 0.95) if "game" in t else ("remove", 0.6)
+    assert moderate("known spam blast", bad, clf, llm, "p7").stage == "hash"
+    assert [moderate(t, bad, clf, llm, "p7").action for t in ("nice photo", "buy pills now")] == ["allow", "remove"]
+    assert moderate("you idiot, great game", bad, clf, llm, "p7") == Decision("allow", "llm", "p7")
+    print(moderate("you idiot", bad, clf, llm, "p7"))</code></pre>
+      </figure>
+      <p>SHA-256 is for exact copies of text and files. For images, one changed pixel breaks it, so stage 1 also uses a perceptual hash. The simplest one fits in a few lines (PDQ and PhotoDNA are the production versions):</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption><code>ahash.py</code> · average hash for near-duplicate images · runnable: <code>python3 ahash.py</code></figcaption>
+        <pre><code>def average_hash(gray8x8: list[list[int]]) -&gt; int:
+    """Image already shrunk to 8x8 grayscale: one bit per pixel, set if brighter than the mean."""
+    px = [p for row in gray8x8 for p in row]
+    mean = sum(px) / len(px)
+    return sum(1 &lt;&lt; i for i, p in enumerate(px) if p &gt; mean)
+
+
+def near_duplicate(a: int, b: int, max_bits: int = 5) -&gt; bool:
+    return bin(a ^ b).count("1") &lt;= max_bits          # Hamming distance over 64 bits
+
+
+if __name__ == "__main__":
+    img = [[(r * 8 + c) * 4 for c in range(8)] for r in range(8)]
+    edited = [row[:] for row in img]; edited[0][0] = 255          # one pixel changed
+    assert near_duplicate(average_hash(img), average_hash(edited))
+    print("one-pixel edit still matches")</code></pre>
+      </figure>
+      <details class="more wb-full">
+        <summary>Full runnable file: normalisation, perceptual hash, cascade, review queue, appeals, policy replay (228 lines)</summary>
+        <figure class="sd-code" data-lang="python" data-collapse="60">
+          <figcaption>moderation.py · runnable offline: <code>python3 moderation.py</code> (fake classifier and fake LLM, no API calls)</figcaption>
+          <pre><code>"""Content moderation cascade, standard library only. No real model is called:
+FakeClassifier and FakeLLMReviewer are deterministic stubs. Shows text normalisation
+against evasion, a perceptual hash for near-duplicate images, the 4-stage cascade,
+a priority queue for human review, versioned policies, appeals and re-scoring.
+Run: python3 moderation.py"""
+from __future__ import annotations
+
+import hashlib
+import heapq
+import itertools
+import threading
+import unicodedata
+from dataclasses import dataclass, field
+
+# ---------- 1. Normalise text so "fr33 c@sh" and "f​ree cash" look the same ----------
+LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"})
+ZERO_WIDTH = {"​", "‌", "‍", "﻿"}
+
+
+def normalise(text: str) -&gt; str:
+    text = unicodedata.normalize("NFKC", text)              # full-width and styled letters
+    text = "".join(ch for ch in text if ch not in ZERO_WIDTH)
+    text = text.lower().translate(LEET)
+    out = []
+    for ch in text:                                          # "freeeee" -&gt; "free"
+        if len(out) &gt;= 2 and out[-1] == ch and out[-2] == ch:
+            continue
+        out.append(ch)
+    return " ".join("".join(out).split())
+
+
+# ---------- 2. Perceptual hash: near-identical images give near-identical bits ----------
+def average_hash(pixels: list[list[int]]) -&gt; int:
+    """pixels: an 8x8 grayscale thumbnail (0-255). Real systems use PDQ or similar."""
+    flat = [p for row in pixels for p in row]
+    mean = sum(flat) / len(flat)
+    bits = 0
+    for p in flat:
+        bits = (bits &lt;&lt; 1) | (p &gt; mean)
+    return bits
+
+
+def hamming(a: int, b: int) -&gt; int:
+    return bin(a ^ b).count("1")
+
+
+# ---------- 3. Policy versions, decisions ----------
+@dataclass(frozen=True)
+class Policy:
+    version: str
+    allow_below: float
+    remove_above: float
+    llm_confident: float = 0.9
+
+
+@dataclass(frozen=True)
+class Item:
+    item_id: str
+    text: str
+    reach: int = 0                  # followers or expected views: drives review priority
+    image: list[list[int]] | None = None
+
+
+@dataclass(frozen=True)
+class Decision:
+    item_id: str
+    action: str                     # allow | remove | human
+    stage: str                      # hash | phash | classifier | llm | human | appeal
+    policy_version: str
+    score: float = 0.0
+
+
+class FakeClassifier:
+    """Stand-in for a small fine-tuned encoder (~10 ms). Deterministic keyword weights."""
+    WEIGHTS = {"free cash": 0.6, "click here": 0.3, "idiot": 0.45, "kill": 0.5, "pills": 0.6}
+
+    def score(self, text: str) -&gt; float:
+        t = normalise(text)
+        return min(0.999, 0.02 + sum(w for k, w in self.WEIGHTS.items() if k in t))
+
+
+class FakeLLMReviewer:
+    """Stand-in for an LLM reading the policy text. Understands simple context."""
+
+    def review(self, text: str, policy: Policy) -&gt; tuple[str, float]:
+        t = normalise(text)
+        if "game" in t or "movie" in t:
+            return "allow", 0.95                     # "kill" in a game review is fine
+        if "free cash" in t and "click here" in t:
+            return "remove", 0.93
+        return "remove", 0.70                        # unsure: send to a human
+
+
+# ---------- 4. Human review queue ----------
+@dataclass(order=True)
+class Ticket:
+    priority: float
+    seq: int
+    item: Item = field(compare=False)
+    reason: str = field(compare=False, default="")
+    exclude_reviewer: str | None = field(compare=False, default=None)
+
+
+class ReviewQueue:
+    """Highest risk first: classifier score x log-ish reach. Thread-safe."""
+
+    def __init__(self) -&gt; None:
+        self._heap: list[Ticket] = []
+        self._seq = itertools.count()
+        self._lock = threading.Lock()
+
+    def push(self, item: Item, score: float, reason: str, exclude: str | None = None) -&gt; None:
+        priority = -(score * (1 + len(str(max(item.reach, 1)))))
+        with self._lock:
+            heapq.heappush(self._heap, Ticket(priority, next(self._seq), item, reason, exclude))
+
+    def pop_for(self, reviewer: str) -&gt; Ticket | None:
+        with self._lock:
+            skipped, found = [], None
+            while self._heap:
+                t = heapq.heappop(self._heap)
+                if t.exclude_reviewer == reviewer:
+                    skipped.append(t)                # appeals go to someone else
+                    continue
+                found = t
+                break
+            for t in skipped:
+                heapq.heappush(self._heap, t)
+            return found
+
+    def __len__(self) -&gt; int:
+        return len(self._heap)
+
+
+# ---------- 5. The cascade ----------
+class Moderator:
+    def __init__(self, policy: Policy, clf: FakeClassifier, llm: FakeLLMReviewer) -&gt; None:
+        self.policy, self.clf, self.llm = policy, clf, llm
+        self.known_bad_sha: set[str] = set()
+        self.known_bad_phash: list[int] = []
+        self.queue = ReviewQueue()
+        self.decisions: dict[str, list[Decision]] = {}
+        self.reviewed_by: dict[str, str] = {}
+        self.stage_counts: dict[str, int] = {}
+
+    def _record(self, d: Decision) -&gt; Decision:
+        self.decisions.setdefault(d.item_id, []).append(d)
+        self.stage_counts[d.stage] = self.stage_counts.get(d.stage, 0) + 1
+        return d
+
+    def check(self, item: Item) -&gt; Decision:
+        p = self.policy
+        if hashlib.sha256(normalise(item.text).encode()).hexdigest() in self.known_bad_sha:
+            return self._record(Decision(item.item_id, "remove", "hash", p.version, 1.0))
+        if item.image is not None:
+            h = average_hash(item.image)
+            if any(hamming(h, bad) &lt;= 6 for bad in self.known_bad_phash):
+                return self._record(Decision(item.item_id, "remove", "phash", p.version, 1.0))
+        s = self.clf.score(item.text)
+        if s &lt; p.allow_below:
+            return self._record(Decision(item.item_id, "allow", "classifier", p.version, s))
+        if s &gt; p.remove_above:
+            return self._record(Decision(item.item_id, "remove", "classifier", p.version, s))
+        verdict, conf = self.llm.review(item.text, p)
+        if conf &gt;= p.llm_confident:
+            return self._record(Decision(item.item_id, verdict, "llm", p.version, s))
+        self.queue.push(item, s, "grey zone")
+        return self._record(Decision(item.item_id, "human", "llm", p.version, s))
+
+    def human_decide(self, reviewer: str, action: str) -&gt; Decision | None:
+        t = self.queue.pop_for(reviewer)
+        if t is None:
+            return None
+        stage = "appeal" if t.reason == "appeal" else "human"
+        self.reviewed_by[t.item.item_id] = reviewer
+        return self._record(Decision(t.item.item_id, action, stage, self.policy.version))
+
+    def appeal(self, item: Item) -&gt; None:
+        self.queue.push(item, 1.0, "appeal", exclude=self.reviewed_by.get(item.item_id))
+
+    def rescore(self, items: list[Item], new_policy: Policy) -&gt; list[str]:
+        """Policy changed: re-run stored items, return ids whose outcome flips."""
+        self.policy = new_policy
+        flipped = []
+        for it in items:
+            before = self.decisions[it.item_id][-1].action
+            if self.check(it).action != before:
+                flipped.append(it.item_id)
+        return flipped
+
+
+if __name__ == "__main__":
+    assert normalise("FR​EEEE C@$H") == "free cash"
+    assert normalise("ｆｒｅｅ ｃａｓｈ") == "free cash"
+
+    m = Moderator(Policy("2026-11-v7", 0.10, 0.97), FakeClassifier(), FakeLLMReviewer())
+    m.known_bad_sha.add(hashlib.sha256(normalise("Known Scam Text").encode()).hexdigest())
+    bad_img = [[(x * 30 + y * 7) % 256 for x in range(8)] for y in range(8)]
+    m.known_bad_phash.append(average_hash(bad_img))
+    tweaked = [[min(255, p + 3) for p in row] for row in bad_img]   # re-encoded copy
+
+    d = {k: m.check(Item(k, t, r, img)) for k, t, r, img in [
+        ("a", "known  scam TEXT", 10, None),
+        ("b", "lovely sunset", 10, tweaked),
+        ("c", "nice dog", 10, None),
+        ("d", "fr33 c@sh click here pills", 10, None),
+        ("e", "this game makes you kill dragons", 10, None),
+        ("f", "free cash, click here", 5_000_000, None),
+        ("g", "you idiot", 120, None),
+    ]}
+    assert [d[k].stage for k in "abcdefg"] == ["hash", "phash", "classifier", "classifier",
+                                               "llm", "llm", "llm"]
+    assert d["c"].action == "allow" and d["d"].action == "remove"
+    assert d["e"].action == "allow" and d["f"].action == "remove" and d["g"].action == "human"
+    assert all(x.policy_version == "2026-11-v7" for x in d.values())
+
+    # human review, then an appeal goes to a different reviewer
+    assert m.human_decide("rev-1", "remove").item_id == "g"
+    m.appeal(Item("g", "you idiot", 120))
+    assert m.human_decide("rev-1", "allow") is None          # rev-1 may not judge own call
+    assert m.human_decide("rev-2", "allow").stage == "appeal"
+
+    # replay stored items under a stricter draft policy BEFORE shipping it:
+    # auto-remove above 0.50 would wrongly remove the game review (score 0.52)
+    flipped = m.rescore([Item("c", "nice dog"), Item("e", "this game makes you kill dragons")],
+                        Policy("2026-12-v8", 0.10, 0.50))
+    assert flipped == ["e"]                                  # a false positive: fix the draft
+    print("ok:", m.stage_counts, "flipped under v8:", flipped)</code></pre>
+        </figure>
+      </details>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-31</span></p>
+      <ul>
+        <li><b>Why say this</b>Two thresholds per category is the concrete mechanism behind "cascade".</li>
+        <li><b>Draw now</b>A 0-1 line with two marks: allow, grey, remove.</li>
+        <li><b>Seniority signal</b>Saying which threshold is tuned for recall and which for precision.</li>
+        <li><b>Common mistake</b>Letting the LLM remove content on any verdict. Its errors at 10 M items a day are thousands of wrong removals.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: policy versions and appeals</h3>
+      <p>A policy version bundles four things: the rules text, the thresholds, the LLM prompt version, and the classifier model versions. Each decision row records that version.</p>
+      <p>Before a new version ships, I <strong>replay</strong> last week's stored items under the draft. The report shows what flips: how many allows become removes, by category, with examples. A policy lead reviews them. This catches surprises, like a new rule that removes game reviews mentioning "kill".</p>
+      <p>Appeals go to a different reviewer, and ideally a senior one. The <strong>overturn rate</strong> per stage is my quality metric. If 30% of the LLM's removals are overturned, I raise its confidence bar or fix its prompt.</p>
+      <p>Overturned cases also become labelled training data for the classifiers. That's the cheapest source of hard examples we have.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 31-34</span></p>
+      <ul>
+        <li><b>Why say this</b>Replay before release is how a trust and safety team ships policy without fear.</li>
+        <li><b>Seniority signal</b>Using appeal overturn rate as a per-stage quality metric.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: adversarial users</h3>
+      <p>Spammers test us all day. Content-only checks lose that game, so I add layers:</p>
+      <ol>
+        <li><strong>Normalise text.</strong> Unicode folding, removing zero-width characters, and undoing leetspeak, so "fr33 c@sh" becomes "free cash".</li>
+        <li><strong>Perceptual hashes.</strong> A re-encoded or slightly cropped image still matches, because we compare hashes by Hamming distance, not equality.</li>
+        <li><strong>Behaviour signals.</strong> Account age, posting rate, how many identical posts in a minute, links to new domains. A brand-new account posting 50 links an hour is spam whatever the words say.</li>
+        <li><strong>Hide the edges.</strong> Don't show exactly why something was removed to suspected spammers, and sometimes limit reach quietly. Clear feedback teaches them the threshold.</li>
+        <li><strong>Fast updates.</strong> When a new attack appears, a reviewer adds its hash or a rule to the policy, and it is live in minutes, long before a model retrain.</li>
+      </ol>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 34-38</span></p>
+      <ul>
+        <li><b>Why say this</b>Behaviour signals catch what content models can't, and they're cheap.</li>
+        <li><b>Common mistake</b>Assuming the classifier will learn the new attack. Retraining takes days; the attack takes minutes.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Classifier service down</th><td>Posting blocked or unchecked</td><td>Fail to "publish limited" and queue for later scoring; hashes still run</td></tr>
+            <tr><th scope="row">Spam wave</th><td>Grey zone and human queue flood</td><td>Rate limits per new account; auto-cluster near-duplicates and decide the cluster once</td></tr>
+            <tr><th scope="row">LLM provider slow</th><td>Grey-zone backlog</td><td>Items stay limited; Kafka absorbs the lag; scale self-hosted replicas</td></tr>
+            <tr><th scope="row">Bad policy release</th><td>Wave of wrong removals</td><td>Replay before release; roll back the policy version; re-run affected items</td></tr>
+            <tr><th scope="row">Reviewer harm</th><td>Burnout, mistakes</td><td>Blur images by default, rotate queues, limit time on the worst categories</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs on purpose. <strong>Limited reach while pending</strong>: a bad post can be seen by followers for a few minutes. <strong>A wide grey zone for severe harms</strong>: more cost for more recall. <strong>A self-hosted LLM</strong>: we run GPUs, but cost is 5-10 times lower and data stays inside.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Seniority signal</b>Raising reviewer well-being. It is a real system constraint.</li>
+        <li><b>Why say this</b>"Cluster near-duplicates and decide once" turns a spam wave into one decision.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up. A cost-ordered cascade: hashes and classifiers on every item in under 100 ms, an LLM on the 2% grey zone, and humans on the 0.1% the LLM is unsure about. Two thresholds per category set precision and recall. Policies are versioned data, replayed before release, and every decision records its version. Appeals go to a new reviewer and feed back as training data.</p>
+      <p>Next I'd add multilingual coverage checks and per-country policy variants.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>If short on time</b>Say spine lines 3, 5, 7 and 9.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== PUSH BACK ===================== -->
+<section class="sd-sec" id="push-back" aria-labelledby="h-push">
+  <div class="sd-sec-head"><span class="sd-label">Defend the design</span><h2 id="h-push">They push back</h2><p>Three challenges to the main choices. Reply in two sentences, then stop.</p></div>
+  <ul class="sd-push">
+    <li><p class="pq">"Why not just send everything to a strong LLM? It understands context."</p><p class="pa">At 500 million items a day that's about 500 billion tokens, roughly $25k-500k a day, and seconds of latency per post. Classifiers settle 98% of items for a tiny fraction of that, so the LLM is kept for the 2% where context matters.</p></li>
+    <li><p class="pq">"Why not just hold every post until it's fully checked?"</p><p class="pa">The slow stages take seconds to an hour, and 98% of posts are fine, so everyone would wait for nothing. Fast checks run before publish, and grey-zone posts go live with limited reach until cleared.</p></li>
+    <li><p class="pq">"Why not just let the LLM remove content on its own?"</p><p class="pa">Even a 2% error rate on 10 million grey items a day is 200,000 wrong decisions. Only confident verdicts act alone; unsure ones go to people, and appeal overturn rates keep the LLM honest.</p></li>
+  </ul>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How do you measure recall if you never see what you missed?</summary><div class="ans"><p>I take a random sample of allowed items every day, about 10,000, and have humans label them. The harm rate in that sample estimates what we miss, called prevalence. It's the most honest metric we have, and it's reported per category.</p></div></details>
+    <details><summary>How do perceptual hashes work, briefly?</summary><div class="ans"><p>Shrink the image to a small grayscale grid, and set one bit per cell for "brighter than average", or use a frequency transform like PDQ does. Small edits change only a few bits. Two images match if the Hamming distance is under a threshold, such as 30 of 256 bits.</p></div></details>
+    <details><summary>What about known illegal content, like CSAM hash matches?</summary><div class="ans"><p>That path is different: we must keep, not delete. A hash hit on illegal content goes to a restricted evidence store with tight access and a legal hold, and into a mandatory reporting queue. The item is hidden at once, and only a small trained team can view it.</p></div></details>
+    <details><summary>How do you handle 50 languages?</summary><div class="ans"><p>Multilingual classifiers cover the big languages; the LLM covers the long tail reasonably well. I track prevalence and overturn rate per language, because quality drops quietly in small ones. Reviewers are routed by language skill.</p></div></details>
+    <details><summary>A celebrity posts something borderline. What changes?</summary><div class="ans"><p>Reach is part of priority, so it jumps the human queue, within minutes. High-profile accounts may get a second reviewer before removal. The policy is the same; the cost of a mistake is higher, so we spend more on certainty.</p></div></details>
+    <details><summary>How do you scale the human queue during a crisis?</summary><div class="ans"><p>First, reduce the input: cluster near-duplicates and decide each cluster once, which can cut the queue by 10 times in a spam wave. Then tighten auto-remove for the attack's hash or pattern. People are the last thing to scale, because hiring takes weeks.</p></div></details>
+    <details><summary>Where does the LLM's policy knowledge come from?</summary><div class="ans"><p>From the prompt: the rules text for the category plus 10-20 short examples, about 1,000 tokens. Because every call shares that prefix, prefix caching makes it cheap. When the policy changes, I change the prompt version, run the eval set, and replay before release.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We run every post through an AI model."</p><p class="yes">"A cascade: hashes and small classifiers on 100%, an LLM on the 2% grey zone, humans on 0.1%."</p></li>
+    <li><p class="no">"If the toxicity score is over 0.5 we remove it."</p><p class="yes">"Two thresholds per category: allow below 0.10 for recall, auto-remove above 0.97 for precision, grey zone in between."</p></li>
+    <li><p class="no">"We update the model when policies change."</p><p class="yes">"Policy is versioned data: rules, thresholds and prompt. We replay last week's items under the draft before release."</p></li>
+    <li><p class="no">"Spammers will be caught by the model."</p><p class="yes">"Normalise text, OCR images, perceptual hashes, and behaviour signals like account age and posting rate."</p></li>
+    <li><p class="no">"Appeals go to support."</p><p class="yes">"Appeals go to a different reviewer, and overturn rate per stage is our quality metric."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>500 M items a day is 17,000 a second at peak, so the design is a cost-ordered cascade.</li>
+      <li>Hashes and small classifiers check every item before publish, in under 100 ms.</li>
+      <li>Two thresholds per category send about 2% to an LLM that reads the policy, and 0.1% to humans.</li>
+      <li>Policies are versioned data, replayed before release, and every decision records its version.</li>
+      <li>Appeals go to a new reviewer; normalisation, OCR and behaviour signals fight adversaries.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="llm-evals-observability.html"><small>← Previous</small><span class="title">Design LLM evaluation and observability</span></a>
+  <a class="next" href="image-generation-service.html"><small>Next →</small><span class="title">Design a text-to-image / video generation service</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

@@ -1,0 +1,661 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caching · System design</title>
+<meta name="description" content="Caching for system design interviews: cache-aside, write-through, write-back and write-around, eviction, TTL, stampedes, hot keys and CDNs, answered in spoken form.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Caching</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · Fundamentals 3 of 10</p>
+  <h1>Caching: strategies, eviction, stampedes and hot keys</h1>
+  <p class="big-idea">Adding a cache is easy. The senior part is saying <em>what happens when it misses, when it's stale and when one key gets all the traffic</em>.</p>
+  <div class="hero-meta"><span>Concept question · ≈ 10 min of talk</span><span>Level: mid to senior</span><span>Uses: <a href="back-of-envelope.html">estimation</a>, <a href="databases.html">databases</a>, <a href="url-shortener.html">URL shortener</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Walk me through caching strategies: cache-aside, write-through, write-back, write-around. How do you pick eviction and TTLs, keep the cache consistent with the database, and handle a stampede or a hot key? Where does a CDN fit?</p>
+    <p class="sd-q-meta">Comes up standalone and inside nearly every read-heavy HLD question. "Add Redis" alone scores nothing.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know the write strategies and their failure modes (stale reads, lost writes), not just their names?</li>
+      <li>Can you keep a cache consistent with the database, including the race between a stale fill and an invalidation?</li>
+      <li>Have you handled real production problems: stampedes, hot keys, cold starts, and CDN caching rules?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar" aria-label="Talk time for this topic, about 10 minutes">
+  <span class="sd-label"><span>Talk time</span><span>≈ 10 min</span></span>
+  <ol>
+    <li style="--m:1.5"><a href="#p-answer"><span class="tb-n">1</span><span class="tb-name">The answer</span><span class="tb-min">1.5</span></a></li>
+    <li style="--m:4.5"><a href="#p-how"><span class="tb-n">2</span><span class="tb-name">How it works</span><span class="tb-min">4.5</span></a></li>
+    <li style="--m:2"><a href="#p-use"><span class="tb-n">3</span><span class="tb-name">In a design</span><span class="tb-min">2</span></a></li>
+    <li style="--m:1"><a href="#p-compare"><span class="tb-n">4</span><span class="tb-name">Compare</span><span class="tb-min">1</span></a></li>
+    <li style="--m:1"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">In code</span><span class="tb-min">1</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. THE ANSWER ===================== -->
+<section class="phase" id="p-answer" aria-labelledby="h-answer">
+  <div class="phase-head"><span class="phase-tag">1 · The answer</span><h2 id="h-answer">The crisp version</h2><span class="phase-time">≈ 1.5 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The four strategies differ in <strong>who writes the cache and when</strong>:</p>
+      <ul>
+        <li><strong>Cache-aside</strong> (lazy loading): the app reads the cache; on a miss it reads the database and fills the cache. On a write it updates the database and <em>deletes</em> the key. This is my default: only data that's actually read gets cached, and a cache outage only makes things slower.</li>
+        <li><strong>Write-through</strong>: every write goes to the cache and the database synchronously. Reads are always warm, but writes pay two hops, and you cache data nobody reads.</li>
+        <li><strong>Write-back</strong> (write-behind): write to the cache, acknowledge, and flush to the database later in batches. Fastest writes, but <strong>a cache crash loses the unflushed writes</strong>. I'd only use it for data I can afford to lose or rebuild, such as view counters.</li>
+        <li><strong>Write-around</strong>: writes go only to the database; the cache fills on read. Good for data written once and rarely read soon, like logs or uploads.</li>
+      </ul>
+      <p>Then three decisions finish the design: <strong>eviction</strong> (LRU by default, LFU when there's a stable popular set), <strong>TTL</strong> (a staleness bound and a safety net, with jitter), and <strong>failure handling</strong>: coalescing for stampedes and a local cache for hot keys.</p>
+      <ul class="script">
+        <li>I'll use cache-aside with delete-on-write and a TTL as the safety net, so the worst case is data stale for one TTL, and a cache outage costs latency, not correctness.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Framing by "who writes the cache, when" makes four names into one idea.</li>
+        <li><b>Seniority signal</b>Saying "delete, don't update, on write" and "a cache outage must cost latency, not correctness".</li>
+        <li><b>Common mistake</b>Calling write-back "the fast one" without mentioning data loss.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. HOW IT WORKS ===================== -->
+<section class="phase" id="p-how" aria-labelledby="h-how">
+  <div class="phase-head"><span class="phase-tag">2 · How it works</span><h2 id="h-how">The four strategies, then the hard parts</h2><span class="phase-time">≈ 4.5 min</span></div>
+
+  <figure class="sd-fig" data-stepper id="strat" aria-labelledby="strat-title">
+    <p class="sd-fig-title" id="strat-title">Who writes the cache, and when: one strategy per step</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Caching strategies diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 264" role="img" aria-label="An app service, a Redis cache and a database. Step 1, cache-aside: the app reads the cache, reads the database on a miss and fills the cache; writes update the database and delete the key. Step 2, write-through: the app writes to the cache, which writes to the database synchronously. Step 3, write-back: the app writes to the cache and gets an immediate acknowledgement; the cache flushes to the database later in batches. Step 4, write-around: writes go straight to the database and the cache fills only on a later read.">
+      <g class="sd-svc" transform="translate(40 124)"><rect width="150" height="56" rx="6"/><text class="sd-t" x="75" y="25">App service</text><text class="sd-ts" x="75" y="42">stateless</text></g>
+      <g class="sd-cache" transform="translate(360 28)"><rect width="160" height="52" rx="6"/><text class="sd-t" x="80" y="23">Redis cache</text><text class="sd-ts" x="80" y="40">LRU · TTL</text></g>
+      <g class="sd-store" transform="translate(680 112)"><path d="M0 12 V76 A80 12 0 0 0 160 76 V12"/><ellipse cx="80" cy="12" rx="80" ry="12"/><text class="sd-t" x="80" y="48">Database</text><text class="sd-ts" x="80" y="64">source of truth</text></g>
+
+      <g data-only="1">
+        <path class="sd-arrow focal both" d="M190 136 H280 V54 H360"/>
+        <text class="sd-elabel start" x="290" y="104">GET; SET on miss</text>
+        <path class="sd-arrow" d="M190 168 H680"/>
+        <text class="sd-elabel mid" x="440" y="160">SELECT on miss</text>
+        <g class="sd-num" transform="translate(280 92)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(236 168)"><circle r="9"/><text>2</text></g>
+        <text class="sd-ann" x="40" y="236">Write: UPDATE the database, then DEL the cache key. The next read refills it.</text>
+      </g>
+      <g data-only="2">
+        <path class="sd-arrow" d="M190 136 H280 V54 H360"/>
+        <text class="sd-elabel start" x="290" y="104">write</text>
+        <path class="sd-arrow focal" d="M520 54 H760 V112"/>
+        <text class="sd-elabel mid" x="640" y="46">write, synchronously</text>
+        <g class="sd-num" transform="translate(280 92)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(760 82)"><circle r="9"/><text>2</text></g>
+        <text class="sd-ann" x="40" y="236">Ack after both writes. Reads are always warm; every write pays two hops.</text>
+      </g>
+      <g data-only="3">
+        <path class="sd-arrow focal" d="M190 136 H280 V54 H360"/>
+        <text class="sd-elabel start" x="290" y="104">write, ack at once</text>
+        <path class="sd-arrow async" d="M520 54 H760 V112"/>
+        <text class="sd-elabel mid" x="640" y="46">flush later, batched</text>
+        <g class="sd-num" transform="translate(280 92)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(760 82)"><circle r="9"/><text>2</text></g>
+        <text class="sd-ann" x="40" y="236">Fastest writes. If the cache dies before the flush, those writes are gone.</text>
+      </g>
+      <g data-only="4">
+        <path class="sd-arrow focal" d="M190 168 H680"/>
+        <text class="sd-elabel mid" x="440" y="160">write goes to the database only</text>
+        <path class="sd-arrow async" d="M190 136 H280 V54 H360"/>
+        <text class="sd-elabel start" x="290" y="104">later read: miss, fill</text>
+        <g class="sd-num" transform="translate(236 168)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(280 92)"><circle r="9"/><text>2</text></g>
+        <text class="sd-ann" x="40" y="236">The cache holds only what is read. Good for write-once, rarely-read data.</text>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Cache-aside"><b>Cache-aside.</b> (1) The app reads the cache and, on a miss, (2) reads the database, then sets the key with a TTL. Writes update the database and delete the key.</li>
+      <li data-title="Write-through"><b>Write-through.</b> (1) The app writes to the cache layer, which (2) writes to the database before acknowledging. Usually done by a library or a read-through/write-through cache such as DAX in front of DynamoDB.</li>
+      <li data-title="Write-back"><b>Write-back.</b> (1) The write is acknowledged from memory; (2) dirty entries are flushed later, often coalesced: 1,000 increments become one UPDATE.</li>
+      <li data-title="Write-around"><b>Write-around.</b> (1) Writes skip the cache; (2) the first read misses and fills it. Often combined with cache-aside reads.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async or later</li><li><i class="focal"></i>the fast path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Consistency: delete, don't update, and close the race</h3>
+      <p>On a write I update the database first, then <strong>delete</strong> the key. If I <em>updated</em> the cache instead, two concurrent writers could set it in the opposite order to the database commits, and the wrong value would stay until the TTL.</p>
+      <p>Delete-on-write still has one race, shown below: a reader misses, reads the <em>old</em> value, then stalls; a writer updates the database and deletes the key; the reader then writes the old value back. Three fixes, cheapest first:</p>
+      <ol>
+        <li><strong>A short TTL</strong> bounds the damage. Always have one.</li>
+        <li><strong>Leases</strong>: on a miss the cache hands out a token; a delete invalidates outstanding tokens, so the late SET is rejected. Memcached deployments do exactly this, and the same lease stops stampedes, because only the token holder loads.</li>
+        <li><strong>Versioned writes</strong>: store the row version with the value and only overwrite with a newer version (a small Lua script in Redis).</li>
+      </ol>
+      <p>For invalidation that can't be forgotten, I drive deletes from the database's change log: <strong>CDC</strong> (Debezium reading the binlog or WAL into Kafka) feeds an invalidator, so every committed write produces a delete, even writes from batch jobs that don't know the cache exists.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Draw now</b>The 4-lane sequence below, or just its last arrow: "SET old value after DEL".</li>
+        <li><b>Seniority signal</b>Knowing the stale-fill race exists, and that leases fix both it and the stampede.</li>
+        <li><b>Common mistake</b>"Delete the cache, then write the database": a read in between refills the old value.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="race-title">
+    <p class="sd-fig-title" id="race-title">The stale-fill race in cache-aside</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Sequence diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 720 300" role="img" aria-label="Sequence with four participants: reader A, writer B, the cache and the database. A gets a cache miss and reads version 1 from the database. B then updates the database to version 2 and deletes the cache key. A finally sets the cache to version 1, so the cache holds a stale value until its TTL expires.">
+      <g class="sd-svc" transform="translate(16 8)"><rect width="120" height="34" rx="6"/><text class="sd-t" x="60" y="22">Reader A</text></g>
+      <g class="sd-svc" transform="translate(196 8)"><rect width="120" height="34" rx="6"/><text class="sd-t" x="60" y="22">Writer B</text></g>
+      <g class="sd-cache" transform="translate(386 8)"><rect width="120" height="34" rx="6"/><text class="sd-t" x="60" y="22">Cache</text></g>
+      <g class="sd-store" transform="translate(576 4)"><path d="M0 8 V34 A60 8 0 0 0 120 34 V8"/><ellipse cx="60" cy="8" rx="60" ry="8"/><text class="sd-t" x="60" y="31">Database</text></g>
+      <line class="sd-lifeline" x1="76" y1="44" x2="76" y2="292"/>
+      <line class="sd-lifeline" x1="256" y1="44" x2="256" y2="292"/>
+      <line class="sd-lifeline" x1="446" y1="44" x2="446" y2="292"/>
+      <line class="sd-lifeline" x1="636" y1="46" x2="636" y2="292"/>
+      <path class="sd-arrow" d="M76 72 H446"/><text class="sd-elabel mid" x="300" y="66">GET k → miss</text>
+      <path class="sd-arrow" d="M76 104 H636"/><text class="sd-elabel mid" x="540" y="98">SELECT → v1</text>
+      <g class="sd-note" transform="translate(84 116)"><rect width="128" height="22" rx="3"/><text x="8" y="15">A pauses (GC, slow)</text></g>
+      <path class="sd-arrow" d="M256 162 H636"/><text class="sd-elabel mid" x="540" y="156">UPDATE k = v2</text>
+      <path class="sd-arrow" d="M256 194 H446"/><text class="sd-elabel mid" x="350" y="188">DEL k</text>
+      <path class="sd-arrow bad" d="M76 236 H446"/><text class="sd-elabel mid" x="300" y="230">SET k = v1 (stale!)</text>
+      <g class="sd-note" transform="translate(456 252)"><rect width="250" height="22" rx="3"/><text x="8" y="15">Fix: lease token, version check, short TTL</text></g>
+      <g class="sd-num" transform="translate(90 72)"><circle r="8"/><text>1</text></g>
+      <g class="sd-num" transform="translate(90 104)"><circle r="8"/><text>2</text></g>
+      <g class="sd-num" transform="translate(270 162)"><circle r="8"/><text>3</text></g>
+      <g class="sd-num" transform="translate(270 194)"><circle r="8"/><text>4</text></g>
+      <g class="sd-num" transform="translate(90 236)"><circle r="8"/><text>5</text></g>
+    </svg>
+    </div>
+    <figcaption>Steps 3 and 4 happen between A's read (2) and A's fill (5). With a lease, the DEL in step 4 voids A's token and the SET in step 5 is refused.</figcaption>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Eviction and TTL</h3>
+      <p>Eviction decides what goes when memory is full; TTL decides how stale data may get. <strong>LRU</strong> is the default and right for recency-driven workloads like sessions and feeds. <strong>LFU</strong> keeps a stable popular set and resists a one-off scan flushing it. In-process, I'd use Caffeine-style <strong>W-TinyLFU</strong>, which beats both on most real traces: it keeps a small frequency sketch and admits a new key only if it has been used more often than the key it would evict. Redis implements approximate LRU and LFU by sampling a few keys (5 by default) rather than keeping an exact list; I'd set <code>maxmemory-policy allkeys-lru</code> for a pure cache.</p>
+      <p>TTLs: as long as the business tolerates staleness, from seconds for prices to a day for profile data, and always with <strong>±10% jitter</strong>, so keys written together by a deploy or a backfill don't all expire in the same second.</p>
+
+      <h3>Stampede, cold start and hot keys</h3>
+      <ul>
+        <li><strong>Stampede</strong> (dog-piling): a popular key expires and 1,000 requests miss at once. Fixes: <strong>request coalescing</strong> (single flight: one load per key per node, others wait), a <strong>lease or lock</strong> across nodes, <strong>stale-while-revalidate</strong> (serve the old value while one request refreshes), and <strong>probabilistic early refresh</strong> (XFetch: each read rolls a die that is more likely to say "refresh now" the closer the key is to expiry and the slower it is to recompute, so one request refreshes it before everyone misses).</li>
+        <li><strong>Cold start</strong>: a new or flushed cluster sends every read to the database. Warm it from a key dump or by mirroring traffic, and bring nodes in gradually.</li>
+        <li><strong>Hot key</strong>: one Redis shard does about 100,000 ops a second; a key at 300,000 reads a second overwhelms it. Fixes: a small <strong>in-process L1 cache</strong> with a 1-5 second TTL in every app server; <strong>key replication</strong> (store <code>k#0</code>…<code>k#7</code> and read a random copy); read from replicas. Detect hot keys with LFU counters (<code>redis-cli --hotkeys</code>) or client-side sampling.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Stampede and hot key are the two production incidents every interviewer has lived through.</li>
+        <li><b>Seniority signal</b>Naming W-TinyLFU or Redis's sampled LRU; TTL jitter; a number for one shard's limit.</li>
+        <li><b>Common mistake</b>"Use a distributed lock for every miss." Coalesce per node first; a lock adds a hop to every miss.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="layers-title">
+    <p class="sd-fig-title" id="layers-title">Cache layers on a read, from the user inwards</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Cache layers diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 120" role="img" aria-label="A read passes through five layers, each tried only on a miss of the previous one: the browser cache, a CDN edge, an in-process L1 cache in the app server, a shared Redis L2 cache, and finally the database with its own buffer pool.">
+      <g class="sd-client" transform="translate(16 32)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Browser cache</text><text class="sd-ts" x="70" y="40">0 ms · max-age</text></g>
+      <g class="sd-ext" transform="translate(196 32)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">CDN edge</text><text class="sd-ts" x="70" y="40">5-30 ms · s-maxage</text></g>
+      <g class="sd-svc focal" transform="translate(376 32)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">In-process L1</text><text class="sd-ts" x="70" y="40">µs · 1-5 s TTL</text></g>
+      <g class="sd-cache" transform="translate(556 32)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Redis L2</text><text class="sd-ts" x="70" y="40">≈ 0.5 ms · shared</text></g>
+      <g class="sd-store" transform="translate(736 24)"><path d="M0 10 V62 A64 10 0 0 0 128 62 V10"/><ellipse cx="64" cy="10" rx="64" ry="10"/><text class="sd-t" x="64" y="40">Database</text><text class="sd-ts" x="64" y="56">1-10 ms</text></g>
+      <path class="sd-arrow" d="M156 58 H196"/><text class="sd-elabel mid" x="176" y="50">miss</text>
+      <path class="sd-arrow" d="M336 58 H376"/><text class="sd-elabel mid" x="356" y="50">miss</text>
+      <path class="sd-arrow" d="M516 58 H556"/><text class="sd-elabel mid" x="536" y="50">miss</text>
+      <path class="sd-arrow" d="M696 58 H736"/><text class="sd-elabel mid" x="716" y="50">miss</text>
+    </svg>
+    </div>
+    <figcaption>Each layer is tried only when the one before it misses. The accent marks the layer that absorbs hot keys.</figcaption>
+  </figure>
+</section>
+
+<!-- ===================== 3. IN A DESIGN ===================== -->
+<section class="phase" id="p-use" aria-labelledby="h-use">
+  <div class="phase-head"><span class="phase-tag">3 · When I'd use it in a design</span><h2 id="h-use">Sizing it, and the CDN</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I add a cache when the read QPS or the latency target says so, and I size it from the <strong>working set</strong>, not the total data. Then I say the hit rate I need, because it sets the database load: at 100,000 reads a second, a 95% hit rate leaves <strong>5,000</strong> reads a second for the database; 99% leaves <strong>1,000</strong>. That 4-point difference is a 5 × difference in database size.</p>
+      <p>For static and semi-static content, the first cache is the <strong>CDN</strong>:</p>
+      <ul>
+        <li><strong>Versioned assets</strong> (content hash in the file name): <code>Cache-Control: public, max-age=31536000, immutable</code>. A deploy changes the URL, so nothing needs purging.</li>
+        <li><strong>API responses that tolerate seconds of staleness</strong>: <code>s-maxage=30, stale-while-revalidate=30, stale-if-error=86400</code>. The CDN serves stale while it refreshes, and keeps serving if the origin is down.</li>
+        <li><strong>Purge by tag</strong> (surrogate keys) for content that changes, such as a product page; purges reach every edge in seconds.</li>
+        <li>An <strong>origin shield</strong>, one mid-tier cache in front of the origin, collapses misses from hundreds of edge locations into one request.</li>
+        <li>Never cache personalised responses publicly: <code>Cache-Control: private</code>, or vary on the right header.</li>
+      </ul>
+      <p>Where I don't cache: data that must be read-after-write correct, like a balance or stock count at checkout. Those read the database primary.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>The hit-rate-to-DB-load sentence turns "cache" into a sizing decision.</li>
+        <li><b>Draw now</b>CDN in front of the gateway, Redis beside the service, "95% hit → 5k/s to DB" on the arrow.</li>
+        <li><b>Seniority signal</b>Saying where you won't cache, and <code>stale-if-error</code> as a free availability win.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. COMPARE ===================== -->
+<section class="phase" id="p-compare" aria-labelledby="h-compare">
+  <div class="phase-head"><span class="phase-tag">4 · Compare</span><h2 id="h-compare">Side by side</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Write strategies. The accent row is the default for most read-heavy services.</caption>
+      <thead><tr><th scope="col">Strategy</th><th scope="col">Write path</th><th scope="col">Read after write</th><th scope="col">Main risk</th><th scope="col">Use for</th></tr></thead>
+      <tbody>
+        <tr class="pick"><th scope="row">Cache-aside</th><td>DB, then delete key</td><td><span class="mark meh">Miss, then fresh</span></td><td>Stale-fill race; stampede on hot misses</td><td>Most read-heavy data</td></tr>
+        <tr><th scope="row">Read-through</th><td>(reads only) cache loads from DB itself</td><td>Same as cache-aside</td><td>Cache layer becomes a dependency</td><td>When a library or DAX-style proxy owns loading</td></tr>
+        <tr><th scope="row">Write-through</th><td>Cache and DB, synchronously</td><td><span class="mark good">Fresh, warm</span></td><td>Slower writes; caches cold data</td><td>Read-soon-after-write data, small sets</td></tr>
+        <tr><th scope="row">Write-back</th><td>Cache now, DB later</td><td><span class="mark good">Fresh in cache</span></td><td><span class="mark bad">Data loss</span> if the cache dies</td><td>Counters, likes, metrics you can rebuild</td></tr>
+        <tr><th scope="row">Write-around</th><td>DB only</td><td><span class="mark meh">First read misses</span></td><td>Read-after-write latency</td><td>Write-once data: logs, uploads, archives</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Eviction policies.</caption>
+      <thead><tr><th scope="col">Policy</th><th scope="col">Evicts</th><th scope="col">Good at</th><th scope="col">Weak at</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">LRU</th><td>Least recently used</td><td>Recency: sessions, feeds</td><td>A one-off scan flushes the hot set</td></tr>
+        <tr><th scope="row">LFU</th><td>Least frequently used</td><td>Stable popular items</td><td>Old favourites linger; needs decay</td></tr>
+        <tr><th scope="row">W-TinyLFU</th><td>Admits only if more frequent than the victim</td><td><span class="mark good">Best hit rate</span> on most traces</td><td>In-process only (Caffeine, Ristretto)</td></tr>
+        <tr><th scope="row">FIFO / random</th><td>Oldest / any</td><td>Cheap, no bookkeeping</td><td>Lower hit rate</td></tr>
+        <tr><th scope="row">TTL only</th><td>Expired keys</td><td>Freshness bound</td><td>Not a memory policy on its own</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="beat">
+    <div class="say">
+      <p>If I had to pick one row: cache-aside with LRU, a jittered TTL and delete-on-write, and I'd change it only for a stated reason such as counters (write-back) or write-once data (write-around).</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Point at the accent row and say the one condition that would move you off it.</li>
+        <li><b>Seniority signal</b>Pairing each strategy with its failure: stale fill, slow writes, lost writes, first-read miss.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. IN CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · In code</span><h2 id="h-code">Cache-aside with coalescing, jitter and early refresh</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>If they ask me to write it, this is the core: an LRU, a TTL with jitter, single-flight loading, and XFetch early refresh. The demo sends 50 concurrent misses for one key and the database is called once. It also guards the stale-fill race from the diagram above with a per-key <strong>generation</strong>, the in-process version of a lease: <code>invalidate()</code> bumps it, and a load that started before the bump skips its cache fill. During an early refresh, other readers get the still-valid value at once instead of waiting.</p>
+      <p class="stage">On a whiteboard, write only single flight; the full file below adds LRU, TTL jitter, XFetch and the stale-fill guard. (21 lines to write; the demo only checks it.)</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard: <code>single_flight.py</code> · runnable</figcaption>
+        <pre><code>import threading
+from concurrent.futures import Future
+
+
+class SingleFlight:
+    """One load per key at a time; concurrent callers wait for the leader's result."""
+
+    def __init__(self) -&gt; None:
+        self._lock, self._calls = threading.Lock(), {}
+
+    def do(self, key, load):
+        with self._lock:
+            fut = self._calls.get(key)
+            leader = fut is None
+            if leader:
+                fut = self._calls[key] = Future()
+        if leader:
+            try:
+                fut.set_result(load())
+            except Exception as exc:
+                fut.set_exception(exc)
+            finally:
+                with self._lock:
+                    del self._calls[key]
+        return fut.result()
+
+
+if __name__ == "__main__":
+    import time
+    calls, sf = [], SingleFlight()
+    ts = [threading.Thread(target=sf.do, args=("k", lambda: calls.append(1) or time.sleep(0.05)))
+          for _ in range(20)]
+    for t in ts: t.start()
+    for t in ts: t.join()
+    assert len(calls) == 1</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>cache_aside.py · runnable: <code>python3 cache_aside.py</code></figcaption>
+        <pre><code>"""Cache-aside with the four details that matter in production:
+LRU eviction, TTL with jitter, request coalescing (single flight) and
+probabilistic early refresh (XFetch) so hot keys never expire all at once.
+Plus a per-key generation so an invalidation during a load stops the stale fill."""
+from __future__ import annotations
+
+import math
+import random
+import threading
+import time
+from collections import OrderedDict
+from concurrent.futures import Future
+from dataclasses import dataclass
+from typing import Callable, Generic, Hashable, TypeVar
+
+K = TypeVar("K", bound=Hashable)
+V = TypeVar("V")
+
+
+@dataclass
+class Entry(Generic[V]):
+    value: V
+    expires_at: float
+    compute_s: float          # how long the last recompute took (XFetch uses it)
+
+
+class LRUCache(Generic[K, V]):
+    """O(1) get/set; evicts the least recently used entry when full. Thread-safe."""
+
+    def __init__(self, capacity: int) -&gt; None:
+        self.capacity = capacity
+        self._data: OrderedDict[K, Entry[V]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: K) -&gt; Entry[V] | None:
+        with self._lock:
+            e = self._data.get(key)
+            if e is None:
+                return None
+            self._data.move_to_end(key)          # mark as most recently used
+            return e
+
+    def set(self, key: K, entry: Entry[V]) -&gt; None:
+        with self._lock:
+            self._data[key] = entry
+            self._data.move_to_end(key)
+            while len(self._data) &gt; self.capacity:
+                self._data.popitem(last=False)   # evict the LRU entry
+
+    def delete(self, key: K) -&gt; None:
+        with self._lock:
+            self._data.pop(key, None)
+
+    def __len__(self) -&gt; int:
+        return len(self._data)
+
+
+class CacheAside(Generic[K, V]):
+    def __init__(self, loader: Callable[[K], V], capacity: int = 10_000, ttl_s: float = 300,
+                 jitter: float = 0.1, beta: float = 1.0, clock: Callable[[], float] = time.monotonic,
+                 rng: random.Random | None = None) -&gt; None:
+        self.loader, self.ttl_s, self.jitter, self.beta = loader, ttl_s, jitter, beta
+        self.clock = clock
+        self.rng = rng or random.Random()
+        self.cache: LRUCache[K, V] = LRUCache(capacity)
+        self._inflight: dict[K, Future] = {}
+        self._gen: dict[K, int] = {}              # bumped by invalidate (Redis: a version/lease)
+        self._lock = threading.Lock()
+
+    def _ttl(self) -&gt; float:
+        # +-10% jitter: keys written together do not all expire in the same second
+        return self.ttl_s * (1 + self.rng.uniform(-self.jitter, self.jitter))
+
+    def _should_refresh_early(self, e: Entry[V]) -&gt; bool:
+        # XFetch: refresh before expiry with probability rising as expiry nears,
+        # weighted by recompute cost. -log(U) is an Exp(1) sample.
+        u = 1.0 - self.rng.random()               # in (0, 1], so log(u) is defined
+        return self.clock() - e.compute_s * self.beta * math.log(u) &gt;= e.expires_at
+
+    def get(self, key: K) -&gt; V:
+        e = self.cache.get(key)
+        if e is not None:
+            if not self._should_refresh_early(e):
+                return e.value
+            if self.clock() &lt; e.expires_at:       # early refresh: the value is still valid
+                with self._lock:
+                    refreshing = key in self._inflight
+                if refreshing:
+                    return e.value                # stale-while-revalidate: don't wait
+        return self._load_once(key)
+
+    def _load_once(self, key: K) -&gt; V:
+        with self._lock:
+            fut = self._inflight.get(key)
+            leader = fut is None
+            if leader:
+                fut = self._inflight[key] = Future()
+                gen = self._gen.get(key, 0)       # remember the generation we load for
+        if not leader:
+            return fut.result(timeout=2.0)        # followers wait for the leader's load
+        try:
+            start = self.clock()
+            value = self.loader(key)
+            took = self.clock() - start
+            with self._lock:                      # fill only if nobody invalidated meanwhile
+                if self._gen.get(key, 0) == gen:
+                    self.cache.set(key, Entry(value, self.clock() + self._ttl(), took))
+            fut.set_result(value)
+            return value
+        except BaseException as exc:
+            fut.set_exception(exc)
+            raise
+        finally:
+            with self._lock:
+                if self._inflight.get(key) is fut:
+                    del self._inflight[key]
+
+    def invalidate(self, key: K) -&gt; None:
+        """Call AFTER the database commit: delete, never update, the cached value.
+        Bumping the generation makes an in-flight load (which may have read the old row)
+        skip its cache fill, and new readers start a fresh load instead of joining it."""
+        with self._lock:
+            self._gen[key] = self._gen.get(key, 0) + 1
+            self._inflight.pop(key, None)
+            self.cache.delete(key)
+
+
+if __name__ == "__main__":
+    # 1. LRU eviction order
+    lru: LRUCache[str, int] = LRUCache(2)
+    lru.set("a", Entry(1, math.inf, 0))
+    lru.set("b", Entry(2, math.inf, 0))
+    lru.get("a")                                  # a is now most recent
+    lru.set("c", Entry(3, math.inf, 0))           # evicts b
+    assert lru.get("b") is None and lru.get("a") is not None
+
+    # 2. Stampede: 50 threads miss the same key at once; the database is hit once.
+    db_calls = 0
+    calls_lock = threading.Lock()
+
+    def slow_db(key: str) -&gt; str:
+        global db_calls
+        with calls_lock:
+            db_calls += 1
+        time.sleep(0.05)                          # a 50 ms query
+        return f"row:{key}"
+
+    ca: CacheAside[str, str] = CacheAside(slow_db, ttl_s=60, rng=random.Random(1))
+    barrier = threading.Barrier(50)
+    results: list[str] = []
+
+    def reader() -&gt; None:
+        barrier.wait()
+        results.append(ca.get("user:42"))
+
+    ts = [threading.Thread(target=reader) for _ in range(50)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert results == ["row:user:42"] * 50
+    assert db_calls == 1, db_calls
+    print("50 concurrent misses -&gt; database calls:", db_calls)
+
+    # 3. TTL jitter spreads expiry over +-10%
+    ttls = [ca._ttl() for _ in range(1000)]
+    assert 54 &lt;= min(ttls) and max(ttls) &lt;= 66 and max(ttls) - min(ttls) &gt; 10
+
+    # 4. XFetch: far from expiry almost never refreshes; at expiry always does.
+    now = [1000.0]
+    xf: CacheAside[str, str] = CacheAside(slow_db, clock=lambda: now[0], rng=random.Random(2))
+    e = Entry("v", expires_at=1300.0, compute_s=0.05)
+    early = sum(xf._should_refresh_early(e) for _ in range(10_000))
+    now[0] = 1299.99
+    near = sum(xf._should_refresh_early(e) for _ in range(10_000))
+    assert early == 0 and near &gt; 5_000, (early, near)
+    print(f"XFetch refreshes: 300 s before expiry {early}/10000, 10 ms before {near}/10000")
+
+    # 5. Invalidate after write: the next read reloads.
+    ca.invalidate("user:42")
+    ca.get("user:42")
+    assert db_calls == 2
+
+    # 6. Stale-fill race: the loader reads v1, a write commits v2 and invalidates,
+    #    then the slow load finishes. Without the generation check v1 would be cached.
+    db = {"k": "v1"}
+    read_done, release = threading.Event(), threading.Event()
+
+    def racy_loader(key: str) -&gt; str:
+        v = db[key]                               # reads the OLD row ...
+        read_done.set()
+        release.wait()                            # ... then is slow to return
+        return v
+
+    rc: CacheAside[str, str] = CacheAside(racy_loader, rng=random.Random(3))
+    t = threading.Thread(target=rc.get, args=("k",))
+    t.start()
+    read_done.wait()
+    db["k"] = "v2"                                # the write commits
+    rc.invalidate("k")                            # ... and invalidates after the commit
+    release.set()
+    t.join()
+    assert rc.cache.get("k") is None              # the stale v1 was NOT written back
+    read_done.clear()
+    release.set()
+    assert rc.get("k") == "v2"
+
+    # 7. Early refresh in flight: other readers get the still-valid value at once.
+    clk = [0.0]
+    gate = threading.Event()
+
+    def gated(key: str) -&gt; str:
+        gate.wait()
+        return "fresh"
+
+    sw: CacheAside[str, str] = CacheAside(gated, clock=lambda: clk[0], beta=1e9, rng=random.Random(4))
+    sw.cache.set("h", Entry("old", expires_at=100.0, compute_s=1.0))   # beta huge: always refresh early
+    leader = threading.Thread(target=sw.get, args=("h",))
+    leader.start()
+    while "h" not in sw._inflight:
+        time.sleep(0.001)
+    assert sw.get("h") == "old"                   # follower did not block on the leader
+    gate.set()
+    leader.join()
+    assert sw.cache.get("h").value == "fresh"
+    print("ok")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Single flight is 15 lines; writing it shows you've fixed a stampede, not read about one.</li>
+        <li><b>Also mention</b>Coalescing is per process. Across 30 nodes the database still sees up to 30 loads; a lease in Redis cuts that to one.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Redis goes down. What happens to the database?</summary><div class="ans"><p>With cache-aside, every read becomes a database read, so load jumps by 1 ÷ (miss rate): at a 95% hit rate that's 20 times. I protect it three ways: Redis with replicas and automatic failover, so an outage is seconds; the in-process L1 keeps hot keys served; and a concurrency limit in front of the database, so excess requests fail fast instead of taking the database down too.</p></div></details>
+    <details><summary>Redis or Memcached?</summary><div class="ans"><p>Memcached is a simple, multi-threaded key-value cache that scales well per node. Redis adds data structures (sorted sets, hashes, streams), persistence, replication and Lua scripts, which I usually want for leaderboards, rate limiters and versioned writes. For a plain object cache either works; I default to Redis because the team already runs it for other things.</p></div></details>
+    <details><summary>How do you cache a paginated or filtered list?</summary><div class="ans"><p>I cache the list of IDs, not the full objects: key <code>feed:user:42:page:1</code> holds 20 IDs with a short TTL, and the objects are fetched with a multi-get from the per-object cache. An object change then invalidates one key, not every list that contains it.</p></div></details>
+    <details><summary>Can the cache and database ever be fully consistent?</summary><div class="ans"><p>Not cheaply. Two separate systems without a shared transaction always have a window. I make the window small and bounded: delete after commit, CDC as a backstop, a TTL as the last resort, and versioned writes or leases to stop stale fills. Anything that must be exact reads the primary.</p></div></details>
+    <details><summary>What's negative caching?</summary><div class="ans"><p>Caching "not found" for a short TTL, say 60 seconds. Without it, requests for missing keys, from scanners or deleted items, always reach the database. It must be short, and a create must delete the negative entry.</p></div></details>
+    <details><summary>How big should a Redis node be?</summary><div class="ans"><p>Typically tens of GB per node, sharded with Redis Cluster's 16,384 slots. Very large nodes make failover and full resyncs slow, and a single thread per shard limits throughput to about 100,000 simple ops a second, so I'd rather run more medium nodes than a few huge ones.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"Add a cache to make it fast."</p><p class="yes">"Cache-aside in Redis for the 50 GB working set; at a 95% hit rate the database sees 5,000 of 100,000 reads a second."</p></li>
+    <li><p class="no">"On update, we update the cache too."</p><p class="yes">"On update, I commit to the database and delete the key, so concurrent writers can't leave the cache in the wrong order."</p></li>
+    <li><p class="no">"Write-back is faster, let's use it."</p><p class="yes">"Write-back only for counters I can rebuild; a cache crash loses the unflushed writes."</p></li>
+    <li><p class="no">"Set a TTL of one hour."</p><p class="yes">"One hour plus or minus 10% jitter, so a backfill doesn't make a million keys expire in the same second."</p></li>
+    <li><p class="no">"Redis can handle hot keys."</p><p class="yes">"One shard does about 100k ops a second, so a viral key gets a 2-second in-process cache and, if needed, 8 replicated copies."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Cache-aside is the default: read the cache, fill on miss, and on write commit to the database then delete the key.</li>
+      <li>Write-through keeps the cache warm at the cost of slower writes; write-back is fastest but loses unflushed writes; write-around suits write-once data.</li>
+      <li>LRU by default, LFU or W-TinyLFU for a stable hot set, and every TTL gets about 10% jitter.</li>
+      <li>Stampedes are fixed with coalescing, leases and early refresh; hot keys with an in-process L1 and replicated keys.</li>
+      <li>The CDN is the first cache: immutable versioned assets, stale-while-revalidate for APIs, tag purges and an origin shield.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="back-of-envelope.html"><small>← Previous</small><span class="title">Back-of-envelope estimation</span></a>
+  <a class="next" href="databases.html"><small>Next →</small><span class="title">Databases: SQL vs NoSQL</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

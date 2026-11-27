@@ -1,0 +1,908 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Convolution &amp; pooling · Visual DL notes</title>
+<meta name="description" content="How a convolution slides a small filter over an image, what padding, stride and dilation do to the output size, and how pooling and transposed convolution shrink and grow feature maps.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+  .formula-map > li { min-width: 0; }   /* long formulas scroll inside their card on phones */
+  .stepbox { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--paper); font-family: var(--mono); font-size: 0.84rem; color: var(--ink); min-height: 2.6em; overflow-wrap: anywhere; }
+  .stepbox .lbl { display: block; font-family: var(--sans); font-size: 0.78rem; font-weight: 600; color: var(--muted); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="index.html" aria-current="page">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Deep learning &amp; generative AI</a></li>
+    <li aria-current="page">Convolution &amp; pooling</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Deep learning · Topic 7 of 17 · Vision: convolutional networks</p>
+  <h1>Convolution, padding, stride &amp; pooling</h1>
+  <p class="big-idea">Instead of wiring every pixel to every neuron, a convolutional network <em>slides one small learned filter over the whole image</em>. Few weights, neighbours stay neighbours, and a pattern is found wherever it appears.</p>
+  <div class="hero-meta"><span>About 30 minutes</span><span>Needs: neurons and weighted sums (topic 1)</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>You search a big photo for birds using a small magnifying glass with a "beak detector" etched on it. You slide the glass across the photo, a little at a time. Wherever the view under the glass matches the pattern, you write down a high score. You use the same glass everywhere, because a beak is a beak wherever it appears.</p>
+  </div>
+  <p>A <span class="t">convolutional neural network (CNN)</span> is built for grid data like images. A plain MLP has four problems with images: flattening loses which pixels are neighbours; a 256×256 image has 65,536 pixels, and wiring each one to each of 65,536 hidden neurons needs 65,536<sup>2</sup> ≈ 4.3 billion weights; a cat learned in one corner is not recognised in another; and local patterns are not emphasised.</p>
+  <ul>
+    <li>The <strong>magnifying glass</strong> is a <span class="t">kernel</span> or <span class="t">filter</span>: a small grid of learned weights, for example 3×3.</li>
+    <li>Looking only through the glass is <span class="t">local connectivity</span>: each output sees a small patch, its <span class="t">receptive field</span>.</li>
+    <li>Using <strong>the same glass everywhere</strong> is <span class="t">weight sharing</span>.</li>
+    <li>The page of scores is the <span class="t">feature map</span>: high values mean "the pattern is here".</li>
+    <li>Glasses stacked in layers build a <span class="t">hierarchy</span>: edges and colours first, then textures and parts, then whole objects.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Slide a kernel over an image</h3>
+    <p>Left: the input (grey ring = zero padding). The orange frame is the kernel; small numbers in its corners are its weights. Right: the output feature map (red = positive, blue = negative). Step through, or click any output cell.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="Input grid with a sliding kernel window and the resulting output feature map."></svg>
+  </div>
+  <div class="stepbox" aria-live="polite"><span class="lbl">Multiply and add for the highlighted output cell</span><span id="v1-sum"></span></div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v1-img-label">Input</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-img-label">
+        <input type="radio" name="v1-img" id="v1-img-note" value="note" checked><label for="v1-img-note">Example 4×4</label>
+        <input type="radio" name="v1-img" id="v1-img-sq" value="square"><label for="v1-img-sq">Square 8×8</label>
+      </div>
+    </div>
+    <div class="control">
+      <span class="label" id="v1-k-label">Kernel</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-k-label">
+        <input type="radio" name="v1-k" id="v1-k-v" value="vedge" checked><label for="v1-k-v">Vertical edge</label>
+        <input type="radio" name="v1-k" id="v1-k-h" value="hedge"><label for="v1-k-h">Horizontal edge</label>
+        <input type="radio" name="v1-k" id="v1-k-b" value="blur"><label for="v1-k-b">Blur</label>
+        <input type="radio" name="v1-k" id="v1-k-s" value="sharpen"><label for="v1-k-s">Sharpen</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v1-P">Padding <span class="m"><i>P</i></span></label>
+      <input type="range" id="v1-P" min="0" max="2" step="1" value="0">
+      <output id="v1-P-out" for="v1-P"></output>
+    </div>
+    <div class="control grow">
+      <label for="v1-S">Stride <span class="m"><i>S</i></span></label>
+      <input type="range" id="v1-S" min="1" max="3" step="1" value="1">
+      <output id="v1-S-out" for="v1-S"></output>
+    </div>
+    <div class="control grow">
+      <label for="v1-D">Dilation <span class="m"><i>d</i></span></label>
+      <input type="range" id="v1-D" min="1" max="2" step="1" value="1">
+      <output id="v1-D-out" for="v1-D"></output>
+    </div>
+    <div class="btn-row">
+      <button class="btn" type="button" id="v1-step">Step</button>
+      <button class="btn primary" type="button" id="v1-run">Run</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Input W, kernel K</span><span class="v" id="v1-wk">0</span></div>
+    <div class="readout"><span class="k">Effective K = d(K − 1) + 1</span><span class="v" id="v1-keff">0</span></div>
+    <div class="readout accent"><span class="k">Output O = ⌊(W − K + 2P)/S⌋ + 1</span><span class="v" id="v1-O">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Worked example.</strong> 4×4 input, vertical-edge kernel, no padding, stride 1. Output 2×2 = [[0, 2], [−1, −1]]. Step through the four cells and check each sum.</span><button class="btn small" type="button" data-try="note">Set it up</button></li>
+    <li><span><strong>Find the edges.</strong> The 8×8 square with the vertical-edge kernel. The left edge lights up one colour, the right edge the other. The flat inside scores 0.</span><button class="btn small" type="button" data-try="edge">Set it up</button></li>
+    <li><span><strong>"Same" padding.</strong> 8×8, <i>P</i> = 1. The output stays 8×8, because <i>P</i> = (<i>K</i> − 1)/2 = 1 for a 3×3 kernel.</span><button class="btn small" type="button" data-try="same">Set it up</button></li>
+    <li><span><strong>Stride 2.</strong> The kernel jumps two pixels at a time: (8 − 3 + 0)/2 rounds down to 2, plus 1, gives a 3×3 output. Stride roughly halves the size.</span><button class="btn small" type="button" data-try="stride">Set it up</button></li>
+    <li><span><strong>Dilation.</strong> <i>d</i> = 2 spreads the 9 taps over a 5×5 area: wider view, still only 9 weights. Output (8 − 5) + 1 = 4.</span><button class="btn small" type="button" data-try="dil">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> no bias. As in deep learning libraries, the kernel is not flipped (strictly this is <span class="t">cross-correlation</span>; it does not matter because the weights are learned). Blur = all weights 1/9; sharpen = 5 in the centre, −1 above, below, left and right.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Place the kernel.</strong> Put the 3×3 grid of weights over a 3×3 patch of the image.</li>
+    <li><strong>Multiply and add.</strong> Multiply each weight by the pixel under it and add the nine products (plus a bias). That one number goes into the output.</li>
+    <li><strong>Slide.</strong> Move the kernel by the <span class="t">stride</span> <i>S</i> and repeat, row by row.</li>
+    <li><strong>Pad if you want to keep the size.</strong> <span class="t">Padding</span> <i>P</i> adds rings of zeros around the input. "<span class="t">Valid</span>" means no padding, so the output shrinks. "<span class="t">Same</span>" pads so the output size equals the input size; with stride 1 and odd <i>K</i> that needs <i>P</i> = (<i>K</i> − 1)/2.</li>
+    <li><strong>Spread the taps if you want a wider view.</strong> <span class="t">Dilation</span> <i>d</i> leaves gaps between the taps. A 3×3 kernel with <i>d</i> = 2 covers 5×5 with only 9 weights.</li>
+  </ol>
+  <p>Kernels in a CNN start random and are <strong>learned by backpropagation</strong>, unlike hand-designed filters such as the Sobel edge filter. The same pattern-finder runs everywhere, so a CNN has a strong <span class="t">inductive bias</span>: a built-in assumption that nearby pixels are related and that a pattern can appear anywhere. In one textbook comparison on a small digit task, a conv net with 2,050 parameters generalised well, while a fully connected net with 150,185 parameters reached zero training error but much higher test error.</p>
+  <h3>Equivariance and invariance</h3>
+  <ul>
+    <li><span class="t">Equivariance</span>: shift the input and the output shifts the same way, <span class="m"><i>f</i>(<i>t</i>(<i>x</i>)) = <i>t</i>(<i>f</i>(<i>x</i>))</span>. Convolution is translation-equivariant: move the cat and its feature map moves with it. Segmentation needs this.</li>
+    <li><span class="t">Invariance</span>: shift the input and the output does not change, <span class="m"><i>f</i>(<i>t</i>(<i>x</i>)) = <i>f</i>(<i>x</i>)</span>. Pooling and global averaging give approximate invariance. Classification needs this.</li>
+  </ul>
+  <h3>Colour images and many filters</h3>
+  <p>A colour image has 3 channels (red, green, blue), so each filter is 3-D: <i>K</i> × <i>K</i> × <i>C</i><sub>in</sub>. Each slice is applied to its own channel and everything is summed into one 2-D map, plus one bias. So <strong>one filter makes one output channel</strong>, however many input channels there are. Back to the magnifying glass: it is now a thick stack of 3 glasses, one per colour, and their three scores are added into one. Use <i>C</i><sub>out</sub> filters for <i>C</i><sub>out</sub> output channels.</p>
+  <figure class="fig">
+    <svg id="ch-svg" viewBox="0 0 640 200" role="img" aria-label="A 3-channel input and one 3-by-3-by-3 filter produce one output channel. Several filters produce several output channels."></svg>
+    <figcaption>One filter spans every input channel and produces one feature map. Four filters produce four feature maps (four output channels).</figcaption>
+  </figure>
+</section>
+
+<!-- ============ VIZ 2 ============ -->
+<section class="story" aria-labelledby="s-pool">
+  <h2 id="s-pool"><span class="num">03</span>Pooling and upsampling</h2>
+  <p><span class="t">Pooling</span> summarises each small window with one number, shrinking the feature map. <span class="t">Max pooling</span> keeps the largest value ("is the feature present anywhere here?"). <span class="t">Average pooling</span> keeps the mean. Pooling has <strong>no learnable parameters</strong>, only a window size and a stride. Going the other way, a <span class="t">transposed convolution</span> grows a small map into a bigger one.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Shrink with pooling, grow with a transposed convolution</h3>
+    <p>Click an output cell to see which input cells made it. In transposed mode, click an input cell to see the copy of the kernel it stamps onto the output.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Input grid and output grid for pooling or transposed convolution, with the selected window highlighted."></svg>
+  </div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-m-label">Operation</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-m-label">
+        <input type="radio" name="v2-m" id="v2-m-max" value="max" checked><label for="v2-m-max">Max pool 2×2</label>
+        <input type="radio" name="v2-m" id="v2-m-avg" value="avg"><label for="v2-m-avg">Average pool 2×2</label>
+        <input type="radio" name="v2-m" id="v2-m-tr" value="tr"><label for="v2-m-tr">Transposed conv</label>
+      </div>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Input size</span><span class="v" id="v2-in">0</span></div>
+    <div class="readout accent"><span class="k">Output size</span><span class="v" id="v2-out">0</span></div>
+    <div class="readout"><span class="k">Learnable weights</span><span class="v" id="v2-w">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Max pooling.</strong> The same 4×4 input, 2×2 windows, stride 2 → [[2, 3], [2, 2]]. Click the top-right output: its window is {0, 1, 3, 1}, and the max is 3.</span><button class="btn small" type="button" data-try2="max">Set it up</button></li>
+    <li><span><strong>Average pooling.</strong> Same windows, means instead: [[1.0, 1.25], [1.0, 0.75]].</span><button class="btn small" type="button" data-try2="avg">Set it up</button></li>
+    <li><span><strong>Stamping.</strong> A 2×2 input, a 3×3 kernel of ones, stride 2. Each input value stamps a 3×3 copy; overlapping stamps add. Output (2 − 1)·2 − 0 + 3 = 5, so 5×5.</span><button class="btn small" type="button" data-try2="tr">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Transposed setup:</strong> input [[1, 2], [3, 1]], kernel all ones (3×3), stride 2, no padding. Its output size rule is <i>O</i> = (<i>W</i> − 1)·<i>S</i> − 2<i>P</i> + <i>K</i>: the conv size formula run backwards.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-pool2">
+  <h2 id="s-pool2"><span class="num">04</span>More about pooling, upsampling and special convolutions</h2>
+  <ul>
+    <li>Pooling's effects: smaller maps (less compute later), robustness to small shifts, and a larger receptive field. <code>MaxPool2d(2, 2)</code> halves height and width. AlexNet used <span class="t">overlapping pooling</span> (3×3 windows, stride 2).</li>
+    <li>A stride-2 convolution can replace pooling, and sometimes works better ("all-convolutional" networks).</li>
+    <li><span class="t">Global Average Pooling (GAP)</span> averages each whole channel to one number: 7×7×1024 becomes a 1024-vector. It has zero parameters (a dense layer 7·7·1024 → 1024 would need 51,380,224 weights, about 51M), works for any image size, and overfits less.</li>
+  </ul>
+  <h3>The 1×1 convolution</h3>
+  <ul>
+    <li><span class="t">1×1 convolution</span>: looks at one pixel but across <strong>all channels</strong>, a weighted mix of the channels at that spot, like a tiny dense layer at every position. It cheaply reduces channels before an expensive 3×3 or 5×5 conv (a <span class="t">bottleneck</span>) or expands them, and adds non-linearity with the following ReLU. Parameters = <i>C</i><sub>in</sub> × <i>C</i><sub>out</sub> (+ <i>C</i><sub>out</sub> biases). Used in Network-in-Network, Inception and ResNet.</li>
+  </ul>
+  <details class="more">
+  <summary>Extra: special pooling, upsampling and cheaper convolutions (skip on first read)</summary>
+  <ul>
+    <li><span class="t">Stochastic pooling</span> picks a value at random, with probability proportional to its size. Values 1.6 and 2.4 get probabilities 1.6/4 = 0.4 and 2.4/4 = 0.6. It acts as a regularizer.</li>
+    <li>Upsampling for segmentation and decoders: <span class="t">nearest neighbour</span> (copy each value into a 2×2 block), <span class="t">max-unpooling</span> (put each value back where the max was, zeros elsewhere, using remembered "switches"), <span class="t">bilinear interpolation</span> (smooth blending), and the learnable transposed convolution. With <i>W</i> = 4, <i>K</i> = 4, <i>S</i> = 2, <i>P</i> = 1, the output is (4 − 1)·2 − 2 + 4 = 8: the standard "double the resolution" layer.</li>
+  </ul>
+  <h3>Cheaper convolutions</h3>
+  <ul>
+    <li><span class="t">Spatially separable convolution</span>: some <i>K</i>×<i>K</i> kernels equal a <i>K</i>×1 column times a 1×<i>K</i> row, so two thin convs replace one square one (2<i>K</i> weights instead of <i>K</i><sup>2</sup>). The Sobel filter [[−1, 0, 1], [−2, 0, 2], [−1, 0, 1]] = [1, 2, 1]<sup>T</sup> × [−1, 0, 1]: 6 weights instead of 9. Only "rank-1" kernels split exactly: kernels that are a column times a row.</li>
+    <li><span class="t">Depthwise separable convolution</span>: split the two jobs of a conv. <strong>Depthwise</strong>: one <i>K</i>×<i>K</i> filter per input channel, no mixing. <strong>Pointwise</strong>: a 1×1 conv that mixes channels into <i>C</i><sub>out</sub> outputs. The building block of MobileNet.</li>
+    <li><span class="t">Group convolution</span>: split the input channels into <i>g</i> groups and convolve each separately; parameters drop by a factor of <i>g</i>. AlexNet did this by necessity across 2 GPUs; ResNeXt does it on purpose. Depthwise is the extreme case <i>g</i> = <i>C</i><sub>in</sub>. With <i>C</i><sub>in</sub> = <i>C</i><sub>out</sub> = 64 and <i>K</i> = 3: 36,864 weights normally, 9,216 with <i>g</i> = 4.</li>
+  </ul>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Input 12×12×3 → output 8×8×256, 5×5 kernels</th><th class="num">Parameters</th><th class="num">Multiplications</th></tr></thead>
+      <tbody>
+        <tr><td>Standard conv: 256 filters of 5×5×3</td><td class="num">19,200</td><td class="num">1,228,800</td></tr>
+        <tr><td>Depthwise: 3 filters of 5×5×1</td><td class="num">75</td><td class="num">4,800</td></tr>
+        <tr><td>Pointwise: 256 filters of 1×1×3</td><td class="num">768</td><td class="num">49,152</td></tr>
+        <tr><td><strong>Depthwise separable total</strong></td><td class="num">843</td><td class="num">53,952</td></tr>
+      </tbody>
+      <caption>About 23 times cheaper: 1,228,800 / 53,952 ≈ 23, matching 1/(1/<i>C</i><sub>out</sub> + 1/<i>K</i><sup>2</sup>) = 1/(1/256 + 1/25). Biases ignored.</caption>
+    </table>
+  </div>
+  <p>A 1×1 bottleneck saves similar amounts. Input 28×28×256 to a 5×5 conv with 32 outputs: 160,563,200 multiplications directly. First squeeze to 16 channels with a 1×1 conv (3,211,264), then the 5×5 conv 16 → 32 (10,035,200): 13,246,464 in total, about 12 times cheaper.</p>
+  </details>
+</section>
+
+<section class="story" aria-labelledby="s-whole">
+  <h2 id="s-whole"><span class="num">05</span>A whole CNN, and how far each unit sees</h2>
+  <p>A CNN repeats [Conv → ReLU → (Pool)], then <span class="t">Flatten</span>s (only a reshape, for example 7×7×512 → 25,088 numbers, no parameters), then a fully connected "head" and a softmax. A common rule: <strong>each time the map halves, double the channels</strong> (32 → 64 → 128 channels while the map goes 32 → 16 → 8).</p>
+  <p>The receptive field grows with depth: each stride-1 <i>K</i>×<i>K</i> layer adds <i>K</i> − 1 pixels. Three 3×3 convs see 1 → 3 → 5 → 7 pixels. Conv 3×3, then MaxPool 2×2 (stride 2), then Conv 3×3: 3, then 4, then 4 + 2 × 2 = 8. The pool's stride doubles how much every later layer adds. Deep units see large regions (eye + nose → face).</p>
+  <p>Any convolution can be written as one big, mostly-zero matrix multiplying the flattened input, with shifted copies of the kernel in its rows. Convolution is <strong>many-to-one</strong> (a 3×3 patch → 1 value). Multiplying by the transposed matrix gives <strong>one-to-many</strong>: that is where the name "transposed convolution" comes from.</p>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">06</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>CNN</dt><dd>A network that slides small learned filters over grid data such as images.</dd></div>
+    <div><dt>Kernel / filter (K)</dt><dd>A small grid of learned weights, for example 3×3.</dd></div>
+    <div><dt>Feature map</dt><dd>The output grid of one filter; high values mean "the pattern is here".</dd></div>
+    <div><dt>Local connectivity</dt><dd>Each output looks only at a small patch.</dd></div>
+    <div><dt>Weight sharing</dt><dd>The same filter is used at every position.</dd></div>
+    <div><dt>Receptive field</dt><dd>The region of the original image that can affect a unit; grows with depth.</dd></div>
+    <div><dt>Hierarchy</dt><dd>Edges → textures and parts → objects, layer by layer.</dd></div>
+    <div><dt>Inductive bias</dt><dd>A built-in assumption (nearby pixels relate; patterns can appear anywhere).</dd></div>
+    <div><dt>Cross-correlation</dt><dd>Convolution without flipping the kernel; what deep learning calls convolution.</dd></div>
+    <div><dt>Padding (P)</dt><dd>Rings of zeros around the input. Valid = none; same = keep the size.</dd></div>
+    <div><dt>Stride (S)</dt><dd>How many pixels the kernel jumps each step.</dd></div>
+    <div><dt>Dilation (d)</dt><dd>Gaps between kernel taps; effective size d(K − 1) + 1.</dd></div>
+    <div><dt>Equivariance / invariance</dt><dd>Output shifts with the input / output does not change.</dd></div>
+    <div><dt>Channels (C<sub>in</sub>, C<sub>out</sub>)</dt><dd>Stacked maps (RGB = 3). One filter spans all input channels and gives one output channel.</dd></div>
+    <div><dt>Pooling: max / average</dt><dd>Summarise each window by its largest value / its mean. No parameters.</dd></div>
+    <div><dt>Overlapping / stochastic pooling</dt><dd>Windows larger than the stride / pick a value at random in proportion to its size.</dd></div>
+    <div><dt>Global Average Pooling</dt><dd>Average each channel to one number; replaces big dense heads.</dd></div>
+    <div><dt>Flatten</dt><dd>Reshape a map into a vector; no parameters.</dd></div>
+    <div><dt>1×1 convolution, bottleneck</dt><dd>Mix channels at each pixel; used to cut channels before costly convs.</dd></div>
+    <div><dt>Spatially separable conv</dt><dd>A K×1 then a 1×K conv instead of K×K (rank-1 kernels only).</dd></div>
+    <div><dt>Depthwise separable conv</dt><dd>Depthwise K×K per channel + pointwise 1×1; cost ratio 1/C<sub>out</sub> + 1/K².</dd></div>
+    <div><dt>Group convolution (g)</dt><dd>Convolve channel groups separately; g times fewer weights.</dd></div>
+    <div><dt>Upsampling</dt><dd>Nearest neighbour, max-unpooling, bilinear, or learnable transposed conv.</dd></div>
+    <div><dt>Transposed convolution</dt><dd>Each input value stamps a scaled copy of the kernel; overlaps add.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">07</span>The maths, gently</h2>
+  <h3>The operation</h3>
+  <div class="math">(<i>I</i> * <i>K</i>)(<i>i</i>, <i>j</i>) = Σ<sub><i>m</i></sub> Σ<sub><i>n</i></sub> <i>I</i>(<i>i</i> + <i>m</i>, <i>j</i> + <i>n</i>) · <i>K</i>(<i>m</i>, <i>n</i>)</div>
+  <dl class="where">
+    <div><dt><i>I</i></dt><dd>the input image</dd></div>
+    <div><dt><i>K</i></dt><dd>the kernel</dd></div>
+    <div><dt>(<i>i</i>, <i>j</i>)</dt><dd>the output position (row, column)</dd></div>
+    <div><dt>(<i>m</i>, <i>n</i>)</dt><dd>runs over the kernel's rows and columns</dd></div>
+  </dl>
+  <p>Worked example: <i>I</i> = [[1, 2, 0, 1], [0, 1, 3, 1], [2, 1, 0, 0], [1, 0, 1, 2]] with the vertical-edge kernel (left column +1, right column −1). Out(0, 0) = (1 + 0 + 2) − (0 + 3 + 0) = 0. Out(0, 1) = (2 + 1 + 1) − (1 + 1 + 0) = 2. Out(1, 0) = (0 + 2 + 1) − (3 + 0 + 1) = −1. Out(1, 1) = (1 + 1 + 0) − (1 + 0 + 2) = −1.</p>
+
+  <h3>Output size</h3>
+  <div class="math"><i>O</i> = ⌊(<i>W</i> − <i>K</i> + 2<i>P</i>) / <i>S</i>⌋ + 1</div>
+  <dl class="where">
+    <div><dt><i>W</i></dt><dd>input width (or height)</dd></div>
+    <div><dt><i>K</i></dt><dd>kernel size; with dilation use <i>d</i>(<i>K</i> − 1) + 1</dd></div>
+    <div><dt><i>P</i></dt><dd>padding per side</dd></div>
+    <div><dt><i>S</i></dt><dd>stride</dd></div>
+    <div><dt>⌊ ⌋</dt><dd>round down</dd></div>
+  </dl>
+  <p>Why: after padding the input is <i>W</i> + 2<i>P</i> wide. The kernel's left edge can sit at 0, <i>S</i>, 2<i>S</i>, … up to <i>W</i> + 2<i>P</i> − <i>K</i>. Counting those positions gives the formula. Pooling uses the same formula.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Case</th><th>Working</th><th class="num">O</th></tr></thead>
+      <tbody>
+        <tr><td>5×5, K = 3, P = 0, S = 1</td><td>(5 − 3)/1 + 1</td><td class="num">3</td></tr>
+        <tr><td>same, S = 2</td><td>⌊2/2⌋ + 1</td><td class="num">2</td></tr>
+        <tr><td>same, P = 1, S = 1</td><td>(5 − 3 + 2)/1 + 1</td><td class="num">5</td></tr>
+      </tbody>
+      <caption>A 32×32 input with K = 3, P = 1 stays 32; three 2×2 pools then give 16 → 8 → 4.</caption>
+    </table>
+  </div>
+  <details class="more">
+  <summary>Extra: output sizes through real networks</summary>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Case</th><th>Working</th><th class="num">O</th></tr></thead>
+      <tbody>
+        <tr><td>AlexNet layer 1: 227, K = 11, S = 4</td><td>216/4 + 1</td><td class="num">55</td></tr>
+        <tr><td>CIFAR 32: K5 → pool 2 → K5 → pool 2</td><td>32 → 28 → 14 → 10 → 5; 32 channels × 5 × 5 = 800</td><td class="num">5</td></tr>
+        <tr><td>MNIST 28: K5 → pool 2 → K5 → MaxPool(2, stride 1)</td><td>28 → 24 → 12 → 8 → (8 − 2)/1 + 1; 64 × 7 × 7 = 3,136</td><td class="num">7</td></tr>
+      </tbody>
+    </table>
+  </div>
+  </details>
+
+  <h3>Counting parameters</h3>
+  <div class="math left">Conv layer:&nbsp; <i>C</i><sub>out</sub> × (<i>C</i><sub>in</sub> × <i>K</i> × <i>K</i> + 1)<br>Linear layer:&nbsp; in × out + out<br>BatchNorm:&nbsp; 2 × <i>C</i>;&nbsp;&nbsp; Pool, ReLU, Flatten, Dropout:&nbsp; 0<br>Multiplications ≈ <i>H</i><sub>out</sub> × <i>W</i><sub>out</sub> × <i>C</i><sub>out</sub> × <i>C</i><sub>in</sub> × <i>K</i><sup>2</sup></div>
+  <dl class="where">
+    <div><dt>+ 1</dt><dd>each filter's bias</dd></div>
+    <div><dt><i>H</i><sub>out</sub>, <i>W</i><sub>out</sub></dt><dd>the output's height and width</dd></div>
+  </dl>
+  <p>The parameter count does not depend on the image size (weight sharing); the multiplication count does. Conv2d(3, 16, 3) = 16 × 28 = 448. Conv2d(16, 32, 3) = 32 × 145 = 4,640. Conv2d(32, 64, 3) = 64 × 289 = 18,496. Conv2d(64, 128, 3) = 128 × 577 = 73,856. Linear(3136, 10) = 31,370. Linear(3072, 512) = 1,573,376: one dense layer on a flattened 32×32×3 image costs far more than all four convs.</p>
+
+  <h3>Receptive field</h3>
+  <div class="math"><i>r</i><sub><i>l</i></sub> = <i>r</i><sub><i>l</i>−1</sub> + (<i>K</i><sub><i>l</i></sub> − 1) × (<i>S</i><sub>1</sub> × <i>S</i><sub>2</sub> × … × <i>S</i><sub><i>l</i>−1</sub>),&nbsp;&nbsp; <i>r</i><sub>0</sub> = 1</div>
+  <dl class="where">
+    <div><dt><i>r</i><sub><i>l</i></sub></dt><dd>receptive field side length after layer <i>l</i></dd></div>
+    <div><dt><i>K</i><sub><i>l</i></sub></dt><dd>kernel size of layer <i>l</i></dd></div>
+    <div><dt><i>S</i><sub><i>j</i></sub></dt><dd>stride of an earlier layer <i>j</i></dd></div>
+  </dl>
+
+  <h3>Cheaper convolutions in symbols</h3>
+  <div class="math left">depthwise separable cost / standard cost = 1/<i>C</i><sub>out</sub> + 1/<i>K</i><sup>2</sup><br>group conv parameters = (<i>C</i><sub>in</sub>/<i>g</i>) × <i>K</i><sup>2</sup> × <i>C</i><sub>out</sub><br>transposed conv output:&nbsp; <i>O</i> = (<i>W</i> − 1) · <i>S</i> − 2<i>P</i> + <i>K</i></div>
+  <dl class="where">
+    <div><dt><i>g</i></dt><dd>the number of channel groups</dd></div>
+  </dl>
+  <p>With 3×3 kernels and many output channels the ratio is about 1/9: roughly 8 to 9 times less compute. In one small MNIST comparison, a standard conv network had about 8.6k parameters (91.7% accuracy) and the separable version about 1.4k (90.2%).</p>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>Round <em>down</em> in the output-size formula. And the parameter count of a conv layer does not change with image size, but the compute does.</p>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">08</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>CNN = local filters + weight sharing + hierarchy.</li>
+      <li>Output size <i>O</i> = ⌊(<i>W</i> − <i>K</i> + 2<i>P</i>)/<i>S</i>⌋ + 1; with dilation use <i>d</i>(<i>K</i> − 1) + 1 for <i>K</i>.</li>
+      <li>Conv parameters = <i>C</i><sub>out</sub>(<i>C</i><sub>in</sub><i>K</i><sup>2</sup> + 1), independent of image size. One filter spans all input channels and gives one output channel.</li>
+      <li>Convolution is translation-equivariant; pooling adds invariance. Pooling and GAP have zero parameters.</li>
+      <li>1×1 conv mixes channels (cheap bottleneck). Depthwise separable costs 1/<i>C</i><sub>out</sub> + 1/<i>K</i><sup>2</sup> of a normal conv.</li>
+      <li>Transposed conv upsamples: <i>O</i> = (<i>W</i> − 1)<i>S</i> − 2<i>P</i> + <i>K</i>.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ 09 GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">09</span>Go deeper</h2>
+  <p>A convolution and a pooling done cell by cell, a whole small CNN sized by hand, every formula in one place, and the traps people fall into.</p>
+
+  <!-- 1. Worked examples -->
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" id="ws1" role="group" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: a 3×3 edge filter, then 2×2 max pooling</h4>
+      <p>Input <span class="m"><i>I</i> = [[1, 2, 0, 1], [0, 1, 3, 1], [2, 1, 0, 0], [1, 0, 1, 2]]</span>. Vertical-edge kernel <span class="m"><i>K</i> = [[1, 0, −1], [1, 0, −1], [1, 0, −1]]</span>: it adds the left column of each 3×3 patch and subtracts the right column. Stride 1, no padding.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="The 4 by 4 input grid with the current window highlighted, and the output grid filling in one cell per step."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Output size: (4 − 3 + 0)/1 + 1 = 2, so the feature map is 2×2.</div>
+          <p class="step-why">A 3×3 window fits in a 4×4 grid at two positions across and two down.</p></li>
+        <li><div class="step-work">Out(0, 0): rows 0-2, columns 0-2 → (1 + 0 + 2) − (0 + 3 + 0) = 3 − 3 = 0.</div>
+          <p class="step-why">Left and right columns of this patch are equally bright, so there is no vertical edge here.</p></li>
+        <li><div class="step-work">Out(0, 1): columns 1-3 → (2 + 1 + 1) − (1 + 1 + 0) = 4 − 2 = 2.</div>
+          <p class="step-why">We slid the window one step right. Brighter on the left than the right: a positive edge response.</p></li>
+        <li><div class="step-work">Out(1, 0): rows 1-3, columns 0-2 → (0 + 2 + 1) − (3 + 0 + 1) = 3 − 4 = −1.</div>
+          <p class="step-why">Down one row. Now the right side is brighter, so the response is negative.</p></li>
+        <li><div class="step-work">Out(1, 1): rows 1-3, columns 1-3 → (1 + 1 + 0) − (1 + 0 + 2) = 2 − 3 = −1. Feature map [[0, 2], [−1, −1]].</div>
+          <p class="step-why">The same 9 weights were reused at all four positions. That is weight sharing.</p></li>
+        <li><div class="step-work">Max pool 2×2, stride 2, on <i>I</i>: top-left {1, 2, 0, 1} → 2, top-right {0, 1, 3, 1} → 3, bottom-left {2, 1, 1, 0} → 2, bottom-right {0, 0, 1, 2} → 2. Result [[2, 3], [2, 2]].</div>
+          <p class="step-why">Pooling keeps the largest value in each non-overlapping 2×2 block. It has no weights at all; average pooling would give [[1.0, 1.25], [1.0, 0.75]].</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" id="ws2" role="group" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: size and parameters of a small CNN</h4>
+      <p>A 32×32 colour image (3 channels). Three blocks of [Conv 3×3 with padding 1 → ReLU → MaxPool 2×2], with 16, 32 and 64 filters, then Flatten and Linear to 10 classes.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="Feature maps drawn as squares that shrink from 32 to 16 to 8 to 4 while the channel count grows from 3 to 16 to 32 to 64. The block being worked on is highlighted."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Conv(3 → 16, <i>K</i> = 3, <i>P</i> = 1): <i>O</i> = (32 − 3 + 2)/1 + 1 = 32. Params 16 × (3 × 9 + 1) = 448.</div>
+          <p class="step-why">"Same" padding keeps the size. Each of the 16 filters spans all 3 input channels and has one bias.</p></li>
+        <li><div class="step-work">MaxPool 2×2: <i>O</i> = (32 − 2)/2 + 1 = 16. Params 0.</div>
+          <p class="step-why">Pooling halves height and width and learns nothing.</p></li>
+        <li><div class="step-work">Conv(16 → 32): stays 16, params 32 × (16 × 9 + 1) = 4,640; pool → 8.</div>
+          <p class="step-why">Same recipe. When the map halves, the channels double.</p></li>
+        <li><div class="step-work">Conv(32 → 64): stays 8, params 64 × (32 × 9 + 1) = 18,496; pool → 4.</div>
+          <p class="step-why">The parameter count depends on channels and kernel size only, never on the 8×8 map.</p></li>
+        <li><div class="step-work">Flatten: 64 × 4 × 4 = 1,024 numbers. Linear(1024, 10) = 1,024 × 10 + 10 = 10,250.</div>
+          <p class="step-why">Flatten only reshapes (0 parameters). The dense head turns 1,024 features into 10 class scores.</p></li>
+        <li><div class="step-work">Total 448 + 4,640 + 18,496 + 10,250 = 33,834. One dense layer on the raw image, Linear(3072, 512), alone has 1,573,376.</div>
+          <p class="step-why">The whole CNN is about 46 times smaller than a single dense layer, thanks to local filters and weight sharing.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws3-title">
+    <div class="stepper-head">
+      <h4 id="ws3-title">Example 3: depthwise separable vs standard convolution</h4>
+      <p>Input 12×12×3, output 8×8×256 with 5×5 kernels and no padding (12 − 5 + 1 = 8). Biases ignored.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">Standard: 256 filters of 5×5×3 → 256 × 75 = 19,200 params; 19,200 × 64 positions = 1,228,800 multiplications.</div>
+          <p class="step-why">Every filter does both jobs at once: looks around in space and mixes the channels.</p></li>
+        <li><div class="step-work">Depthwise: 3 filters of 5×5×1 → 75 params, 75 × 64 = 4,800 multiplications. Output 8×8×3.</div>
+          <p class="step-why">Job one only: each channel is filtered on its own, no mixing.</p></li>
+        <li><div class="step-work">Pointwise: 256 filters of 1×1×3 → 768 params, 768 × 64 = 49,152 multiplications. Output 8×8×256.</div>
+          <p class="step-why">Job two only: a 1×1 conv mixes the 3 channels into 256 at every pixel.</p></li>
+        <li><div class="step-work">Total 843 params and 53,952 multiplications. 1,228,800 / 53,952 ≈ 23 times cheaper.</div>
+          <p class="step-why">Splitting the two jobs saves almost all the work.</p></li>
+        <li><div class="step-work">Formula check: 1/<i>C</i><sub>out</sub> + 1/<i>K</i><sup>2</sup> = 1/256 + 1/25 ≈ 0.0439, and 1/0.0439 ≈ 23.</div>
+          <p class="step-why">The shortcut ratio agrees with the long count. With 3×3 kernels it is about 1/9.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <!-- 2. Formula map -->
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Convolution (cross-correlation)</h4>
+      <div class="math">(<i>I</i> * <i>K</i>)(<i>i</i>, <i>j</i>) = Σ<sub><i>m</i></sub> Σ<sub><i>n</i></sub> <i>I</i>(<i>i</i> + <i>m</i>, <i>j</i> + <i>n</i>) · <i>K</i>(<i>m</i>, <i>n</i>)</div>
+      <dl class="where">
+        <div><dt><i>I</i>, <i>K</i></dt><dd>input image and kernel</dd></div>
+        <div><dt>(<i>i</i>, <i>j</i>)</dt><dd>output position</dd></div>
+        <div><dt>(<i>m</i>, <i>n</i>)</dt><dd>runs over the kernel's cells</dd></div>
+        <div><dt>cross-correlation</dt><dd>strictly, maths "convolution" flips the kernel first. Deep-learning libraries skip the flip and still call it convolution; this page uses the no-flip version. The weights are learned, so the flip does not matter</dd></div>
+      </dl>
+      <p class="use-when">you compute a feature map by hand (Example 1).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Output size</h4>
+      <div class="math"><i>O</i> = ⌊(<i>W</i> − <i>K</i> + 2<i>P</i>) / <i>S</i>⌋ + 1<span class="eq-note">dilation: use <i>d</i>(<i>K</i> − 1) + 1 for <i>K</i>; pooling uses the same formula</span></div>
+      <dl class="where">
+        <div><dt><i>W</i></dt><dd>input width or height</dd></div>
+        <div><dt><i>K</i>, <i>P</i>, <i>S</i></dt><dd>kernel size, padding per side, stride</dd></div>
+        <div><dt>⌊ ⌋</dt><dd>round down</dd></div>
+      </dl>
+      <p class="use-when">you trace shapes through a network (AlexNet layer 1: (227 − 11)/4 + 1 = 55).</p>
+    </li>
+    <li class="formula-card">
+      <h4>"Same" padding</h4>
+      <div class="math"><i>P</i> = (<i>K</i> − 1) / 2<span class="eq-note">stride 1, odd <i>K</i>: 3×3 needs <i>P</i> = 1</span></div>
+      <dl class="where">
+        <div><dt><i>P</i></dt><dd>rings of zeros added on each side</dd></div>
+      </dl>
+      <p class="use-when">you want a conv layer to keep the map size.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Parameter and compute counts</h4>
+      <div class="math left">Conv: <i>C</i><sub>out</sub> × (<i>C</i><sub>in</sub> × <i>K</i> × <i>K</i> + 1)<br>Linear: in × out + out;&nbsp; BatchNorm: 2 × <i>C</i>;&nbsp; Pool, ReLU, Flatten, Dropout: 0<br>Multiplications ≈ <i>H</i><sub>out</sub> × <i>W</i><sub>out</sub> × <i>C</i><sub>out</sub> × <i>C</i><sub>in</sub> × <i>K</i><sup>2</sup></div>
+      <dl class="where">
+        <div><dt><i>C</i><sub>in</sub>, <i>C</i><sub>out</sub></dt><dd>input and output channels</dd></div>
+        <div><dt>+ 1</dt><dd>one bias per filter</dd></div>
+        <div><dt><i>H</i><sub>out</sub>, <i>W</i><sub>out</sub></dt><dd>output height and width</dd></div>
+      </dl>
+      <p class="use-when">you size a model or compare designs (Example 2).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Receptive field</h4>
+      <div class="math"><i>r</i><sub><i>l</i></sub> = <i>r</i><sub><i>l</i>−1</sub> + (<i>K</i><sub><i>l</i></sub> − 1) × (<i>S</i><sub>1</sub> × … × <i>S</i><sub><i>l</i>−1</sub>),&nbsp; <i>r</i><sub>0</sub> = 1</div>
+      <dl class="where">
+        <div><dt><i>r</i><sub><i>l</i></sub></dt><dd>side of the input patch one unit of layer <i>l</i> can see</dd></div>
+        <div><dt><i>S</i><sub><i>j</i></sub></dt><dd>strides of the earlier layers</dd></div>
+        <div><dt>example</dt><dd>conv 3×3, then pool 2×2 (stride 2), then conv 3×3: <i>r</i> = 1 → 1 + 2 = 3 (conv) → 3 + 1 = 4 (pool, <i>K</i> = 2) → 4 + 2 × 2 = 8 (conv after the stride-2 pool)</dd></div>
+      </dl>
+      <p class="use-when">you ask how much of the image a deep unit can see (three 3×3 convs: 3, 5, 7).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Depthwise separable cost</h4>
+      <div class="math">separable / standard = 1/<i>C</i><sub>out</sub> + 1/<i>K</i><sup>2</sup></div>
+      <dl class="where">
+        <div><dt><i>C</i><sub>out</sub></dt><dd>output channels</dd></div>
+        <div><dt><i>K</i></dt><dd>kernel size</dd></div>
+      </dl>
+      <p class="use-when">you need a cheap conv for a phone-sized model (MobileNet).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Group convolution</h4>
+      <div class="math">params = (<i>C</i><sub>in</sub> / <i>g</i>) × <i>K</i><sup>2</sup> × <i>C</i><sub>out</sub></div>
+      <dl class="where">
+        <div><dt><i>g</i></dt><dd>number of channel groups; <i>g</i> = <i>C</i><sub>in</sub> is depthwise</dd></div>
+      </dl>
+      <p class="use-when">you want <i>g</i> times fewer weights, as in ResNeXt.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Transposed convolution size</h4>
+      <div class="math"><i>O</i> = (<i>W</i> − 1) · <i>S</i> − 2<i>P</i> + <i>K</i><span class="eq-note"><i>W</i> = 4, <i>K</i> = 4, <i>S</i> = 2, <i>P</i> = 1 → 8</span></div>
+      <dl class="where">
+        <div><dt><i>W</i></dt><dd>input size of the upsampling layer</dd></div>
+      </dl>
+      <p class="use-when">a decoder must double the resolution (segmentation).</p>
+    </li>
+  </ul>
+
+  <!-- 3. Common mistakes -->
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"A filter works on one input channel"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>A 3×3 filter on an RGB image has 9 weights and makes 3 output maps.</p></div>
+        <div class="mistake-right"><p>Each filter is 3×3×3 = 27 weights (+1 bias). It covers all input channels and sums them into <strong>one</strong> output map. 16 filters give 16 maps: 16 × 28 = 448 parameters.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Bigger images need more conv weights"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Doubling the image size doubles the conv layer's parameters.</p></div>
+        <div class="mistake-right"><p>Parameters stay the same: the same filter slides everywhere. Compute grows with <i>H</i><sub>out</sub> × <i>W</i><sub>out</sub>, so it goes up four times.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Round the output size to the nearest whole number"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p><i>W</i> = 6, <i>K</i> = 3, <i>S</i> = 2, <i>P</i> = 0: (6 − 3)/2 + 1 = 2.5, so round up to 3.</p></div>
+        <div class="mistake-right"><p>Round the division <em>down</em> before adding 1: ⌊3/2⌋ + 1 = 2. The kernel cannot start where it would hang off the edge.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Pooling is a layer with weights"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Max pooling learns which value to keep.</p></div>
+        <div class="mistake-right"><p>Pooling has zero parameters: only a window size and a stride. The same holds for global average pooling, which is why it replaced huge dense heads.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Small 3×3 kernels only ever see 3×3 pixels"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>To see a whole face you need a big kernel.</p></div>
+        <div class="mistake-right"><p>Stacking grows the view: three 3×3 convs see 7×7, and a stride-2 pool in between makes later layers grow it twice as fast (3×3 → pool → 3×3 sees 8×8).</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk5-svg" role="img" aria-label="Three nested squares of side 3, 5 and 7 pixels: the area one unit sees after one, two and three stacked 3 by 3 convolutions."></svg>
+        <figcaption>After one, two and three 3×3 convs a unit sees 3×3, 5×5 and 7×7 pixels.</figcaption>
+      </figure>
+    </li>
+  </ul>
+
+  <!-- 4. Where this leads -->
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="cnn-architectures.html"><span class="lead-kicker">Next topic</span><span class="lead-title">CNN architectures, transfer learning &amp; detection</span><span class="lead-why">How these blocks were stacked into AlexNet, VGG, ResNet and MobileNet.</span></a></li>
+    <li><a class="lead-card" href="regularization-normalization.html"><span class="lead-kicker">Look back</span><span class="lead-title">Regularization, dropout &amp; normalization</span><span class="lead-why">BatchNorm's 2 × <i>C</i> parameters and why it sits between conv and ReLU.</span></a></li>
+    <li><a class="lead-card" href="neuron-mlp.html"><span class="lead-kicker">Look back</span><span class="lead-title">Neurons, perceptron &amp; MLP</span><span class="lead-why">The dense layer a convolution replaces, and its in × out + out parameter count.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="regularization-normalization.html"><small>← Previous</small><span class="title">Regularization, dropout &amp; normalization</span></a>
+  <a class="next" href="cnn-architectures.html"><small>Next →</small><span class="title">CNN architectures, transfer learning &amp; detection</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  // keep keyboard focus on the same item when an SVG is rebuilt
+  function focusKey(root) { var a = document.activeElement; return a && root.contains(a) ? a.getAttribute('data-k') : null; }
+  function refocus(root, k) { if (k === null) return; var n = root.querySelector('[data-k="' + k + '"]'); if (n && document.activeElement !== n) n.focus(); }
+
+  function heat(v, maxAbs) {
+    var C = V.colors();
+    if (!maxAbs) return C.surface;
+    var t = V.clamp(Math.abs(v) / maxAbs, 0, 1) * 0.6;
+    return V.mix(C.surface, v >= 0 ? C.red : C.blue, t);
+  }
+  function fmtv(v) { return Math.abs(v) < 1e-9 ? '0' : V.num(Math.round(v * 100) / 100, 3); }
+
+  /* ================= VIZ 1: sliding kernel ================= */
+  var IMGS = {
+    note: [[1, 2, 0, 1], [0, 1, 3, 1], [2, 1, 0, 0], [1, 0, 1, 2]],
+    square: (function () { var a = []; for (var r = 0; r < 8; r++) { a.push([]); for (var c = 0; c < 8; c++) a[r].push(r >= 2 && r <= 5 && c >= 2 && c <= 5 ? 1 : 0); } return a; })()
+  };
+  var KERN = {
+    vedge: [[1, 0, -1], [1, 0, -1], [1, 0, -1]],
+    hedge: [[1, 1, 1], [0, 0, 0], [-1, -1, -1]],
+    blur: [[1 / 9, 1 / 9, 1 / 9], [1 / 9, 1 / 9, 1 / 9], [1 / 9, 1 / 9, 1 / 9]],
+    sharpen: [[0, -1, 0], [-1, 5, -1], [0, -1, 0]]
+  };
+  var KLBL = { vedge: ['+1', '0', '−1'], hedge: null, blur: null, sharpen: null };
+  var s1 = { img: 'note', k: 'vedge', P: 0, S: 1, D: 1, sel: 0 };
+  var svg1 = V.$('#v1-svg');
+  V.attr(svg1, { viewBox: '0 0 640 340' });
+  var gIn = V.svg('g', {}, svg1), gOut = V.svg('g', {}, svg1), gWin = V.svg('g', {}, svg1), gLbl = V.svg('g', {}, svg1);
+
+  function geom() {
+    var I = IMGS[s1.img], W = I.length, K = 3, Keff = s1.D * (K - 1) + 1;
+    var Wp = W + 2 * s1.P, O = Math.floor((W - Keff + 2 * s1.P) / s1.S) + 1;
+    return { I: I, W: W, K: K, Keff: Keff, Wp: Wp, O: O };
+  }
+  function px(g, r, c) { return r - s1.P >= 0 && r - s1.P < g.W && c - s1.P >= 0 && c - s1.P < g.W ? g.I[r - s1.P][c - s1.P] : 0; }
+  function convAt(g, i, j) {
+    var Kr = KERN[s1.k], sum = 0, terms = [];
+    for (var m = 0; m < 3; m++) for (var n = 0; n < 3; n++) {
+      var r = i * s1.S + m * s1.D, c = j * s1.S + n * s1.D, v = px(g, r, c), w = Kr[m][n];
+      sum += v * w;
+      if (w !== 0) terms.push('(' + fmtv(v) + '×' + (s1.k === 'blur' ? '1/9' : fmtv(w)) + ')');
+    }
+    return { sum: sum, terms: terms };
+  }
+  function draw1() {
+    var fk = focusKey(svg1);
+    draw1Inner();
+    refocus(svg1, fk);
+  }
+  function draw1Inner() {
+    var g = geom();
+    V.clear(gIn); V.clear(gOut); V.clear(gWin); V.clear(gLbl);
+    var cs = Math.min(52, 300 / g.Wp), x0 = 20, y0 = 30;
+    V.attr(svg1, { viewBox: '0 0 640 ' + Math.round(y0 + g.Wp * cs + 16) });
+    V.svg('text', { x: x0, y: 18, 'class': 'lbl-muted', text: 'input ' + g.W + '×' + g.W + (s1.P ? ' + padding ' + s1.P : '') }, gLbl);
+    for (var r = 0; r < g.Wp; r++) for (var c = 0; c < g.Wp; c++) {
+      var pad = r < s1.P || c < s1.P || r >= g.Wp - s1.P || c >= g.Wp - s1.P, v = px(g, r, c);
+      V.svg('rect', { x: x0 + c * cs, y: y0 + r * cs, width: cs, height: cs, 'class': pad ? 'node soft' : 'node' }, gIn);
+      V.svg('text', { x: x0 + c * cs + cs / 2, y: y0 + r * cs + cs / 2 + 4, 'text-anchor': 'middle', 'class': 'lbl-mono', text: fmtv(v) }, gIn);
+    }
+    var ox = 360, oy = 30;
+    if (g.O <= 0) {
+      V.svg('text', { x: ox, y: 120, 'class': 'ann', text: 'The kernel does not fit: no output.' }, gLbl);
+      V.text('#v1-sum', '—');
+    } else {
+      var outs = [], maxAbs = 0;
+      for (var i = 0; i < g.O; i++) { outs.push([]); for (var j = 0; j < g.O; j++) { var cv = convAt(g, i, j).sum; outs[i].push(cv); maxAbs = Math.max(maxAbs, Math.abs(cv)); } }
+      var ocs = Math.min(64, 260 / g.O);
+      s1.sel = V.clamp(s1.sel, 0, g.O * g.O - 1);
+      var si = Math.floor(s1.sel / g.O), sj = s1.sel % g.O;
+      V.svg('text', { x: ox, y: 18, 'class': 'lbl-muted', text: 'output ' + g.O + '×' + g.O }, gLbl);
+      for (i = 0; i < g.O; i++) for (j = 0; j < g.O; j++) (function (i, j) {
+        var cell = V.svg('g', { tabindex: 0, role: 'button', 'data-k': 'o' + i + '-' + j, 'aria-label': 'Output row ' + (i + 1) + ', column ' + (j + 1) + ', value ' + fmtv(outs[i][j]), 'class': 'handle' }, gOut);
+        V.svg('rect', { x: ox + j * ocs, y: oy + i * ocs, width: ocs, height: ocs, fill: heat(outs[i][j], maxAbs), 'class': 's-line', 'stroke-width': 1 }, cell);
+        V.svg('text', { x: ox + j * ocs + ocs / 2, y: oy + i * ocs + ocs / 2 + 4, 'text-anchor': 'middle', 'class': 'lbl-mono', 'font-size': ocs < 24 ? 9 : null, text: fmtv(outs[i][j]) }, cell);
+        function pick() { run1.stop(); s1.sel = i * g.O + j; draw1(); }
+        cell.addEventListener('click', pick);
+        cell.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+      })(i, j);
+      V.svg('rect', { x: ox + sj * ocs, y: oy + si * ocs, width: ocs, height: ocs, 'class': 'f-none s-accent', 'stroke-width': 3 }, gWin);
+      // kernel window on the input
+      var Kr = KERN[s1.k];
+      for (var m = 0; m < 3; m++) for (var n = 0; n < 3; n++) {
+        var rr = si * s1.S + m * s1.D, cc = sj * s1.S + n * s1.D;
+        V.svg('rect', { x: x0 + cc * cs + 1, y: y0 + rr * cs + 1, width: cs - 2, height: cs - 2, 'class': 'fs-accent s-accent', 'fill-opacity': 0.55, 'stroke-width': 1.5 }, gWin);
+        V.svg('text', { x: x0 + cc * cs + 3, y: y0 + rr * cs + (cs > 40 ? 13 : 8), 'class': 'f-accent', 'font-size': cs > 40 ? 11 : 7, text: s1.k === 'blur' ? '⅑' : fmtv(Kr[m][n]) }, gWin);
+        V.svg('text', { x: x0 + cc * cs + cs / 2, y: y0 + rr * cs + cs / 2 + 4, 'text-anchor': 'middle', 'class': 'lbl-mono', text: fmtv(px(g, rr, cc)) }, gWin);
+      }
+      V.svg('rect', { x: x0 + sj * s1.S * cs, y: y0 + si * s1.S * cs, width: g.Keff * cs, height: g.Keff * cs, 'class': 'f-none s-accent', 'stroke-width': 2 }, gWin);
+      var res = convAt(g, si, sj);
+      V.text('#v1-sum', 'out(' + si + ', ' + sj + ') = ' + (res.terms.length ? res.terms.join(' + ') : '0') + ' = ' + fmtv(res.sum));
+    }
+    V.text('#v1-wk', g.W + ', 3');
+    V.text('#v1-keff', s1.D + '·2 + 1 = ' + g.Keff);
+    V.text('#v1-O', g.O > 0 ? '⌊(' + g.W + ' − ' + g.Keff + ' + ' + 2 * s1.P + ')/' + s1.S + '⌋ + 1 = ' + g.O : 'none');
+    var el = V.$('#v1-verdict'), msg;
+    if (g.O === g.W) msg = 'Output is the same size as the input: "same" padding.';
+    else if (s1.S > 1 && g.O > 0) { var O1 = g.W + 2 * s1.P - g.Keff + 1; msg = 'Stride ' + s1.S + ' skips positions, so ' + g.W + ' → ' + g.O + ' instead of ' + O1 + (s1.S === 2 ? ': roughly halved.' : '.'); }
+    else if (g.O < g.W) msg = 'The output is ' + (g.W - g.O) + ' smaller than the input' + (s1.P === 0 ? ' ("valid", no padding).' : '.');
+    else msg = 'Padding made the output bigger than the input.';
+    if (s1.k === 'vedge') msg += ' The vertical-edge kernel adds the left column and subtracts the right one, so it fires where brightness changes from left to right.';
+    if (s1.k === 'hedge') msg += ' The horizontal-edge kernel compares the top row with the bottom row.';
+    if (s1.k === 'blur') msg += ' Blur replaces each pixel by the average of its neighbourhood.';
+    if (s1.k === 'sharpen') msg += ' Sharpen boosts a pixel and subtracts its neighbours, exaggerating changes.';
+    el.className = 'verdict';
+    V.text(el, msg);
+  }
+  function step1() {
+    var g = geom(); if (g.O <= 0) return false;
+    s1.sel = (s1.sel + 1) % (g.O * g.O);
+    draw1();
+    return s1.sel !== g.O * g.O - 1;
+  }
+  var run1 = V.ticker(step1, 0.5).onStop(function () { V.text('#v1-run', 'Run'); });
+  var imgR = V.bindRadios('v1-img', function (v) { s1.img = v; s1.sel = 0; draw1(); });
+  var kR = V.bindRadios('v1-k', function (v) { s1.k = v; draw1(); });
+  var PS = V.bindSlider('#v1-P', { out: '#v1-P-out', fmt: String, onInput: function (v) { s1.P = v; s1.sel = 0; draw1(); } });
+  var SS = V.bindSlider('#v1-S', { out: '#v1-S-out', fmt: String, onInput: function (v) { s1.S = v; s1.sel = 0; draw1(); } });
+  var DS = V.bindSlider('#v1-D', { out: '#v1-D-out', fmt: String, onInput: function (v) { s1.D = v; s1.sel = 0; draw1(); } });
+  V.$('#v1-step').addEventListener('click', function () { run1.stop(); step1(); });
+  V.$('#v1-run').addEventListener('click', function () {
+    if (run1.running()) { run1.stop(); return; }
+    s1.sel = -1;
+    if (V.reducedMotion()) { while (step1()) { /* jump */ } return; }
+    V.text('#v1-run', 'Pause'); step1(); run1.start();
+  });
+  var TRY1 = {
+    note: ['note', 'vedge', 0, 1, 1], edge: ['square', 'vedge', 0, 1, 1], same: ['square', 'vedge', 1, 1, 1],
+    stride: ['square', 'vedge', 0, 2, 1], dil: ['square', 'vedge', 0, 1, 2]
+  };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var t = TRY1[b.getAttribute('data-try')];
+      run1.stop();
+      imgR.set(t[0], true); kR.set(t[1], true); PS.set(t[2], true); SS.set(t[3], true); DS.set(t[4], true);
+      s1.img = t[0]; s1.k = t[1]; s1.P = t[2]; s1.S = t[3]; s1.D = t[4]; s1.sel = 0;
+      draw1();
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw1();
+
+  /* ================= VIZ 2: pooling and transposed conv ================= */
+  var PIN = IMGS.note, TIN = [[1, 2], [3, 1]];
+  var s2 = { mode: 'max', selOut: [0, 1], selIn: [0, 0] };
+  var svg2 = V.$('#v2-svg');
+  V.attr(svg2, { viewBox: '0 0 640 300' });
+  var g2 = V.svg('g', {}, svg2);
+  function tconv() {
+    var O = (2 - 1) * 2 + 3, out = [];
+    for (var i = 0; i < O; i++) { out.push([]); for (var j = 0; j < O; j++) out[i].push(0); }
+    for (var a = 0; a < 2; a++) for (var b = 0; b < 2; b++) for (var m = 0; m < 3; m++) for (var n = 0; n < 3; n++) out[a * 2 + m][b * 2 + n] += TIN[a][b];
+    return out;
+  }
+  function grid(g, vals, x0, y0, cs, cls, onPick, hl, label, maxAbs) {
+    V.svg('text', { x: x0, y: y0 - 12, 'class': 'lbl-muted', text: label }, g);
+    vals.forEach(function (row, i) {
+      row.forEach(function (v, j) {
+        var cg = V.svg('g', onPick ? { tabindex: 0, role: 'button', 'class': 'handle', 'data-k': label + i + '-' + j, 'aria-label': 'Row ' + (i + 1) + ', column ' + (j + 1) + ', value ' + fmtv(v) } : {}, g);
+        var h = hl && hl(i, j);
+        V.svg('rect', { x: x0 + j * cs, y: y0 + i * cs, width: cs, height: cs, fill: maxAbs ? heat(v, maxAbs) : null, 'class': h ? 'fs-accent s-accent' : (maxAbs ? 's-line' : 'node') }, cg);
+        V.svg('text', { x: x0 + j * cs + cs / 2, y: y0 + i * cs + cs / 2 + 5, 'text-anchor': 'middle', 'class': 'lbl', text: fmtv(v) }, cg);
+        if (onPick) {
+          cg.addEventListener('click', function () { onPick(i, j); });
+          cg.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick(i, j); } });
+        }
+      });
+    });
+  }
+  function draw2() {
+    var fk = focusKey(svg2);
+    draw2Inner();
+    refocus(svg2, fk);
+  }
+  function draw2Inner() {
+    V.clear(g2);
+    var el = V.$('#v2-verdict'), msg;
+    if (s2.mode !== 'tr') {
+      var out = [[0, 0], [0, 0]];
+      for (var i = 0; i < 2; i++) for (var j = 0; j < 2; j++) {
+        var w = [PIN[2 * i][2 * j], PIN[2 * i][2 * j + 1], PIN[2 * i + 1][2 * j], PIN[2 * i + 1][2 * j + 1]];
+        out[i][j] = s2.mode === 'max' ? Math.max.apply(null, w) : V.mean(w);
+      }
+      var si = s2.selOut[0], sj = s2.selOut[1];
+      grid(g2, PIN, 40, 50, 52, '', null, function (r, c) { return Math.floor(r / 2) === si && Math.floor(c / 2) === sj; }, 'input 4×4');
+      V.svg('text', { x: 300, y: 160, 'text-anchor': 'middle', 'class': 'ann', text: s2.mode === 'max' ? 'max of each 2×2 →' : 'mean of each 2×2 →' }, g2);
+      grid(g2, out, 400, 102, 52, '', function (i, j) { s2.selOut = [i, j]; draw2(); }, function (i, j) { return i === si && j === sj; }, 'output 2×2');
+      var win = [PIN[2 * si][2 * sj], PIN[2 * si][2 * sj + 1], PIN[2 * si + 1][2 * sj], PIN[2 * si + 1][2 * sj + 1]];
+      msg = 'Window {' + win.join(', ') + '} → ' + (s2.mode === 'max' ? 'max = ' : 'mean = ' + V.sum(win) + '/4 = ') + fmtv(out[si][sj]) + '. Output: [[' + out[0].map(fmtv).join(', ') + '], [' + out[1].map(fmtv).join(', ') + ']].';
+      V.text('#v2-in', '4×4'); V.text('#v2-out', '⌊(4 − 2)/2⌋ + 1 = 2'); V.text('#v2-w', '0');
+    } else {
+      var T = tconv(), a = s2.selIn[0], b = s2.selIn[1];
+      grid(g2, TIN, 60, 110, 52, '', function (i, j) { s2.selIn = [i, j]; draw2(); }, function (i, j) { return i === a && j === b; }, 'input 2×2 (click)');
+      V.svg('text', { x: 250, y: 160, 'text-anchor': 'middle', 'class': 'ann', text: 'stamp 3×3 kernel, stride 2 →' }, g2);
+      var maxT = 0; T.forEach(function (r) { r.forEach(function (v) { maxT = Math.max(maxT, v); }); });
+      grid(g2, T, 360, 40, 48, '', null, function (i, j) { return i >= a * 2 && i < a * 2 + 3 && j >= b * 2 && j < b * 2 + 3; }, 'output 5×5', maxT);
+      msg = 'Input value ' + TIN[a][b] + ' stamps a 3×3 block of ' + TIN[a][b] + 's at rows ' + (a * 2) + '–' + (a * 2 + 2) + ', columns ' + (b * 2) + '–' + (b * 2 + 2) + ' (counting from 0, as in the formula). Where stamps overlap (the middle row and column) the values add: the centre gets 1 + 2 + 3 + 1 = 7.';
+      V.text('#v2-in', '2×2'); V.text('#v2-out', '(2 − 1)·2 − 0 + 3 = 5'); V.text('#v2-w', '9 (the kernel)');
+    }
+    el.className = 'verdict';
+    V.text(el, msg);
+  }
+  var mR = V.bindRadios('v2-m', function (v) { s2.mode = v; draw2(); });
+  var TRY2 = { max: ['max', [0, 1]], avg: ['avg', [0, 1]], tr: ['tr', [0, 0]] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var t = TRY2[b.getAttribute('data-try2')];
+      mR.set(t[0], true); s2.mode = t[0];
+      if (t[0] === 'tr') s2.selIn = t[1]; else s2.selOut = t[1];
+      draw2();
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw2();
+  V.onTheme(function () { draw1(); draw2(); });
+
+  /* ================= static: channels ================= */
+  (function () {
+    var svg = V.$('#ch-svg'), arrow = V.arrowMarker(svg, 'ink2', 7);
+    function slab(x, y, w, h, n, cls, dx) {
+      for (var k = n - 1; k >= 0; k--) V.svg('rect', { x: x + k * dx, y: y - k * dx, width: w, height: h, rx: 2, 'class': cls[k % cls.length] }, svg);
+    }
+    slab(30, 60, 90, 90, 3, ['fs-red s-red', 'fs-green s-green', 'fs-blue s-blue'], 10);
+    V.svg('text', { x: 85, y: 180, 'text-anchor': 'middle', 'class': 'lbl-mono', text: 'input H×W×3' }, svg);
+    slab(200, 80, 36, 36, 3, ['node focal'], 8);
+    V.svg('text', { x: 228, y: 140, 'text-anchor': 'middle', 'class': 'lbl-mono', text: 'filter 3×3×3' }, svg);
+    V.svg('text', { x: 165, y: 104, 'text-anchor': 'middle', 'class': 'lbl', text: '*' }, svg);
+    V.svg('line', { x1: 270, y1: 100, x2: 330, y2: 100, 'class': 'edge', 'marker-end': arrow }, svg);
+    V.svg('text', { x: 300, y: 90, 'text-anchor': 'middle', 'class': 'ann', text: 'sum + bias' }, svg);
+    V.svg('rect', { x: 340, y: 60, width: 80, height: 80, rx: 2, 'class': 'node focal' }, svg);
+    V.svg('text', { x: 380, y: 160, 'text-anchor': 'middle', 'class': 'lbl-mono', text: '1 feature map' }, svg);
+    V.svg('line', { x1: 440, y1: 100, x2: 480, y2: 100, 'class': 'edge', 'marker-end': arrow }, svg);
+    slab(500, 70, 70, 70, 4, ['node', 'node', 'node', 'node focal'], 10);
+    V.svg('text', { x: 555, y: 180, 'text-anchor': 'middle', 'class': 'lbl-mono', text: '4 filters → 4 maps' }, svg);
+  })();
+})();
+/* ================= GO DEEPER: worked-example steppers and mistake pictures ================= */
+(function () {
+  'use strict';
+
+  /* ---- Example 1: 3x3 edge filter, then 2x2 max pooling ---- */
+  var I = [[1, 2, 0, 1], [0, 1, 3, 1], [2, 1, 0, 0], [1, 0, 1, 2]];
+  var K = [[1, 0, -1], [1, 0, -1], [1, 0, -1]];
+  function conv(i, j) { var s = 0; for (var m = 0; m < 3; m++) for (var n = 0; n < 3; n++) s += I[i + m][j + n] * K[m][n]; return s; }
+  function pool(i, j) { return Math.max(I[2 * i][2 * j], I[2 * i][2 * j + 1], I[2 * i + 1][2 * j], I[2 * i + 1][2 * j + 1]); }
+  var POS = [[0, 0], [0, 1], [1, 0], [1, 1]];
+  var svgA = V.$('#ws1-svg');
+  V.attr(svgA, { viewBox: '0 0 320 230' });
+  var C = 34, IX = 12, IY = 50, OX = 214, OY = 84;
+  var gridA = V.svg('g', {}, svgA), winA = V.svg('g', {}, svgA), outA = V.svg('g', {}, svgA);
+  I.forEach(function (row, r) {
+    row.forEach(function (v, c) {
+      V.svg('rect', { x: IX + c * C, y: IY + r * C, width: C, height: C, 'class': 'node' }, gridA);
+      V.svg('text', { x: IX + c * C + C / 2, y: IY + r * C + C / 2 + 5, 'text-anchor': 'middle', 'class': 'lbl', text: String(v) }, gridA);
+    });
+  });
+  V.svg('text', { x: IX + 2 * C, y: IY - 12, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'input 4×4' }, svgA);
+  var outTitle = V.svg('text', { x: OX + C, y: OY - 12, 'text-anchor': 'middle', 'class': 'lbl-sm' }, svgA);
+  V.svg('text', { x: 180, y: OY + C + 5, 'text-anchor': 'middle', 'class': 'lbl', text: '→' }, svgA);
+  function drawA(i) {
+    V.clear(winA); V.clear(outA);
+    var pooling = i === 5;
+    outTitle.textContent = pooling ? 'max pool 2×2' : 'feature map 2×2';
+    var filled = pooling ? 4 : Math.max(0, i);
+    if (pooling) {
+      POS.forEach(function (p) { V.svg('rect', { x: IX + 2 * p[1] * C + 2, y: IY + 2 * p[0] * C + 2, width: 2 * C - 4, height: 2 * C - 4, rx: 4, 'class': 'f-none s-violet', 'stroke-width': 2 }, winA); });
+    } else if (i >= 1) {
+      var p = POS[i - 1];
+      V.svg('rect', { x: IX + p[1] * C, y: IY + p[0] * C, width: 3 * C, height: 3 * C, rx: 4, 'class': 'f-none s-accent', 'stroke-width': 2.5 }, winA);
+    }
+    POS.forEach(function (q, k) {
+      var cur = !pooling && k === i - 1;
+      V.svg('rect', { x: OX + q[1] * C, y: OY + q[0] * C, width: C, height: C, 'class': cur ? 'node focal' : 'node' }, outA);
+      if (k < filled) V.svg('text', { x: OX + q[1] * C + C / 2, y: OY + q[0] * C + C / 2 + 5, 'text-anchor': 'middle', 'class': 'lbl', text: V.fmt(pooling ? pool(q[0], q[1]) : conv(q[0], q[1]), 0) }, outA);
+    });
+    var cap = i === 0 ? 'output is 2×2' : pooling ? 'max pool → [[' + pool(0, 0) + ', ' + pool(0, 1) + '], [' + pool(1, 0) + ', ' + pool(1, 1) + ']]'
+      : 'Out(' + POS[i - 1].join(', ') + ') = ' + V.fmt(conv(POS[i - 1][0], POS[i - 1][1]), 0);
+    V.text('#ws1-cap', cap);
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Example 2: shapes through a small CNN ---- */
+  function convParams(cin, cout, k) { return cout * (cin * k * k + 1); }
+  var STAGES = [{ s: 32, c: 3, name: 'input' }, { s: 16, c: 16, name: 'block 1' }, { s: 8, c: 32, name: 'block 2' }, { s: 4, c: 64, name: 'block 3' }, { s: 0, c: 10, name: 'Linear' }];
+  var PARAMS = [convParams(3, 16, 3), convParams(16, 32, 3), convParams(32, 64, 3), 64 * 4 * 4 * 10 + 10];
+  var FOCUS = [1, 1, 2, 3, 4, -1];
+  var svgB = V.$('#ws2-svg');
+  V.attr(svgB, { viewBox: '0 0 320 230' });
+  var gB = V.svg('g', {}, svgB);
+  function drawB(i) {
+    V.clear(gB);
+    var total = 0, upto = i >= 5 ? 4 : FOCUS[i];
+    STAGES.forEach(function (st, k) {
+      var y = 8 + k * 44, side = st.s ? 4 + st.s : 4, on = FOCUS[i] === k || (i >= 5 && k > 0);
+      var cls = on ? 'node focal' : (k <= upto ? 'node' : 'node soft');
+      if (st.s) V.svg('rect', { x: 24 - side / 2, y: y + 18 - side / 2, width: side, height: side, rx: 2, 'class': cls }, gB);
+      else V.svg('rect', { x: 4, y: y + 14, width: 40, height: 8, rx: 2, 'class': cls }, gB);
+      V.svg('text', { x: 56, y: y + 16, 'class': 'lbl-sm', text: st.name + (st.s ? ': ' + st.s + '×' + st.s + '×' + st.c : ': 10 scores') }, gB);
+      if (k > 0 && k <= upto) {
+        total += PARAMS[k - 1];
+        V.svg('text', { x: 56, y: y + 32, 'class': 'lbl-mono', text: 'params ' + PARAMS[k - 1].toLocaleString('en-US') }, gB);
+      }
+    });
+    V.text('#ws2-cap', 'parameters so far: ' + total.toLocaleString('en-US'));
+  }
+  V.stepper('#ws2', { onStep: drawB });
+
+  /* ---- Mistake picture 5: receptive field 3, 5, 7 ---- */
+  var svgM = V.$('#mk5-svg');
+  V.attr(svgM, { viewBox: '0 0 420 170' });
+  var px = 18, cx = 210, cy = 82;
+  for (var r = -4; r <= 4; r++) for (var c = -4; c <= 4; c++) V.svg('rect', { x: cx + c * px - px / 2, y: cy + r * px - px / 2, width: px, height: px, 'class': 'f-none s-line' }, svgM);
+  [[7, 's-muted'], [5, 's-blue'], [3, 's-violet']].forEach(function (q) {
+    var h = q[0] * px / 2;
+    V.svg('rect', { x: cx - h, y: cy - h, width: 2 * h, height: 2 * h, rx: 3, 'class': 'f-none ' + q[1], 'stroke-width': 2 }, svgM);
+    V.svg('text', { x: cx + h + 6, y: cy - h + 12, 'class': 'lbl-sm', text: q[0] + '×' + q[0] }, svgM);
+  });
+  V.svg('rect', { x: cx - px / 2, y: cy - px / 2, width: px, height: px, 'class': 'f-accent' }, svgM);
+})();
+</script>
+</body>
+</html>

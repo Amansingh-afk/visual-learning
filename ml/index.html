@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Machine learning · Visual notes</title>
+<meta name="description" content="From vectors and probability to regression, classifiers, trees and clustering. Each topic is one picture you can play with.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" aria-current="page">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../index.html">Home</a></li><li aria-current="page">Machine learning</li></ol></nav>
+<main id="main">
+<header class="hero">
+  <p class="kicker">Subject 1 of 2 · 16 topics</p>
+  <h1>Machine learning</h1>
+  <p class="big-idea">From vectors and probability to regression, classifiers, trees and clustering. Each topic is one picture you can play with.</p>
+  <div class="hero-meta"><span>Topics are in learning order. Each page ends with a step-by-step worked example, a formula map and the common mistakes.</span></div>
+</header>
+<div class="page">
+<section class="group" aria-labelledby="g-foundations">
+  <div class="group-head"><h2 id="g-foundations">Foundations</h2><p>The maths the rest is built on.</p></div>
+  <ul class="cards">
+    <li><a class="card" href="vectors-projections.html">
+      <svg class="thumb" viewBox="0 0 120 72" aria-hidden="true" focusable="false"><line x1="20" y1="60" x2="100" y2="60" class="ax"/><line x1="20" y1="60" x2="92" y2="22" class="curve thin s-blue"/><line x1="20" y1="60" x2="104" y2="60" class="curve s-accent"/><line x1="92" y1="22" x2="92" y2="60" class="leader"/><circle cx="92" cy="22" r="3" class="f-blue"/></svg>
+      <span class="card-num">01 / 16</span>
+      <span class="card-title">Vectors, dot product &amp; projection</span>
+      <p class="card-desc">Arrows, how much two arrows agree, and shadows.</p>
+    </a></li>
+    <li><a class="card" href="eigen-covariance.html">
+      <svg class="thumb" viewBox="0 0 120 72" aria-hidden="true" focusable="false"><circle cx="60" cy="36" r="18" class="f-none s-line thin"/><ellipse cx="60" cy="36" rx="34" ry="12" transform="rotate(-25 60 36)" class="fs-accent s-accent thin"/><line x1="29" y1="50" x2="91" y2="22" class="curve thin s-violet"/><line x1="54" y1="23" x2="66" y2="49" class="curve thin s-blue"/></svg>
+      <span class="card-num">02 / 16</span>
+      <span class="card-title">Eigenvectors, PSD &amp; covariance</span>
+      <p class="card-desc">Directions a matrix only stretches, and the shape of a data cloud.</p>
+    </a></li>
+    <li><a class="card" href="bayes-probability.html">
+      <svg class="thumb" viewBox="0 0 120 72" aria-hidden="true" focusable="false"><circle cx="14" cy="12" r="3.4" class="f-line"/><circle cx="24" cy="12" r="3.4" class="f-line"/><circle cx="34" cy="12" r="3.4" class="f-line"/><circle cx="44" cy="12" r="3.4" class="f-line"/><circle cx="54" cy="12" r="3.4" class="f-line"/><circle cx="64" cy="12" r="3.4" class="f-line"/><circle cx="74" cy="12" r="3.4" class="f-line"/><circle cx="84" cy="12" r="3.4" class="f-line"/><circle cx="94" cy="12" r="3.4" class="f-line"/><circle cx="104" cy="12" r="3.4" class="f-line"/><circle cx="14" cy="24" r="3.4" class="f-line"/><circle cx="24" cy="24" r="3.4" class="f-line"/><circle cx="34" cy="24" r="3.4" class="f-accent"/><circle cx="44" cy="24" r="3.4" class="f-line"/><circle cx="54" cy="24" r="3.4" class="f-line"/><circle cx="64" cy="24" r="3.4" class="f-line"/><circle cx="74" cy="24" r="3.4" class="f-line"/><circle cx="84" cy="24" r="3.4" class="f-line"/><circle cx="94" cy="24" r="3.4" class="f-line"/><circle cx="104" cy="24" r="3.4" class="f-line"/><circle cx="14" cy="36" r="3.4" class="f-line"/><circle cx="24" cy="36" r="3.4" class="f-line"/><circle cx="34" cy="36" r="3.4" class="f-line"/><circle cx="44" cy="36" r="3.4" class="f-line"/><circle cx="54" cy="36" r="3.4" class="f-line"/><circle cx="64" cy="36" r="3.4" class="f-line"/><circle cx="74" cy="36" r="3.4" class="f-line"/><circle cx="84" cy="36" r="3.4" class="f-line"/><circle cx="94" cy="36" r="3.4" class="f-line"/><circle cx="104" cy="36" r="3.4" class="f-line"/><circle cx="14" cy="48" r="3.4" class="f-line"/><circle cx="24" cy="48" r="3.4" class="f-line"/><circle cx="34" cy="48" r="3.4" class="f-line"/><circle cx="44" cy="48" r="3.4" class="f-line"/><circle cx="54" cy="48" r="3.4" class="f-red"/><circle cx="64" cy="48" r="3.4" class="f-line"/><circle cx="74" cy="48" r="3.4" class="f-line"/><circle cx="84" cy="48" r="3.4" class="f-red"/><circle cx="94" cy="48" r="3.4" class="f-line"/><circle cx="104" cy="48" r="3.4" class="f-line"/><circle cx="14" cy="60" r="3.4" class="f-line"/><circle cx="24" cy="60" r="3.4" class="f-line"/><circle cx="34" cy="60" r="3.4" class="f-line"/><circle cx="44" cy="60" r="3.4" class="f-line"/><circle cx="54" cy="60" r="3.4" class="f-line"/><circle cx="64" cy="60" r="3.4" class="f-line"/><circle cx="74" cy="60" r="3.4" class="f-line"/><circle cx="84" cy="60" r="3.4" class="f-line"/><circle cx="94" cy="60" r="3.4" class="f-line"/><circle cx="104" cy="60" r="3.4" class="f-line"/></svg>
+      <span class="card-num">03 / 16</span>
+      <span class="card-title">Probability, conditioning &amp; Bayes</span>
+      <p class="card-desc">Updating a belief when new evidence arrives.</p>
+    </a></li>
+    <li><a class="card" href="mle-convexity.html">
+      <svg class="thumb" viewBox="0 0 120 72" aria-hidden="true" focusable="false"><path d="M10 64 Q60 -20 110 64" class="curve s-blue"/><line x1="60" y1="8" x2="60" y2="64" class="leader"/><circle cx="60" cy="22" r="4" class="f-accent"/></svg>
+      <span class="card-num">04 / 16</span>
+      <span class="card-title">Maximum likelihood &amp; convexity</span>
+      <p class="card-desc">Choose the setting that makes the data most likely; bowls versus bumps.</p>
+    </a></li>
+  </ul>
+</section>
+<section class="group" aria-labelledby="g-regression-and-model-selection">
+  <div class="group-head"><h2 id="g-regression-and-model-selection">Regression & model selection</h2><p>Fitting lines and not fooling yourself.</p></div>
+  <ul class="cards">
+    <li><a class="card" href="linear-regression.html">
+      <svg class="thumb" viewBox="0 0 120 72" aria-hidden="true" focusable="false"><line x1="10" y1="60" x2="110" y2="14" class="curve thin s-ink2"/><line x1="22" y1="46" x2="22" y2="54.5" class="curve thin s-red"/><circle cx="22" cy="46" r="3" class="f-blue"/><line x1="40" y1="50" x2="40" y2="46.2" class="curve thin s-red"/><circle cx="40" cy="50" r="3" class="f-blue"/><line x1="58" y1="30" x2="58" y2="37.9" class="curve thin s-red"/><circle cx="58" cy="30" r="3" class="f-blue"/><line x1="76" y1="34" x2="76" y2="29.6" class="curve thin s-red"/><circle cx="76" cy="34" r="3" class="f-blue"/><line x1="96" y1="16" x2="96" y2="20.4" class="curve thin s-red"/><circle cx="96" cy="16" r="3" class="f-blue"/></svg>
+      <span class="card-num">05 / 16</span>
+      <span class="card-title">Linear regression, least squares &amp; R²</span>
+      <p class="card-desc">The best straight line, and how much of the pattern it explains.</p>
+    </a></li>
+    <li><a class="card" href="bias-variance.html">
+      <svg class="thumb" viewBox="0 0 120 72" aria-hidden="true" focusable="false"><path d="M10 20 C30 64 70 64 110 56" class="curve thin s-blue"/><path d="M10 26 C40 60 60 40 110 12" class="curve s-accent"/><line x1="58" y1="8" x2="58" y2="66" class="leader"/></svg>
+      <span class="card-num">06 / 16</span>
+      <span class="card-title">Bias-variance, overfitting &amp; cross-validation</span>
+      <p class="card-desc">Too simple, too wiggly, and how to tell from held-out data.</p>
+    </a></li>
+    <li><a class="card" href="ridge-lasso.html">
+      <svg class="thumb" viewBox="0 0 120 72" aria-hidden="true" focusable="false"><polygon points="40,16 64,40 40,64 16,40" class="fs-accent s-accent thin"/><circle cx="40" cy="40" r="24" class="f-none s-blue thin dashed"/><ellipse cx="86" cy="22" rx="26" ry="12" transform="rotate(20 86 22)" class="f-none s-line thin"/><ellipse cx="86" cy="22" rx="14" ry="6" transform="rotate(20 86 22)" class="f-none s-line thin"/><circle cx="40" cy="16" r="3.5" class="f-accent"/></svg>
+      <span class="card-num">07 / 16</span>
+      <span class="card-title">Ridge &amp; LASSO regularization</span>
+      <p class="card-desc">Keep weights small; LASSO can switch features off.</p>
+    </a></li>
+  </ul>
+</section>
+<section class="group" aria-labelledby="g-gradient-descent-and-classification">
+  <div class="group-head"><h2 id="g-gradient-descent-and-classification">Gradient descent & classification</h2><p>Learning by small steps, then sorting things into groups.</p></div>
+  <ul class="cards">
+    <li><a class="card" href="gradient-descent.html">
+      <svg class="thumb" viewBox="0 0 120 72" aria-hidden="true" focusable="false"><path d="M8 10 C30 70 90 70 112 10" class="curve s-blue"/><path d="M22 34 L44 54 L62 60" class="curve thin dashed s-accent"/><circle cx="62" cy="60" r="5" class="f-accent"/></svg>
+      <span class="card-num">08 / 16</span>
+      <span class="card-title">Gradient descent, SGD &amp; momentum</span>
+      <p class="card-desc">Feel the slope, step downhill, repeat.</p>
+    </a></li>
+    <li><a class="card" href="logistic-regression.html">
+      <svg class="thumb" viewBox="0 0 120 72" aria-hidden="true" focusable="false"><path d="M10 62 C50 62 54 10 110 10" class="curve s-accent"/><line x1="10" y1="36" x2="110" y2="36" class="leader"/><line x1="56" y1="6" x2="56" y2="66" class="ax"/></svg>
+      <span class="card-num">09 / 16</span>
+      <span class="card-title">Logistic regression &amp; GDA</span>
+      <p class="card-desc">Turn a score into a probability and draw a boundary.</p>
+    </a></li>
+    <li><a class="card" href="classifier-metrics.html">
+      <svg class="thumb" viewBox="0 0 120 72" aria-hidden="true" focusable="false"><path d="M6 64 C26 64 30 16 44 16 C58 16 62 64 82 64" class="curve thin s-blue"/><path d="M38 64 C58 64 62 20 76 20 C90 20 94 64 114 64" class="curve thin s-red"/><line x1="60" y1="8" x2="60" y2="66" class="curve s-accent"/></svg>
+      <span class="card-num">10 / 16</span>
+      <span class="card-title">Confusion matrix, precision/recall &amp; ROC</span>
+      <p class="card-desc">Count the right and wrong calls as the threshold moves.</p>
+    </a></li>
+  </ul>
+</section>
+<section class="group" aria-labelledby="g-constrained-optimization-and-svms">
+  <div class="group-head"><h2 id="g-constrained-optimization-and-svms">Constrained optimization & SVMs</h2><p>Best answers under rules, and the widest street between classes.</p></div>
+  <ul class="cards">
+    <li><a class="card" href="lagrange-kkt.html">
+      <svg class="thumb" viewBox="0 0 120 72" aria-hidden="true" focusable="false"><ellipse cx="44" cy="40" rx="34" ry="22" class="f-none s-line thin"/><ellipse cx="44" cy="40" rx="18" ry="11" class="f-none s-line thin"/><line x1="56" y1="70" x2="112" y2="6" class="curve s-blue"/><circle cx="76" cy="47" r="4" class="f-accent"/></svg>
+      <span class="card-num">11 / 16</span>
+      <span class="card-title">Constrained optimization, Lagrange &amp; KKT</span>
+      <p class="card-desc">Minimise while staying on a line or inside a region.</p>
+    </a></li>
+    <li><a class="card" href="svm.html">
+      <svg class="thumb" viewBox="0 0 120 72" aria-hidden="true" focusable="false"><line x1="22" y1="70" x2="92" y2="2" class="curve s-ink2"/><line x1="8" y1="62" x2="74" y2="0" class="curve thin dashed s-line"/><line x1="40" y1="72" x2="110" y2="6" class="curve thin dashed s-line"/><circle cx="20" cy="20" r="3.4" class="f-blue"/><circle cx="34" cy="12" r="3.4" class="f-blue"/><circle cx="41" cy="31" r="3.4" class="f-blue s-accent"/><circle cx="88" cy="58" r="3.4" class="f-red"/><circle cx="100" cy="44" r="3.4" class="f-red"/><circle cx="73" cy="46" r="3.4" class="f-red"/><circle cx="41" cy="31" r="6" class="f-none s-accent"/><circle cx="73" cy="46" r="6" class="f-none s-accent"/></svg>
+      <span class="card-num">12 / 16</span>
+      <span class="card-title">Support vector machines &amp; kernels</span>
+      <p class="card-desc">The widest gap between two classes, and bending space.</p>
+    </a></li>
+  </ul>
+</section>
+<section class="group" aria-labelledby="g-trees,-ensembles-and-unsupervised-learning">
+  <div class="group-head"><h2 id="g-trees,-ensembles-and-unsupervised-learning">Trees, ensembles & unsupervised learning</h2><p>Asking yes/no questions, voting, and finding structure without labels.</p></div>
+  <ul class="cards">
+    <li><a class="card" href="decision-trees.html">
+      <svg class="thumb" viewBox="0 0 120 72" aria-hidden="true" focusable="false"><rect x="46" y="6" width="28" height="14" rx="3" class="node focal"/><rect x="16" y="44" width="28" height="14" rx="3" class="node"/><rect x="76" y="44" width="28" height="14" rx="3" class="node"/><path d="M60 20 L30 44 M60 20 L90 44" class="edge"/></svg>
+      <span class="card-num">13 / 16</span>
+      <span class="card-title">Decision trees, impurity &amp; pruning</span>
+      <p class="card-desc">A flowchart of questions that splits data into purer groups.</p>
+    </a></li>
+    <li><a class="card" href="ensembles.html">
+      <svg class="thumb" viewBox="0 0 120 72" aria-hidden="true" focusable="false"><path d="M24 46 L24 30 M16 38 L24 30 L32 38" class="edge"/><circle cx="24" cy="26" r="4" class="f-line"/><path d="M48 46 L48 30 M40 38 L48 30 L56 38" class="edge"/><circle cx="48" cy="26" r="4" class="f-accent"/><path d="M72 46 L72 30 M64 38 L72 30 L80 38" class="edge"/><circle cx="72" cy="26" r="4" class="f-line"/><path d="M96 46 L96 30 M88 38 L96 30 L104 38" class="edge"/><circle cx="96" cy="26" r="4" class="f-line"/><line x1="16" y1="58" x2="104" y2="58" class="ax"/></svg>
+      <span class="card-num">14 / 16</span>
+      <span class="card-title">Bagging, random forests &amp; AdaBoost</span>
+      <p class="card-desc">Many weak voters beat one strong guesser.</p>
+    </a></li>
+    <li><a class="card" href="kmeans.html">
+      <svg class="thumb" viewBox="0 0 120 72" aria-hidden="true" focusable="false"><circle cx="22" cy="20" r="2.6" class="f-blue"/><circle cx="30" cy="28" r="2.6" class="f-blue"/><circle cx="18" cy="32" r="2.6" class="f-blue"/><circle cx="28" cy="16" r="2.6" class="f-blue"/><circle cx="84" cy="22" r="2.6" class="f-red"/><circle cx="92" cy="30" r="2.6" class="f-red"/><circle cx="96" cy="18" r="2.6" class="f-red"/><circle cx="52" cy="54" r="2.6" class="f-green"/><circle cx="60" cy="60" r="2.6" class="f-green"/><circle cx="64" cy="50" r="2.6" class="f-green"/><path d="M21 21 l5 5 m0 -5 l-5 5" class="curve thin s-accent"/><path d="M88 21 l5 5 m0 -5 l-5 5" class="curve thin s-accent"/><path d="M56 52 l5 5 m0 -5 l-5 5" class="curve thin s-accent"/></svg>
+      <span class="card-num">15 / 16</span>
+      <span class="card-title">Clustering &amp; K-means</span>
+      <p class="card-desc">Group points around moving centres.</p>
+    </a></li>
+    <li><a class="card" href="pca.html">
+      <svg class="thumb" viewBox="0 0 120 72" aria-hidden="true" focusable="false"><circle cx="24" cy="54" r="2.4" class="f-blue"/><circle cx="34" cy="46" r="2.4" class="f-blue"/><circle cx="40" cy="50" r="2.4" class="f-blue"/><circle cx="50" cy="40" r="2.4" class="f-blue"/><circle cx="58" cy="36" r="2.4" class="f-blue"/><circle cx="66" cy="32" r="2.4" class="f-blue"/><circle cx="72" cy="24" r="2.4" class="f-blue"/><circle cx="84" cy="22" r="2.4" class="f-blue"/><circle cx="92" cy="14" r="2.4" class="f-blue"/><circle cx="46" cy="34" r="2.4" class="f-blue"/><circle cx="70" cy="38" r="2.4" class="f-blue"/><line x1="14" y1="62" x2="104" y2="10" class="curve s-accent"/><line x1="44" y1="18" x2="76" y2="56" class="curve thin dashed s-violet"/></svg>
+      <span class="card-num">16 / 16</span>
+      <span class="card-title">Principal component analysis</span>
+      <p class="card-desc">Find the direction where the data spreads most.</p>
+    </a></li>
+  </ul>
+</section>
+</div>
+</main>
+<footer class="site-foot">Free, open-source visual notes. Works offline: open any page by double-clicking it.</footer>
+</body>
+</html>

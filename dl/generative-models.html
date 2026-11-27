@@ -1,0 +1,836 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Generative AI · Visual DL notes</title>
+<meta name="description" content="How generative models make new images: diffusion (noising, denoising, classifier-free guidance, latent diffusion, ControlNet), GANs as a forger-versus-detective game, and VAEs with a smooth latent space.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+.trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.trio figure { margin: 0; }
+.trio canvas { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 4px; image-rendering: pixelated; }
+.trio figcaption { margin-top: 4px; font-size: 0.82rem; color: var(--muted); text-align: center; }
+#v3-shape { max-width: 260px; margin: 0 auto; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="index.html" aria-current="page">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Deep learning &amp; generative AI</a></li>
+    <li aria-current="page">Generative AI</li>
+  </ol>
+</nav>
+
+<main id="main">
+<header class="hero">
+  <p class="kicker">Deep learning · Topic 16 of 17 · Generative &amp; efficient models</p>
+  <h1>Generative AI: VAE, GAN, diffusion</h1>
+  <p class="big-idea">A generative model does not sort pictures into boxes. It <em>makes new ones</em>: by learning to clean up noise, by out-tricking a critic, or by learning a smooth map of possibilities.</p>
+  <div class="hero-meta"><span>About 30 minutes</span><span>Needs: neural networks, normal distribution, loss functions</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>A sculptor looks at a block of marble and removes a little stone, then a little more, until a statue appears. A diffusion model does the same with static: it starts from pure random noise and removes a little noise at a time until a brand-new image appears. To learn how, it practised the opposite: taking real photos, adding static, and guessing exactly what static was added.</p>
+  </div>
+  <ul>
+    <li>Gradually adding static is the <span class="t">forward (noising) process</span>. Removing it step by step is the <span class="t">reverse (denoising) process</span>.</li>
+    <li>The network's one job is to guess the added noise: it is a <span class="t">noise predictor</span>, written <span class="m"><i>ε</i><sub><i>θ</i></sub></span>.</li>
+    <li>A <span class="t">GAN</span> (generative adversarial network) is a forger and a detective training against each other.</li>
+    <li>A <span class="t">VAE</span> (variational autoencoder) squeezes images into a small, smooth <span class="t">latent space</span> and learns to draw an image from any point in it.</li>
+  </ul>
+</section>
+
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Add noise to an image, then take it away</h3>
+    <p>Slide the noise level <i>t</i> from 0 (clean) to 1000 (pure static). The noisy image is a blend of the clean image and a fixed noise pattern. "Denoise" runs <i>t</i> back down.</p>
+  </div>
+  <div class="trio">
+    <figure><canvas id="v1-x0" role="img" aria-label="The clean image: a simple smiling face."></canvas><figcaption>clean <i>x</i><sub>0</sub></figcaption></figure>
+    <figure><canvas id="v1-eps" role="img" aria-label="The random noise pattern epsilon."></canvas><figcaption>noise <i>ε</i></figcaption></figure>
+    <figure><canvas id="v1-xt" role="img" aria-label="The noisy image at the chosen noise level."></canvas><figcaption>noisy <i>x</i><sub><i>t</i></sub></figcaption></figure>
+  </div>
+  <div class="viz-stage" style="margin-top:12px"><svg id="v1-svg" role="img" aria-label="Chart of how much signal and how much noise make up the image at each noise level, with a marker at the chosen level."></svg></div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">signal weight</span></li>
+    <li class="c-red"><span class="swatch"></span><span class="c-muted">noise weight</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">chosen t</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v1-m-label">Path</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-m-label">
+        <input type="radio" name="v1-m" id="v1-m0" value="ddpm" checked><label for="v1-m0">Diffusion (curved)</label>
+        <input type="radio" name="v1-m" id="v1-m1" value="flow"><label for="v1-m1">Rectified flow (straight)</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v1-t">Noise level <span class="m"><i>t</i></span></label>
+      <input type="range" id="v1-t" min="0" max="1000" step="1" value="207">
+      <output id="v1-t-out" for="v1-t"></output>
+    </div>
+    <div class="btn-row">
+      <button class="btn primary" type="button" id="v1-run">Denoise</button>
+      <button class="btn" type="button" id="v1-new">New noise</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Signal left ᾱₜ</span><span class="v" id="v1-r1">—</span></div>
+    <div class="readout"><span class="k">Signal weight</span><span class="v" id="v1-r2">—</span></div>
+    <div class="readout"><span class="k">Noise weight</span><span class="v" id="v1-r3">—</span></div>
+    <div class="readout accent"><span class="k">Centre pixel x<sub>t</sub></span><span class="v" id="v1-r4">—</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>The worked pixel.</strong> At t = 207, ᾱ ≈ 0.64, so the signal weight is 0.8 and the noise weight 0.6. A pixel with x<sub>0</sub> = 1 and ε = 0.5 becomes 0.8 + 0.3 = 1.1.</span><button class="btn small" type="button" data-try="pix">Set it up</button></li>
+    <li><span><strong>Half way is mostly noise.</strong> t = 500: only ᾱ ≈ 0.079 of the signal is left, and the face is hard to see.</span><button class="btn small" type="button" data-try="half">Set it up</button></li>
+    <li><span><strong>Straight line.</strong> Rectified flow: the image moves along a straight line to the noise, weights (1 − s) and s. Straight paths can be followed in fewer steps.</span><button class="btn small" type="button" data-try="flow">Set it up</button></li>
+    <li><span><strong>Generate.</strong> Start at t = 1000 and press Denoise. Here the true noise stands in for a perfect network; a real model must guess it at every step.</span><button class="btn small" type="button" data-try="gen">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> 28 × 28 image with pixels in [−1, 1]; noise is normal with mean 0 and spread 1 (seeded). Diffusion uses a linear schedule <i>β</i> from 0.0001 to 0.02 over 1000 steps, ᾱ<sub><i>t</i></sub> = Π(1 − <i>β</i>), and <i>x</i><sub><i>t</i></sub> = √ᾱ<sub><i>t</i></sub> <i>x</i><sub>0</sub> + √(1 − ᾱ<sub><i>t</i></sub>) <i>ε</i>. Rectified flow uses <i>s</i> = <i>t</i>/1000 and <i>x</i><sub><i>t</i></sub> = (1 − <i>s</i>)<i>x</i><sub>0</sub> + <i>s</i><i>ε</i>. The centre pixel is set to <i>x</i><sub>0</sub> = 1 with <i>ε</i> = 0.5 in the first noise pattern.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening in diffusion</h2>
+  <ol class="steps">
+    <li><strong>Training, step 1.</strong> Take a clean image <i>x</i><sub>0</sub> and pick a random noise level <i>t</i>.</li>
+    <li><strong>Mix in noise.</strong> Draw random noise <i>ε</i> the same shape as the image and blend: <i>x</i><sub><i>t</i></sub> = √ᾱ<sub><i>t</i></sub> <i>x</i><sub>0</sub> + √(1 − ᾱ<sub><i>t</i></sub>) <i>ε</i>. The square roots keep the overall spread at 1.</li>
+    <li><strong>Guess the noise.</strong> The network sees <i>x</i><sub><i>t</i></sub>, the step <i>t</i>, and a condition <i>c</i> such as the text prompt, and predicts <i>ε</i>. The loss is the squared error between the true and predicted noise.</li>
+    <li><strong>Generate.</strong> Start from pure noise. Predict the noise, remove part of it, repeat for tens to hundreds of steps.</li>
+    <li><strong>Follow the prompt harder.</strong> <span class="t">Classifier-free guidance</span> (CFG) runs the network twice, with the prompt and with an empty prompt, and pushes further in the direction the prompt points. A guidance scale <i>w</i> of about 5 to 10 gives stronger prompt adherence and less variety.</li>
+  </ol>
+  <h3>Making it cheaper and steerable</h3>
+  <p>In one sentence: <strong>latent diffusion</strong> plays the noise game on a small compressed version of the image to save compute, and text steers it through cross-attention. The details, and two newer tricks, are below.</p>
+  <details class="more">
+  <summary>Extra: latent diffusion, rectified flow and ControlNet in detail</summary>
+  <ul>
+    <li><span class="t">Latent diffusion</span> (Stable Diffusion) runs diffusion inside the small compressed space of a pretrained autoencoder (4 to 8× smaller per side), then a decoder turns the final latent into pixels. The denoiser is a <span class="t">U-Net</span> with <span class="t">cross-attention</span>: image features give the queries; the text (from a CLIP- or BERT-style encoder), a layout or a segmentation map gives the keys and values. That is how words steer each region. Uses: text-to-image, layout-to-image, inpainting, super-resolution.</li>
+    <li><span class="t">Rectified flow</span> (Stable Diffusion 3) moves along a straight line from image to noise and predicts the velocity <i>v</i> = <i>ε</i> − <i>x</i><sub>0</sub>. Its network is an <span class="t">MMDiT</span>: a Transformer with separate weights for text and image tokens but one joint attention over both.</li>
+    <li><span class="t">ControlNet</span> adds spatial control (edges, a pose skeleton, depth, a sketch). The original U-Net is locked; a trainable copy of its encoder reads the control image and connects back through <span class="t">zero convolutions</span>, 1×1 convolutions that start at 0. At first the copy adds nothing, so the pretrained model is not damaged, and training works even with small datasets.</li>
+  </ul>
+  </details>
+</section>
+
+<section class="story" aria-labelledby="s-gan">
+  <h2 id="s-gan"><span class="num">03</span>GANs: the forger and the detective</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>A forger paints fake banknotes. A detective looks at real and fake notes and says "real" or "fake". Each time the detective catches a fake, the forger learns what gave it away and improves. In the end the fakes are so good that the detective can only guess: 50/50.</p>
+  </div>
+  <p>The forger is the <span class="t">generator</span> <i>G</i>: it turns random noise <i>z</i> into a sample. The detective is the <span class="t">discriminator</span> <i>D</i>: it outputs the probability that its input is real. They play a <span class="t">minimax game</span>: <i>D</i> tries to be right, <i>G</i> tries to fool it. When <i>G</i> wins completely, <i>D</i>(<i>x</i>) = 0.5 everywhere.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Train a one-number GAN</h3>
+    <p>Real data (blue) are numbers around 3. The generator (orange) starts around −2. The violet curve is the detective's verdict <i>D</i>(<i>x</i>): near 1 means "looks real". Each step pushes the generator to where <i>D</i> is higher.</p>
+  </div>
+  <div class="viz-stage"><svg id="v2-svg" role="img" aria-label="Real data distribution, generator distribution with sample dots, and the discriminator curve on the same axis."></svg></div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">real data</span></li>
+    <li class="c-accent"><span class="swatch"></span><span class="c-muted">generator's fakes</span></li>
+    <li class="c-violet"><span class="swatch dash"></span><span class="c-muted">D(x): probability "real"</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-l-label">Generator loss</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-l-label">
+        <input type="radio" name="v2-l" id="v2-l0" value="ns" checked><label for="v2-l0">maximise log D (used)</label>
+        <input type="radio" name="v2-l" id="v2-l1" value="sat"><label for="v2-l1">minimise log(1 − D)</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v2-lr">Learning rate <span class="m"><i>η</i></span></label>
+      <input type="range" id="v2-lr" min="0.005" max="0.1" step="0.005" value="0.02">
+      <output id="v2-lr-out" for="v2-lr"></output>
+    </div>
+    <div class="btn-row">
+      <button class="btn" type="button" id="v2-step">Step</button>
+      <button class="btn primary" type="button" id="v2-run">Run</button>
+      <button class="btn" type="button" id="v2-reset">Reset</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Step</span><span class="v" id="v2-r1">0</span></div>
+    <div class="readout"><span class="k">Fake mean</span><span class="v" id="v2-r2">—</span></div>
+    <div class="readout"><span class="k">Fake spread</span><span class="v" id="v2-r3">—</span></div>
+    <div class="readout accent"><span class="k">Average D on fakes</span><span class="v" id="v2-r4">—</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>The game ends in a draw.</strong> Run with the usual loss. The fakes slide over to the real data, match their spread (0.5), and D on fakes settles at 0.5: the detective is reduced to guessing.</span><button class="btn small" type="button" data-try2="ns">Set it up</button></li>
+    <li><span><strong>Stuck at the start.</strong> Switch to "minimise log(1 − D)" and Run. When the fakes are easy to spot, D ≈ 0 and this loss is almost flat, so the forger barely learns. This is why GANs use the other form.</span><button class="btn small" type="button" data-try2="sat">Set it up</button></li>
+    <li><span><strong>Too eager.</strong> Raise η to 0.1: the fakes jump over in a few big steps.</span><button class="btn small" type="button" data-try2="fast">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> real data ~ N(3, 0.5<sup>2</sup>). Generator <i>G</i>(<i>z</i>) = <i>a</i><i>z</i> + <i>b</i> with <i>z</i> ~ N(0, 1), starting at <i>a</i> = 1, <i>b</i> = −2. To keep the picture clear, the detective is always the best possible one for the current fakes, <i>D</i>(<i>x</i>) = <i>p</i><sub>real</sub>(<i>x</i>) / (<i>p</i><sub>real</sub>(<i>x</i>) + <i>p</i><sub>fake</sub>(<i>x</i>)). Each generator step averages gradients over 64 seeded samples, each push capped at ±20. Real GANs train D and G alternately, which is much less stable and can suffer <strong>mode collapse</strong> (the generator makes only a few kinds of output).</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-vae">
+  <h2 id="s-vae"><span class="num">04</span>VAEs: a smooth map of possibilities</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Describe every drawing with just two dials: "how round" and "how big". An encoder reads a drawing and sets the dials, a little fuzzily. A decoder reads the dials and redraws the picture. If the dial settings of all drawings are packed together neatly around the middle, you can turn the dials to any setting and get a sensible new drawing.</p>
+  </div>
+  <p>An <span class="t">autoencoder</span> has an <span class="t">encoder</span> (image → short code) and a <span class="t">decoder</span> (code → image). A <span class="t">VAE</span> makes the code fuzzy. The encoder gives a fuzzy cloud, not a single point: a centre <i>μ</i> and a spread <i>σ</i>. A penalty (called the <span class="t">KL penalty</span>) keeps every cloud close to the middle of the map and about the same size, so the map has no empty gaps. Any point you pick then decodes to something sensible.</p>
+  <p>Two technical words for the same idea. The "middle of the map" is a standard normal bell curve, called the <span class="t">prior</span>. And the code is sampled as <i>z</i> = <i>μ</i> + <i>σ</i> · <i>ε</i>, with <i>ε</i> a random standard-normal number; writing it this way is the <span class="t">reparameterisation trick</span>, which lets gradients flow through the random sampling.</p>
+</section>
+
+<figure class="viz" id="viz3" aria-labelledby="viz3-title">
+  <div class="viz-head">
+    <h3 id="viz3-title">Walk through a VAE's latent space</h3>
+    <p>Drag the orange point around the 2-D latent space. The decoder draws the shape for that point. Dashed ovals are where the encoder puts four training shapes.</p>
+  </div>
+  <div class="viz-grid">
+    <div class="viz-stage"><svg id="v3-svg" role="img" aria-label="Latent space with axes z1 and z2, four dashed encoder clouds, the standard normal prior circle, and a draggable point."></svg></div>
+    <div class="viz-stage"><svg id="v3-shape" role="img" aria-label="The decoded shape for the chosen latent point."></svg></div>
+  </div>
+  <div class="controls">
+    <div class="btn-row">
+      <button class="btn primary" type="button" id="v3-sample">Sample from the prior</button>
+      <button class="btn" type="button" id="v3-centre">Go to the centre</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout accent"><span class="k">z = (z₁, z₂)</span><span class="v" id="v3-r1">—</span></div>
+    <div class="readout"><span class="k">Roundness → squareness</span><span class="v" id="v3-r2">—</span></div>
+    <div class="readout"><span class="k">Size</span><span class="v" id="v3-r3">—</span></div>
+  </div>
+  <p class="verdict" id="v3-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Between two shapes.</strong> Go half way between the big circle and the big square. You get a rounded square, a shape never seen in training.</span><button class="btn small" type="button" data-try3="mid">Set it up</button></li>
+    <li><span><strong>New samples.</strong> Press "Sample from the prior" a few times. Each z drawn from N(0, I) decodes to a sensible new shape, because the space has no holes.</span><button class="btn small" type="button" data-try3="sample">Set it up</button></li>
+    <li><span><strong>Small change, small effect.</strong> Use the arrow keys on the point: each nudge changes the drawing only a little. The space is smooth.</span><button class="btn small" type="button" data-try3="nudge">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> a hand-made toy decoder, not a trained network: <i>z</i><sub>1</sub> sets the shape (superellipse exponent from 2, a circle, to 8, nearly square) and <i>z</i><sub>2</sub> sets the size. Training-shape clouds have <i>σ</i> = 0.5. The grey circle has radius 1: one standard deviation of the prior N(0, I).</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-uses">
+  <h2 id="s-uses"><span class="num">05</span>What generative models are used for</h2>
+  <ul>
+    <li><strong>Text:</strong> summaries, answers, translations and code. For example, a chat assistant drafting an email.</li>
+    <li><strong>Images:</strong> pictures from a sentence. For example, latent diffusion (Stable Diffusion) turning "a red bike in the rain" into a photo.</li>
+    <li><strong>Video:</strong> short clips from text. For example, Sora, a diffusion Transformer over space-time patches.</li>
+    <li><strong>Documents and questions about images:</strong> <span class="t">visual question answering</span> (VQA) answers questions about a picture, and <span class="t">visually-rich document understanding</span> reads forms and receipts where layout matters. One end-to-end model (GPT-4o) now takes text, images and audio together and replies to speech in about 320 ms.</li>
+  </ul>
+  <details class="more">
+  <summary>Extra: a longer tour of uses and named models (skip on first read)</summary>
+  <p><strong>Text:</strong> summarising, answering questions, translating, ad copy, reasoning problems, lists, titles, keyword tags, sentiment, chemistry, essays and code completion. Harder uses: travel planning under uncertainty (judged on buffer time between activities, crowd-aware timing and absorbing delays), multi-agent planning (hotel, transport and meal agents coordinated by a planner plus a rule-based scheduler), deep research questions, and models that hand subtasks to other LLMs.</p>
+  <p><strong>Vision:</strong> classification, detection, retrieval, segmentation, self-driving, medical imaging, fake-news detection, tracking. Visual question answering (VQA) asks about objects, counts, fine details or common sense ("Is this person expecting company?"). Visually-rich document understanding reads forms, receipts and invoices, where meaning depends on text plus layout, for example to extract key–value pairs as JSON. One end-to-end model (GPT-4o) can now take text, images and audio together and answer speech in about 320 ms, instead of a speech-to-text → LLM → text-to-speech pipeline that loses tone of voice.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Model</th><th>What it does and how</th></tr></thead>
+      <tbody>
+        <tr><td>CoDi</td><td>Any-to-any generation (text, image, audio in; for example video + audio out). Each modality's encoder maps into a shared space; per-modality diffusion models are linked by cross-attention.</td></tr>
+        <tr><td>MiniGPT-4</td><td>Frozen vision encoder → one trainable linear layer → frozen LLM. A second stage on a few thousand detailed descriptions made its text fluent.</td></tr>
+        <tr><td>DeepSeek-OCR</td><td>Renders long text as an image and uses vision tokens as compressed context: about 97% accuracy at under 10× compression.</td></tr>
+        <tr><td>Genie</td><td>Turns one image into a playable 2-D game world. Learned 8 discrete actions on its own from game videos without action labels.</td></tr>
+        <tr><td>VideoPoet</td><td>A decoder-only LLM (not diffusion) that predicts video and audio tokens one after another.</td></tr>
+        <tr><td>Sora, Imagen Video</td><td>Diffusion Transformer over space-time patches; cascaded video diffusion.</td></tr>
+        <tr><td>SAM 2 / SAM 3</td><td>Segment anything in video (with a memory of past frames); segment every instance of a concept from a short phrase or an example box.</td></tr>
+        <tr><td>Image transcreation</td><td>Adapting an image to another culture (food, currency, characters).</td></tr>
+      </tbody>
+    </table>
+  </div>
+  </details>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">06</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Generative model</dt><dd>A model that produces new samples (text, images, audio) rather than labels.</dd></div>
+    <div><dt>Diffusion model</dt><dd>Learns to remove noise; generates by denoising pure noise step by step.</dd></div>
+    <div><dt>Forward / reverse process</dt><dd>Adding noise step by step / removing it step by step.</dd></div>
+    <div><dt>ᾱ<sub>t</sub> (alpha-bar)</dt><dd>How much of the original signal remains at step t: near 1 almost clean, near 0 almost pure noise.</dd></div>
+    <div><dt>Noise predictor ε<sub>θ</sub></dt><dd>The network that guesses the noise in x<sub>t</sub>, given t and the condition c.</dd></div>
+    <div><dt>Condition c</dt><dd>What steers generation: a text prompt, a layout, a segmentation map.</dd></div>
+    <div><dt>Classifier-free guidance (CFG)</dt><dd>Push the prediction further from the no-prompt version towards the prompt version, by a scale w.</dd></div>
+    <div><dt>Guidance scale w</dt><dd>w = 1 is plain conditional prediction; w &gt; 1 follows the prompt more, with less variety.</dd></div>
+    <div><dt>Latent diffusion</dt><dd>Diffusion inside an autoencoder's small latent space; a decoder makes the pixels.</dd></div>
+    <div><dt>U-Net</dt><dd>The usual image denoiser: down-sampling and up-sampling paths with skip links.</dd></div>
+    <div><dt>Cross-attention (in diffusion)</dt><dd>Image features ask (queries); text features answer (keys, values).</dd></div>
+    <div><dt>Rectified flow</dt><dd>A straight-line path between image and noise; the model predicts the velocity ε − x<sub>0</sub>.</dd></div>
+    <div><dt>MMDiT</dt><dd>A Transformer with separate weights for text and image tokens but joint attention.</dd></div>
+    <div><dt>ControlNet</dt><dd>A trainable copy of the encoder that adds spatial control to a locked model.</dd></div>
+    <div><dt>Zero convolution</dt><dd>A 1×1 convolution starting at 0, so the new branch adds nothing at first.</dd></div>
+    <div><dt>GAN</dt><dd>A generator and a discriminator trained against each other.</dd></div>
+    <div><dt>Generator G</dt><dd>Turns random noise z into a sample.</dd></div>
+    <div><dt>Discriminator D</dt><dd>Outputs the probability that its input is real.</dd></div>
+    <div><dt>Minimax game</dt><dd>D maximises the objective, G minimises it.</dd></div>
+    <div><dt>Non-saturating loss</dt><dd>G maximises log D(G(z)) instead of minimising log(1 − D(G(z))), so it still learns when D easily spots fakes.</dd></div>
+    <div><dt>Mode collapse</dt><dd>The generator produces only a few kinds of output that fool D.</dd></div>
+    <div><dt>Autoencoder</dt><dd>Encoder squeezes the input to a short code; decoder rebuilds it.</dd></div>
+    <div><dt>VAE</dt><dd>An autoencoder whose code is a probability cloud, kept close to a standard normal prior.</dd></div>
+    <div><dt>Latent space</dt><dd>The space of codes z; nearby codes decode to similar outputs.</dd></div>
+    <div><dt>Reparameterisation trick</dt><dd>Sample z = μ + σ·ε so gradients can flow into μ and σ.</dd></div>
+    <div><dt>Prior</dt><dd>The distribution codes should follow, usually N(0, I); new samples are drawn from it.</dd></div>
+    <div><dt>KL divergence</dt><dd>How different one distribution is from another; the VAE's penalty for straying from the prior.</dd></div>
+    <div><dt>VQA</dt><dd>Visual question answering: answer questions about an image.</dd></div>
+    <div><dt>VRDU</dt><dd>Visually-rich document understanding: forms, receipts, invoices.</dd></div>
+    <div><dt>Autoregressive video model</dt><dd>Predicts video tokens one after another, like an LLM (VideoPoet).</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">07</span>The maths, gently</h2>
+  <h3>Noising and the training loss</h3>
+  <div class="math"><i>x</i><sub><i>t</i></sub> = √ᾱ<sub><i>t</i></sub> · <i>x</i><sub>0</sub> + √(1 − ᾱ<sub><i>t</i></sub>) · <i>ε</i>,&nbsp;&nbsp; loss = ‖<i>ε</i> − <i>ε</i><sub><i>θ</i></sub>(<i>x</i><sub><i>t</i></sub>, <i>t</i>, <i>c</i>)‖<sup>2</sup></div>
+  <dl class="where">
+    <div><dt><i>x</i><sub>0</sub></dt><dd>the clean image</dd></div>
+    <div><dt><i>ε</i></dt><dd>random normal noise, same shape as the image</dd></div>
+    <div><dt>ᾱ<sub><i>t</i></sub></dt><dd>share of signal left at step <i>t</i>, between 0 and 1</dd></div>
+    <div><dt><i>ε</i><sub><i>θ</i></sub></dt><dd>the network's guess of the noise; <i>θ</i> are its weights</dd></div>
+    <div><dt>‖·‖<sup>2</sup></dt><dd>squared error, summed over pixels</dd></div>
+  </dl>
+  <p>One pixel: <i>x</i><sub>0</sub> = 1.0, <i>ε</i> = 0.5, ᾱ<sub><i>t</i></sub> = 0.64. Then <i>x</i><sub><i>t</i></sub> = 0.8 × 1.0 + 0.6 × 0.5 = 0.8 + 0.3 = 1.1. Why square roots? If <i>x</i><sub>0</sub> and <i>ε</i> each have spread 1, the mix has variance ᾱ + (1 − ᾱ) = 1.</p>
+
+  <h3>Classifier-free guidance</h3>
+  <div class="math"><i>ε̂</i> = <i>ε</i><sub><i>θ</i></sub>(<i>x</i><sub><i>t</i></sub>, ∅) + <i>w</i> · (<i>ε</i><sub><i>θ</i></sub>(<i>x</i><sub><i>t</i></sub>, <i>c</i>) − <i>ε</i><sub><i>θ</i></sub>(<i>x</i><sub><i>t</i></sub>, ∅))</div>
+  <dl class="where">
+    <div><dt>∅</dt><dd>an empty prompt (no condition)</dd></div>
+    <div><dt><i>c</i></dt><dd>the prompt</dd></div>
+    <div><dt><i>w</i></dt><dd>the guidance scale</dd></div>
+  </dl>
+  <p>Unconditional prediction 0.2, conditional 0.5, <i>w</i> = 3: <i>ε̂</i> = 0.2 + 3 × 0.3 = 1.1. The prompt's effect (0.3) is tripled.</p>
+
+  <h3>Rectified flow</h3>
+  <div class="math"><i>x</i><sub><i>t</i></sub> = (1 − <i>t</i>) <i>x</i><sub>0</sub> + <i>t</i> <i>ε</i>,&nbsp;&nbsp; <i>v</i> = <i>ε</i> − <i>x</i><sub>0</sub></div>
+  <dl class="where">
+    <div><dt><i>t</i></dt><dd>runs from 0 (clean) to 1 (pure noise)</dd></div>
+    <div><dt><i>v</i></dt><dd>the velocity: the direction of the straight line, which the model learns to predict</dd></div>
+  </dl>
+  <p><i>x</i><sub>0</sub> = 1, <i>ε</i> = −1, <i>t</i> = 0.25: <i>x</i><sub><i>t</i></sub> = 0.75 − 0.25 = 0.5, and the target velocity is −1 − 1 = −2.</p>
+
+  <h3>The GAN game</h3>
+  <div class="math">min<sub><i>G</i></sub> max<sub><i>D</i></sub>&nbsp; E<sub><i>x</i>~data</sub>[log <i>D</i>(<i>x</i>)] + E<sub><i>z</i></sub>[log(1 − <i>D</i>(<i>G</i>(<i>z</i>)))]</div>
+  <dl class="where">
+    <div><dt>E[·]</dt><dd>average over real examples, or over random noise <i>z</i></dd></div>
+    <div><dt><i>D</i>(<i>x</i>)</dt><dd>the discriminator's probability that <i>x</i> is real</dd></div>
+    <div><dt><i>G</i>(<i>z</i>)</dt><dd>a fake made from noise <i>z</i></dd></div>
+  </dl>
+  <p>For a fixed generator, the best detective is <i>D</i>*(<i>x</i>) = <i>p</i><sub>data</sub>(<i>x</i>) / (<i>p</i><sub>data</sub>(<i>x</i>) + <i>p</i><sub><i>G</i></sub>(<i>x</i>)). When the fakes match the data exactly, this is 1/2 everywhere.</p>
+
+  <h3>The VAE loss</h3>
+  <div class="math">loss = reconstruction error + KL(N(<i>μ</i>, <i>σ</i><sup>2</sup>) ‖ N(0, 1)),&nbsp;&nbsp; KL = ½(<i>μ</i><sup>2</sup> + <i>σ</i><sup>2</sup> − 1 − ln <i>σ</i><sup>2</sup>)</div>
+  <dl class="where">
+    <div><dt><i>μ</i>, <i>σ</i></dt><dd>the encoder's mean and spread for one latent dimension</dd></div>
+    <div><dt>reconstruction error</dt><dd>how different the decoded image is from the input</dd></div>
+    <div><dt>KL</dt><dd>zero only when <i>μ</i> = 0 and <i>σ</i> = 1</dd></div>
+  </dl>
+  <p><i>μ</i> = 1, <i>σ</i> = 0.5: KL = ½(1 + 0.25 − 1 − ln 0.25) = ½(0.25 + 1.386) = 0.818.</p>
+  <div class="callout warn"><span class="callout-label">Watch out</span><p>The diffusion network predicts the <strong>noise</strong>, not the clean image. VideoPoet is autoregressive, not diffusion. And ControlNet's zero convolutions start at zero so the pretrained model is untouched at the start.</p></div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">08</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>Diffusion: x<sub>t</sub> = √ᾱ<sub>t</sub> x<sub>0</sub> + √(1 − ᾱ<sub>t</sub>) ε; train the network to predict ε (squared error); generate by denoising pure noise step by step.</li>
+      <li>Latent diffusion works in a small autoencoder space; text enters through cross-attention.</li>
+      <li>CFG: ε̂ = ε<sub>∅</sub> + w(ε<sub>c</sub> − ε<sub>∅</sub>). Rectified flow follows a straight line.</li>
+      <li>ControlNet = locked model + trainable copy joined by zero convolutions.</li>
+      <li>GAN: generator vs discriminator; at the end D = 0.5. Use the non-saturating generator loss.</li>
+      <li>VAE: encoder gives μ, σ; z = μ + σε; KL keeps the latent space smooth so prior samples decode well.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">09</span>Go deeper</h2>
+  <p>Diffusion, guidance, GANs and VAEs worked on single numbers you can check by hand, every formula in one place, and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" id="ws1" role="group" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: noise one pixel, then score the network</h4>
+      <p>Clean pixel <span class="m"><i>x</i><sub>0</sub> = 1.0</span>, noise <span class="m"><i>ε</i> = 0.5</span>, signal share <span class="m">ᾱ<sub><i>t</i></sub> = 0.64</span>. The network will guess <span class="m"><i>ε</i><sub><i>θ</i></sub> = 0.4</span>.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="A number line with the clean pixel, the scaled signal, the added noise and the noisy pixel marked as the steps go."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">√ᾱ<sub><i>t</i></sub> = √0.64 = 0.8; &nbsp;√(1 − ᾱ<sub><i>t</i></sub>) = √0.36 = 0.6.</div>
+          <p class="step-why">These two weights say how much clean signal and how much noise go into the mix at this step.</p></li>
+        <li><div class="step-work">Signal part: 0.8 × 1.0 = 0.8.</div>
+          <p class="step-why">The clean pixel is shrunk towards 0.</p></li>
+        <li><div class="step-work">Noise part: 0.6 × 0.5 = 0.3. Noisy pixel <i>x</i><sub><i>t</i></sub> = 0.8 + 0.3 = 1.1.</div>
+          <p class="step-why">This is the input the network sees during training, together with <i>t</i> and the prompt.</p></li>
+        <li><div class="step-work">Variance check: 0.8<sup>2</sup> + 0.6<sup>2</sup> = 0.64 + 0.36 = 1.</div>
+          <p class="step-why">If the pixel and the noise each have spread 1, the mix also has spread 1. That is why square roots are used.</p></li>
+        <li><div class="step-work">Network guesses <i>ε</i><sub><i>θ</i></sub> = 0.4. Loss = (0.5 − 0.4)<sup>2</sup> = 0.01.</div>
+          <p class="step-why">The network is trained to predict the <strong>noise</strong>, and is scored by squared error against the true noise.</p></li>
+        <li><div class="step-work">Undo the mix: <i>x̂</i><sub>0</sub> = (<i>x</i><sub><i>t</i></sub> − 0.6 <i>ε̂</i>) / 0.8. True noise: (1.1 − 0.3)/0.8 = 1.0. Guess 0.4: (1.1 − 0.24)/0.8 = 1.075.</div>
+          <p class="step-why">Knowing the noise recovers the clean pixel exactly. A slightly wrong guess gives a slightly wrong pixel, so generation removes noise a little at a time.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: guidance and a straight-line path</h4>
+      <p>Classifier-free guidance on one pixel, then one point of rectified flow.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">Without prompt the network predicts 0.2; with prompt 0.5. The prompt's effect: 0.5 − 0.2 = 0.3.</div>
+          <p class="step-why">The same network is run twice, once with an empty prompt.</p></li>
+        <li><div class="step-work">Guidance <i>w</i> = 3: <i>ε̂</i> = 0.2 + 3 × 0.3 = 1.1.</div>
+          <p class="step-why">Start from the no-prompt guess and push three times as far in the prompt's direction. <i>w</i> = 1 would give the plain 0.5.</p></li>
+        <li><div class="step-work">Rectified flow, <i>x</i><sub>0</sub> = 1, <i>ε</i> = −1, <i>t</i> = 0.25: <i>x</i><sub><i>t</i></sub> = 0.75 × 1 + 0.25 × (−1) = 0.5.</div>
+          <p class="step-why">The noisy point lies a quarter of the way along a straight line from image to noise.</p></li>
+        <li><div class="step-work">Target velocity <i>v</i> = <i>ε</i> − <i>x</i><sub>0</sub> = −1 − 1 = −2.</div>
+          <p class="step-why">The network learns the direction of that line. Straight paths can be followed in fewer sampling steps.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws3-title">
+    <div class="stepper-head">
+      <h4 id="ws3-title">Example 3: the best detective, and a VAE's penalty</h4>
+      <p>A GAN discriminator at one point, then the KL term and a sampled code for one VAE latent dimension.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">At some <i>x</i>, <i>p</i><sub>data</sub>(<i>x</i>) = 0.6 and <i>p</i><sub><i>G</i></sub>(<i>x</i>) = 0.2. <i>D</i>*(<i>x</i>) = 0.6 / (0.6 + 0.2) = 0.75.</div>
+          <p class="step-why">The best detective says "real" in proportion to how much of the density there is real. Here 3 out of 4.</p></li>
+        <li><div class="step-work">If the generator matches the data, <i>p</i><sub><i>G</i></sub> = <i>p</i><sub>data</sub>, so <i>D</i>* = <i>p</i> / 2<i>p</i> = 0.5 everywhere.</div>
+          <p class="step-why">A perfect forger reduces the detective to a coin flip. That is the end of the game, not a failure.</p></li>
+        <li><div class="step-work">VAE, <i>μ</i> = 1, <i>σ</i> = 0.5: KL = ½(1 + 0.25 − 1 − ln 0.25) = ½(0.25 + 1.386) = 0.818.</div>
+          <p class="step-why">For a normal N(<i>μ</i>, <i>σ</i><sup>2</sup>) compared with N(0, 1), KL has this exact closed-form formula, so no integral is needed. The penalty is above 0 because this cloud is off-centre and too narrow. It would be 0 only at <i>μ</i> = 0, <i>σ</i> = 1.</p></li>
+        <li><div class="step-work">Sample with <i>ε</i> = −0.4: <i>z</i> = <i>μ</i> + <i>σ</i><i>ε</i> = 1 + 0.5 × (−0.4) = 0.8.</div>
+          <p class="step-why">The reparameterisation trick: the randomness sits in <i>ε</i>, so gradients can flow through <i>μ</i> and <i>σ</i>.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Forward noising</h4>
+      <div class="math"><i>x</i><sub><i>t</i></sub> = √ᾱ<sub><i>t</i></sub> <i>x</i><sub>0</sub> + √(1 − ᾱ<sub><i>t</i></sub>) <i>ε</i></div>
+      <dl class="where">
+        <div><dt><i>x</i><sub>0</sub></dt><dd>clean image</dd></div>
+        <div><dt><i>ε</i></dt><dd>standard normal noise</dd></div>
+        <div><dt>ᾱ<sub><i>t</i></sub></dt><dd>share of signal left at step <i>t</i>. Read "alpha-bar": the bar means a running product, ᾱ<sub><i>t</i></sub> = (1 − <i>β</i><sub>1</sub>)(1 − <i>β</i><sub>2</sub>) … (1 − <i>β</i><sub><i>t</i></sub>), multiplying the keep fraction of every step up to <i>t</i></dd></div>
+      </dl>
+      <p class="use-when">you make a training input at any noise level in one jump.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Diffusion training loss</h4>
+      <div class="math">loss = ‖<i>ε</i> − <i>ε</i><sub><i>θ</i></sub>(<i>x</i><sub><i>t</i></sub>, <i>t</i>, <i>c</i>)‖<sup>2</sup></div>
+      <dl class="where">
+        <div><dt><i>ε</i><sub><i>θ</i></sub></dt><dd>network's guess of the noise</dd></div>
+        <div><dt><i>c</i></dt><dd>condition, such as the text prompt</dd></div>
+      </dl>
+      <p class="use-when">you train a diffusion model: predict the noise, squared error.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Classifier-free guidance</h4>
+      <div class="math"><i>ε̂</i> = <i>ε</i><sub><i>θ</i></sub>(<i>x</i><sub><i>t</i></sub>, ∅) + <i>w</i>(<i>ε</i><sub><i>θ</i></sub>(<i>x</i><sub><i>t</i></sub>, <i>c</i>) − <i>ε</i><sub><i>θ</i></sub>(<i>x</i><sub><i>t</i></sub>, ∅))</div>
+      <dl class="where">
+        <div><dt>∅</dt><dd>empty prompt</dd></div>
+        <div><dt><i>w</i></dt><dd>guidance scale, often 5 to 10</dd></div>
+      </dl>
+      <p class="use-when">you want images that follow the prompt more closely, at the cost of variety.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Rectified flow</h4>
+      <div class="math"><i>x</i><sub><i>t</i></sub> = (1 − <i>t</i>)<i>x</i><sub>0</sub> + <i>t</i><i>ε</i>, &nbsp;<i>v</i> = <i>ε</i> − <i>x</i><sub>0</sub></div>
+      <dl class="where">
+        <div><dt><i>t</i></dt><dd>0 = clean, 1 = pure noise</dd></div>
+        <div><dt><i>v</i></dt><dd>velocity along the straight line</dd></div>
+      </dl>
+      <p class="use-when">you want fewer sampling steps with straight paths (Stable Diffusion 3).</p>
+    </li>
+    <li class="formula-card">
+      <h4>The GAN game</h4>
+      <div class="math">min<sub><i>G</i></sub> max<sub><i>D</i></sub> E<sub><i>x</i></sub>[log <i>D</i>(<i>x</i>)] + E<sub><i>z</i></sub>[log(1 − <i>D</i>(<i>G</i>(<i>z</i>)))]</div>
+      <dl class="where">
+        <div><dt><i>D</i>(<i>x</i>)</dt><dd>probability that <i>x</i> is real</dd></div>
+        <div><dt><i>G</i>(<i>z</i>)</dt><dd>fake made from noise <i>z</i></dd></div>
+        <div><dt>E<sub><i>x</i></sub>[…], E<sub><i>z</i></sub>[…]</dt><dd>expected value: the average of […] over real images <i>x</i>, or over noise samples <i>z</i></dd></div>
+      </dl>
+      <p class="use-when">you set up a generator and a discriminator to train against each other.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Best discriminator</h4>
+      <div class="math"><i>D</i>*(<i>x</i>) = <i>p</i><sub>data</sub>(<i>x</i>) / (<i>p</i><sub>data</sub>(<i>x</i>) + <i>p</i><sub><i>G</i></sub>(<i>x</i>))</div>
+      <dl class="where">
+        <div><dt><i>p</i><sub>data</sub>, <i>p</i><sub><i>G</i></sub></dt><dd>densities of real data and of fakes</dd></div>
+      </dl>
+      <p class="use-when">you ask what a perfect detective would say; it is 0.5 once the fakes match.</p>
+    </li>
+    <li class="formula-card">
+      <h4>VAE loss and KL</h4>
+      <div class="math left">loss = reconstruction error + KL<br>KL = ½(<i>μ</i><sup>2</sup> + <i>σ</i><sup>2</sup> − 1 − ln <i>σ</i><sup>2</sup>)</div>
+      <dl class="where">
+        <div><dt><i>μ</i>, <i>σ</i></dt><dd>encoder's centre and spread for one latent dimension</dd></div>
+        <div><dt>KL</dt><dd>distance from the prior N(0, 1); 0 only at <i>μ</i> = 0, <i>σ</i> = 1</dd></div>
+      </dl>
+      <p class="use-when">you train a VAE and want a latent space with no holes.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Reparameterisation trick</h4>
+      <div class="math"><i>z</i> = <i>μ</i> + <i>σ</i> · <i>ε</i>, &nbsp;<i>ε</i> ~ N(0, 1)</div>
+      <dl class="where">
+        <div><dt><i>ε</i></dt><dd>random standard normal number</dd></div>
+        <div><dt><i>z</i></dt><dd>here the VAE's code; in the GAN, <i>z</i> is the noise fed to <i>G</i>. Same letter, two different things</dd></div>
+      </dl>
+      <p class="use-when">you need gradients to pass through a random sample.</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"The diffusion network predicts the clean image"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Feed in a noisy picture, train the network to output the clean one.</p></div>
+        <div class="mistake-right"><p>The standard network predicts the <strong>noise</strong> <i>ε</i>. The clean estimate is then (<i>x</i><sub><i>t</i></sub> − √(1 − ᾱ<sub><i>t</i></sub>) <i>ε̂</i>) / √ᾱ<sub><i>t</i></sub>, as in Example 1.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Minimise log(1 − D) to train the generator"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Use the game's formula as it stands for the generator.</p></div>
+        <div class="mistake-right"><p>Early on the fakes are easy to spot, <i>D</i> ≈ 0, and log(1 − <i>D</i>) is almost flat there: slope −1.01 at <i>D</i> = 0.01. Maximising log <i>D</i>(<i>G</i>(<i>z</i>)) instead (the non-saturating loss) has slope 1/<i>D</i> = 100 there, so the generator actually learns.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Two generator loss curves against D from 0 to 1. log of 1 minus D is nearly flat near D equals 0; minus log D is very steep there."></svg>
+        <figcaption>Near <i>D</i> = 0 (fakes easily caught), only −log <i>D</i> gives a strong push.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"D = 0.5 means the detective is broken"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>A discriminator that says 0.5 everywhere has failed to learn.</p></div>
+        <div class="mistake-right"><p>It is the goal of the game: the fakes match the data, so even the best detective can only guess.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"A VAE is just an autoencoder with noise"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Drop the KL term; reconstruction is what matters.</p></div>
+        <div class="mistake-right"><p>Without KL the codes spread out with gaps between them, and random points decode to junk. KL packs them around the centre so samples from N(0, 1) decode well.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"More guidance is always better"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Turn <i>w</i> up as high as it goes.</p></div>
+        <div class="mistake-right"><p>Higher <i>w</i> follows the prompt more closely but loses variety and can over-saturate. Around 5 to 10 is usual.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="compression-multimodal.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Small models, compression &amp; multimodal</span><span class="lead-why">How models learn to see as well as read, and how big models are shrunk to run anywhere.</span></a></li>
+    <li><a class="lead-card" href="attention.html"><span class="lead-kicker">Look back</span><span class="lead-title">Attention: queries, keys, values</span><span class="lead-why">Cross-attention is how the text prompt steers a latent-diffusion U-Net.</span></a></li>
+    <li><a class="lead-card" href="loss-functions.html"><span class="lead-kicker">Look back</span><span class="lead-title">Loss functions</span><span class="lead-why">Squared error, cross-entropy and KL divergence: the losses inside diffusion, GANs and VAEs.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="prompting-rag-agents.html"><small>← Previous</small><span class="title">Prompting, RAG &amp; agents</span></a>
+  <a class="next" href="compression-multimodal.html"><small>Next →</small><span class="title">Small models, compression &amp; multimodal</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ================= VIZ 1: diffusion ================= */
+  var S = 28, T = 1000;
+  var ABAR = [1], ab = 1;
+  for (var t = 1; t <= T; t++) { var beta = 1e-4 + (0.02 - 1e-4) * (t - 1) / (T - 1); ab *= 1 - beta; ABAR.push(ab); }
+  // clean image: smiley in [-1, 1]
+  var X0 = [];
+  for (var y = 0; y < S; y++) for (var x = 0; x < S; x++) {
+    var dx = x - 13.5, dy = y - 13.5, r = Math.sqrt(dx * dx + dy * dy), v = -1;
+    if (r < 12) v = 0.2;
+    if (r < 12 && r > 10.5) v = 1;
+    if (Math.hypot(x - 9.5, y - 10) < 2 || Math.hypot(x - 17.5, y - 10) < 2) v = -0.8;
+    if (r > 5 && r < 7 && dy > 2) v = -0.8;
+    X0.push(v);
+  }
+  var CENTRE = 13 * S + 14;
+  X0[CENTRE] = 1;
+  var s1 = { t: 207, mode: 'ddpm', seed: 1, eps: null };
+  function makeEps() {
+    var rng = V.rng(100 + s1.seed), e = [];
+    for (var i = 0; i < S * S; i++) e.push(V.gauss(rng));
+    if (s1.seed === 1) e[CENTRE] = 0.5;
+    s1.eps = e;
+  }
+  function weights(t) {
+    if (s1.mode === 'flow') { var sv = t / T; return [1 - sv, sv]; }
+    return [Math.sqrt(ABAR[t]), Math.sqrt(1 - ABAR[t])];
+  }
+  function paint(cv, arr) {
+    var ctx = V.canvas(cv, S, S), C = V.colors();
+    for (var i = 0; i < S * S; i++) {
+      var u = V.clamp((arr[i] + 1.5) / 3, 0, 1);
+      ctx.fillStyle = V.mix(C.ink, C.surface, u);
+      ctx.fillRect(i % S, Math.floor(i / S), 1, 1);
+    }
+  }
+  var svg1 = V.$('#v1-svg');
+  var P1 = V.plot(svg1, { w: 640, h: 184, m: { t: 14, r: 16, b: 44, l: 40 }, x: [0, T], y: [0, 1] });
+  V.axes(P1.layer('axes', true), P1.xs, P1.ys, { xTicks: 5, yTicks: 2, xLabel: 'noise level t' });
+  var sigP = V.svg('path', { 'class': 'curve s-blue' }, P1.layer('c'));
+  var noiP = V.svg('path', { 'class': 'curve s-red' }, P1.layer('c'));
+  var mk = V.svg('line', { 'class': 'leader' }, P1.layer('m'));
+  var d1 = V.svg('circle', { r: 5, 'class': 'f-accent' }, P1.layer('m'));
+  var d2 = V.svg('circle', { r: 5, 'class': 'f-accent' }, P1.layer('m'));
+  function curves() {
+    sigP.setAttribute('d', V.fnPath(function (t) { return weights(Math.round(t))[0]; }, P1.xs, P1.ys, 0, T, 200));
+    noiP.setAttribute('d', V.fnPath(function (t) { return weights(Math.round(t))[1]; }, P1.xs, P1.ys, 0, T, 200));
+  }
+  function draw1() {
+    var w = weights(s1.t), xt = X0.map(function (v, i) { return w[0] * v + w[1] * s1.eps[i]; });
+    paint(V.$('#v1-x0'), X0); paint(V.$('#v1-eps'), s1.eps); paint(V.$('#v1-xt'), xt);
+    V.attr(mk, { x1: P1.xs(s1.t), x2: P1.xs(s1.t), y1: P1.y0, y2: P1.y1 });
+    V.attr(d1, { cx: P1.xs(s1.t), cy: P1.ys(w[0]) });
+    V.attr(d2, { cx: P1.xs(s1.t), cy: P1.ys(w[1]) });
+    V.text('#v1-r1', s1.mode === 'ddpm' ? V.fmt(ABAR[s1.t], 4) : '— (straight line)');
+    V.text('#v1-r2', V.fmt(w[0], 3));
+    V.text('#v1-r3', V.fmt(w[1], 3));
+    V.text('#v1-r4', V.fmt(w[0], 3) + '×' + V.fmt(X0[CENTRE], 1) + ' + ' + V.fmt(w[1], 3) + '×' + V.fmt(s1.eps[CENTRE], 2) + ' = ' + V.fmt(xt[CENTRE], 3));
+    var sig = w[0] * w[0];
+    V.text('#v1-verdict', s1.t === 0 ? 'No noise: x₀ itself.' : s1.t === T ? 'Pure static: nothing of the image is left. Generation starts here.' : sig > 0.6 ? 'Mostly image, a little static. The network\'s job here is easy: spot faint noise.' : sig > 0.15 ? 'Image and static are mixed. You can still guess the shape.' : 'Almost all static. The network must imagine most of the picture.');
+  }
+  var tS = V.bindSlider('#v1-t', { out: '#v1-t-out', fmt: function (v) { return String(v); }, onInput: function (v) { s1.t = v; draw1(); } });
+  var m1 = V.bindRadios('v1-m', function (v) { s1.mode = v; curves(); draw1(); });
+  var run1 = V.ticker(function () { if (s1.t <= 0) return false; tS.set(Math.max(0, s1.t - 20)); return s1.t > 0; }, 0.04).onStop(function () { V.text('#v1-run', 'Denoise'); });
+  V.$('#v1-run').addEventListener('click', function () {
+    if (run1.running()) { run1.stop(); return; }
+    if (V.reducedMotion()) { tS.set(0); return; }
+    V.text('#v1-run', 'Pause'); run1.start();
+  });
+  V.$('#v1-new').addEventListener('click', function () { s1.seed += 1; makeEps(); draw1(); });
+  var TRY1 = { pix: ['ddpm', 207], half: ['ddpm', 500], flow: ['flow', 500], gen: ['ddpm', 1000] };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY1[b.getAttribute('data-try')];
+      run1.stop(); if (s1.seed !== 1) { s1.seed = 1; makeEps(); }
+      m1.set(p[0], true); s1.mode = p[0]; curves(); tS.set(p[1]);
+    });
+  });
+  V.onTheme(draw1);
+  makeEps(); curves(); draw1();
+
+  /* ================= VIZ 2: GAN ================= */
+  var MU = 3, SD = 0.5;
+  function npdf(x, m, s) { return V.normalPdf(x, m, s); }
+  var svg2 = V.$('#v2-svg');
+  var P2 = V.plot(svg2, { w: 640, h: 300, m: { t: 16, r: 40, b: 34, l: 40 }, x: [-5, 6], y: [0, 1] });
+  V.axes(P2.layer('axes', true), P2.xs, P2.ys, { xTicks: 11, yTicks: 2, xLabel: 'value x' });
+  V.svg('text', { x: P2.x1 + 4, y: P2.y1 + 10, 'class': 'tick', text: 'D' }, P2.layer('axes', true));
+  var realP = V.svg('path', { 'class': 'curve s-blue fs-blue', 'fill-opacity': 0.5 }, P2.layer('real'));
+  var fakeP = V.svg('path', { 'class': 'curve s-accent' }, P2.layer('fake'));
+  var dP = V.svg('path', { 'class': 'curve thin dashed s-violet' }, P2.layer('d'));
+  var dotsG = P2.layer('dots');
+  var half = V.svg('line', { 'class': 'leader', x1: P2.x0, x2: P2.x1, y1: P2.ys(0.5), y2: P2.ys(0.5) }, P2.layer('half'));
+  var s2 = { a: 1, b: -2, n: 0, loss: 'ns', lr: 0.02, rng: V.rng(4) };
+  var DENS_MAX = npdf(MU, MU, SD) * 1.05;
+  function dens(x, m, s) { return npdf(x, m, s) / DENS_MAX; }
+  function D(x) { var p = npdf(x, MU, SD), q = npdf(x, s2.b, Math.abs(s2.a)); return p / (p + q + 1e-300); }
+  function obj(x) { return s2.loss === 'sat' ? -Math.log(1 - D(x) + 1e-300) : Math.log(D(x) + 1e-300); }
+  function step2() {
+    var ga = 0, gb = 0, h = 1e-4;
+    for (var i = 0; i < 64; i++) {
+      var z = V.gauss(s2.rng), x = s2.a * z + s2.b;
+      var g = V.clamp((obj(x + h) - obj(x - h)) / (2 * h), -20, 20);
+      ga += g * z; gb += g;
+    }
+    s2.a += s2.lr * ga / 64; s2.b += s2.lr * gb / 64; s2.n++;
+    draw2();
+    return s2.n < 400;
+  }
+  function draw2() {
+    var sa = Math.abs(s2.a);
+    realP.setAttribute('d', V.fnPath(function (x) { return dens(x, MU, SD); }, P2.xs, P2.ys, -5, 6, 300) + 'L' + P2.xs(6) + ',' + P2.ys(0) + 'L' + P2.xs(-5) + ',' + P2.ys(0) + 'Z');
+    fakeP.setAttribute('d', V.fnPath(function (x) { return Math.min(1.2, dens(x, s2.b, sa)); }, P2.xs, P2.ys, -5, 6, 300));
+    dP.setAttribute('d', V.fnPath(D, P2.xs, P2.ys, -5, 6, 300));
+    V.clear(dotsG);
+    var r = V.rng(77), avg = 0;
+    for (var i = 0; i < 32; i++) { var x = s2.a * V.gauss(r) + s2.b; avg += D(x); V.svg('circle', { cx: P2.xs(x), cy: P2.ys(0) - 6, r: 3, 'class': 'f-accent', 'fill-opacity': 0.6 }, dotsG); }
+    avg /= 32;
+    V.text('#v2-r1', String(s2.n));
+    V.text('#v2-r2', V.fmt(s2.b, 2));
+    V.text('#v2-r3', V.fmt(sa, 2));
+    V.text('#v2-r4', V.fmt(avg, 3));
+    var el = V.$('#v2-verdict');
+    if (Math.abs(s2.b - MU) < 0.05 && Math.abs(sa - SD) < 0.05) { el.className = 'verdict good'; V.text(el, 'The fakes match the real data. D is 0.5 everywhere: the detective can only guess.'); }
+    else if (avg < 0.02) { el.className = 'verdict' + (s2.loss === 'sat' && s2.n > 20 ? ' bad' : ''); V.text(el, s2.loss === 'sat' ? 'D easily spots every fake (D ≈ 0). With this loss the slope is almost flat there, so the forger hardly moves.' : 'D easily spots every fake (D ≈ 0). With log D the slope is still strong, so the forger moves fast.'); }
+    else { el.className = 'verdict'; V.text(el, 'The forger moves towards where D says "real". As the fakes improve, D gets less sure.'); }
+  }
+  function reset2() { run2.stop(); s2.a = 1; s2.b = -2; s2.n = 0; s2.rng = V.rng(4); draw2(); }
+  var run2 = V.ticker(step2, 0.05).onStop(function () { V.text('#v2-run', 'Run'); });
+  V.$('#v2-step').addEventListener('click', function () { run2.stop(); step2(); });
+  V.$('#v2-reset').addEventListener('click', reset2);
+  V.$('#v2-run').addEventListener('click', function () {
+    if (run2.running()) { run2.stop(); return; }
+    if (V.reducedMotion()) { for (var i = 0; i < 150; i++) step2(); return; }
+    V.text('#v2-run', 'Pause'); run2.start();
+  });
+  var l2 = V.bindRadios('v2-l', function (v) { s2.loss = v; reset2(); });
+  var lr2 = V.bindSlider('#v2-lr', { out: '#v2-lr-out', fmt: function (v) { return V.fmt(v, 3); }, onInput: function (v) { s2.lr = v; } });
+  var TRY2 = { ns: ['ns', 0.02], sat: ['sat', 0.02], fast: ['ns', 0.1] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY2[b.getAttribute('data-try2')];
+      l2.set(p[0], true); s2.loss = p[0]; lr2.set(p[1]); reset2();
+      if (V.reducedMotion()) { for (var i = 0; i < 150; i++) step2(); return; }
+      V.text('#v2-run', 'Pause'); run2.start();
+    });
+  });
+  draw2();
+
+  /* ================= VIZ 3: VAE latent space ================= */
+  var svg3 = V.$('#v3-svg'), shape = V.$('#v3-shape');
+  var P3 = V.plot(svg3, { w: 400, h: 400, m: { t: 16, r: 16, b: 34, l: 36 }, x: [-3.2, 3.2], y: [-3.2, 3.2] });
+  V.axes(P3.layer('axes', true), P3.xs, P3.ys, { xTicks: 6, yTicks: 6, origin: true, xLabel: 'z₁ shape', yLabel: 'z₂ size' });
+  var kx = P3.xs(1) - P3.xs(0);
+  V.svg('circle', { cx: P3.xs(0), cy: P3.ys(0), r: kx, 'class': 'f-none s-line', 'stroke-width': 1.5 }, P3.layer('prior'));
+  var TRAIN = [[-2, -2, 'small circle'], [-2, 2, 'big circle'], [2, 2, 'big square'], [2, -2, 'small square']];
+  TRAIN.forEach(function (tr) {
+    V.svg('circle', { cx: P3.xs(tr[0]), cy: P3.ys(tr[1]), r: kx * 0.5, 'class': 'fs-blue s-blue thin dashed' }, P3.layer('train'));
+    V.svg('text', { x: P3.xs(tr[0]), y: P3.ys(tr[1]) + kx * 0.5 + 14, 'text-anchor': 'middle', 'class': 'lbl-sm', text: tr[2] }, P3.layer('train'));
+  });
+  var hz = V.svg('g', {}, P3.layer('h', true));
+  V.svg('circle', { r: 16, 'class': 'ring' }, hz);
+  V.svg('circle', { r: 7, 'class': 'f-accent' }, hz);
+  V.attr(shape, { viewBox: '0 0 200 200' });
+  var shapeP = V.svg('path', { 'class': 'fs-accent s-accent', 'stroke-width': 2 }, shape);
+  var s3 = { z: [0, 0], rng: V.rng(9) };
+  function decode(z) {
+    var n = 2 * Math.pow(4, (V.clamp(z[0], -3, 3) + 3) / 6);
+    var R = 45 * Math.pow(1.25, V.clamp(z[1], -3, 3));
+    return { n: n, R: R };
+  }
+  function draw3() {
+    var z = s3.z, d = decode(z);
+    hz.setAttribute('transform', 'translate(' + P3.xs(z[0]) + ',' + P3.ys(z[1]) + ')');
+    var pts = [];
+    for (var i = 0; i <= 120; i++) {
+      var a = i / 120 * 2 * Math.PI, c = Math.cos(a), s = Math.sin(a);
+      pts.push([100 + d.R * Math.sign(c) * Math.pow(Math.abs(c), 2 / d.n), 100 + d.R * Math.sign(s) * Math.pow(Math.abs(s), 2 / d.n)]);
+    }
+    shapeP.setAttribute('d', V.path(pts) + 'Z');
+    V.text('#v3-r1', '(' + V.fmt(z[0], 2) + ', ' + V.fmt(z[1], 2) + ')');
+    V.text('#v3-r2', 'exponent ' + V.fmt(d.n, 2));
+    V.text('#v3-r3', 'radius ' + V.fmt(d.R, 1));
+    var r = Math.hypot(z[0], z[1]);
+    V.text('#v3-verdict', r <= 1 ? 'Inside the prior\'s 1-σ circle: a typical z. Decoded shapes here mix the training shapes.' : r <= 2.5 ? 'A less common z, but the decoder still draws a sensible shape.' : 'Far out in the tails of the prior. Samples rarely land here.');
+  }
+  V.drag(hz, {
+    svg: svg3, label: 'Latent point z. Drag, or use the arrow keys.', keyStep: 4,
+    getPos: function () { return { x: P3.xs(s3.z[0]), y: P3.ys(s3.z[1]) }; },
+    onMove: function (p) { s3.z = [V.clamp(P3.xs.invert(p.x), -3, 3), V.clamp(P3.ys.invert(p.y), -3, 3)]; draw3(); }
+  });
+  function sample() { s3.z = [V.clamp(V.gauss(s3.rng), -3, 3), V.clamp(V.gauss(s3.rng), -3, 3)]; draw3(); }
+  V.$('#v3-sample').addEventListener('click', sample);
+  V.$('#v3-centre').addEventListener('click', function () { s3.z = [0, 0]; draw3(); });
+  V.$$('[data-try3]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var w = b.getAttribute('data-try3');
+      if (w === 'mid') { s3.z = [0, 2]; draw3(); }
+      else if (w === 'sample') sample();
+      else { s3.z = [-1, 0]; draw3(); hz.focus(); }
+    });
+  });
+  draw3();
+})();
+/* ================= GO DEEPER: diffusion stepper figure and mistake picture ================= */
+(function () {
+  'use strict';
+  var X0 = 1.0, EPS = 0.5, AB = 0.64, GUESS = 0.4;
+  var sa = Math.sqrt(AB), sn = Math.sqrt(1 - AB);
+  var xt = sa * X0 + sn * EPS;
+  var svg = V.$('#ws1-svg');
+  var P = V.plot(svg, { w: 320, h: 230, m: { t: 20, r: 16, b: 34, l: 16 }, x: [-0.2, 1.4], y: [0, 4] });
+  var axg = P.layer('axes', true);
+  V.svg('line', { x1: P.x0, x2: P.x1, y1: P.y0, y2: P.y0, 'class': 'ax' }, axg);
+  [0, 0.2, 0.4, 0.6, 0.8, 1, 1.2, 1.4].forEach(function (v) {
+    V.svg('line', { x1: P.xs(v), x2: P.xs(v), y1: P.y0, y2: P.y1, 'class': 'grid' }, axg);
+    V.svg('text', { x: P.xs(v), y: P.y0 + 16, 'text-anchor': 'middle', 'class': 'tick', text: V.num(v, 2) }, axg);
+  });
+  var g = P.layer('g');
+  var mk = V.arrowMarker(svg, 'violet', 6);
+  function pt(x, row, cls, label) {
+    V.svg('circle', { cx: P.xs(x), cy: P.ys(row), r: 6, 'class': cls }, g);
+    V.svg('text', { x: P.xs(x), y: P.ys(row) - 11, 'text-anchor': 'middle', 'class': 'lbl-sm', text: label }, g);
+  }
+  function draw(i) {
+    V.clear(g);
+    pt(X0, 3.3, 'f-blue', 'x₀ = 1');
+    if (i >= 1) pt(sa * X0, 2.35, 'f-muted', '0.8x₀ = 0.8');
+    if (i >= 2) {
+      V.svg('line', { x1: P.xs(sa * X0), y1: P.ys(1.35), x2: P.xs(xt), y2: P.ys(1.35), 'class': 'curve s-violet', 'marker-end': mk }, g);
+      V.svg('text', { x: P.xs((sa * X0 + xt) / 2), y: P.ys(1.35) + 18, 'text-anchor': 'middle', 'class': 'lbl-sm', text: '+0.6ε = +0.3' }, g);
+      pt(xt, 1.35, 'f-accent', 'xₜ = ' + V.fmt(xt, 2));
+    }
+    if (i >= 5) {
+      var est = (xt - sn * GUESS) / sa;
+      pt(est, 0.35, 'f-red', 'x̂₀ = ' + V.fmt(est, 3));
+    }
+    var cap = ['weights 0.8 and 0.6', 'signal part 0.8', 'xₜ = 0.8 + 0.3 = ' + V.fmt(xt, 2), 'variance 0.64 + 0.36 = ' + V.fmt(AB + (1 - AB), 0),
+      'loss = (0.5 − 0.4)² = ' + V.fmt((EPS - GUESS) * (EPS - GUESS), 2), 'from guess 0.4: x̂₀ = ' + V.fmt((xt - sn * GUESS) / sa, 3)][i];
+    V.text('#ws1-cap', cap);
+  }
+  V.stepper('#ws1', { onStep: draw });
+
+  /* ---- Mistake picture: saturating vs non-saturating generator loss ---- */
+  var m = V.$('#mk1-svg');
+  V.attr(m, { viewBox: '0 0 420 180' });
+  var xs = V.scale([0, 1], [50, 400]), ys = V.scale([-4.7, 4.7], [165, 10]);
+  V.svg('line', { x1: 50, x2: 400, y1: ys(0), y2: ys(0), 'class': 'ax' }, m);
+  V.svg('line', { x1: 50, x2: 50, y1: 10, y2: 165, 'class': 'ax' }, m);
+  V.svg('path', { d: V.fnPath(function (d) { return Math.log(1 - d); }, xs, ys, 0.01, 0.99, 200, -4.7, 4.7), 'class': 'curve s-muted' }, m);
+  V.svg('path', { d: V.fnPath(function (d) { return -Math.log(d); }, xs, ys, 0.01, 0.99, 200, -4.7, 4.7), 'class': 'curve s-accent' }, m);
+  V.svg('text', { x: xs(0.55), y: ys(-0.8) + 18, 'class': 'lbl-sm', text: 'log(1 − D): flat near 0' }, m);
+  V.svg('text', { x: xs(0.06), y: ys(3.6), 'class': 'lbl-sm', text: '−log D: steep near 0' }, m);
+  V.svg('text', { x: xs(0), y: ys(0) + 14, 'text-anchor': 'middle', 'class': 'tick', text: '0' }, m);
+  V.svg('text', { x: xs(1), y: ys(0) + 14, 'text-anchor': 'middle', 'class': 'tick', text: 'D = 1' }, m);
+})();
+</script>
+</body>
+</html>

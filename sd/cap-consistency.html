@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CAP, PACELC and consistency · System design</title>
+<meta name="description" content="CAP, PACELC and consistency models (linearizable, sequential, causal, eventual) explained the way you would answer in a system design interview.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">CAP, PACELC and consistency</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · Fundamentals 7 of 10</p>
+  <h1>CAP, PACELC and consistency models</h1>
+  <p class="big-idea">CAP only bites during a network partition. The trade-off you pay <em>every day</em> is the one PACELC adds: consistency costs latency, so choose the weakest model each piece of data can live with.</p>
+  <div class="hero-meta"><span>Concept question · ≈ 9 min of talk</span><span>Level: senior</span><span>Uses: <a href="replication.html">replication</a>, <a href="kv-store.html">KV store</a>, <a href="payment.html">payments</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Explain the CAP theorem. Is it still a useful way to think about distributed databases? What is PACELC, and what's the difference between linearizable, sequential, causal and eventual consistency?</p>
+    <p class="sd-q-meta">A favourite for senior candidates. The trap is the slogan "pick two of three".</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you state CAP precisely (partition happens, then choose consistency or availability), not as "pick two"?</li>
+      <li>Do you know the latency cost of strong consistency in normal operation, with numbers?</li>
+      <li>Can you assign a consistency model per feature in a design, and explain linearizable vs serializable?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar" aria-label="Talk time for this topic, about 9 minutes">
+  <span class="sd-label"><span>Talk time</span><span>≈ 9 min</span></span>
+  <ol>
+    <li style="--m:1.5"><a href="#p-answer"><span class="tb-n">1</span><span class="tb-name">The answer</span><span class="tb-min">1.5</span></a></li>
+    <li style="--m:4"><a href="#p-how"><span class="tb-n">2</span><span class="tb-name">How it works</span><span class="tb-min">4</span></a></li>
+    <li style="--m:1.5"><a href="#p-use"><span class="tb-n">3</span><span class="tb-name">In a design</span><span class="tb-min">1.5</span></a></li>
+    <li style="--m:1"><a href="#p-compare"><span class="tb-n">4</span><span class="tb-name">Compare</span><span class="tb-min">1</span></a></li>
+    <li style="--m:1"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">In code</span><span class="tb-min">1</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. THE ANSWER ===================== -->
+<section class="phase" id="p-answer" aria-labelledby="h-answer">
+  <div class="phase-head"><span class="phase-tag">1 · The answer</span><h2 id="h-answer">The crisp version</h2><span class="phase-time">≈ 1.5 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>"During a network partition, a replica must either refuse the request or answer with possibly stale data."</li>
+        <li>"Outside partitions, the trade-off is still there: stronger consistency costs a round trip on every request."</li>
+        <li>"So I pick per feature: seat booking and balances strong, feeds and counters eventual."</li>
+      </ul>
+      <p class="stage">Those three lines are the answer. Say the rest only if they ask for more.</p>
+      <p>CAP says: when the network <strong>partitions</strong>, so some replicas can't talk to others, each replica that gets a request must choose. It can stay <strong>consistent</strong>, meaning linearizable, by refusing or delaying the request until it can coordinate. Or it can stay <strong>available</strong> by answering with what it has, which may be stale or may conflict later. Partitions aren't optional in a real network, so "pick two of three" is misleading: <span class="hl">the real choice is C or A, and only during a partition</span>.</p>
+      <p>That's why I find <strong>PACELC</strong> more useful: if Partitioned, choose Availability or Consistency; <strong>Else</strong>, in normal operation, choose <strong>Latency</strong> or Consistency. Strong consistency needs coordination, a majority round trip on writes and usually on reads too, and you pay that on every request, not just during the rare partition.</p>
+      <p>If they ask for the consistency models, strongest first: <strong>linearizable</strong>, every operation appears to happen at one instant between its call and its response, as if there were one copy. <strong>Sequential</strong>: all clients see the same order, and each client's own order is kept, but not real time. <strong>Causal</strong>: operations that are causally related, like a reply after the post it answers, are seen in that order by everyone; unrelated ones may differ. <strong>Eventual</strong>: if writes stop, replicas converge; no promise about what you read in between.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Correcting "pick two" politely, in one sentence, is the senior signal here.</li>
+        <li><b>Seniority signal</b>Saying the C in CAP means linearizability, which is not the C in ACID.</li>
+        <li><b>Common mistake</b>"Our system is CA." On a network, there is no CA; a single-node database is "not distributed", not CA.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. HOW IT WORKS ===================== -->
+<section class="phase" id="p-how" aria-labelledby="h-how">
+  <div class="phase-head"><span class="phase-tag">2 · How it works</span><h2 id="h-how">What a partition forces, and what each model costs</h2><span class="phase-time">≈ 4 min</span></div>
+
+  <figure class="sd-fig" data-stepper id="cap" aria-labelledby="cap-title">
+    <p class="sd-fig-title" id="cap-title">One partition, two possible behaviours</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="CAP partition diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 340" role="img" aria-label="Three replicas: replicas 1 and 2 in region EU, replica 3 in region US. Step 1: a client in the EU writes x equals 2 to replica 1, which replicates to replicas 2 and 3. Step 2: the network between the regions partitions, so replication to replica 3 fails. Step 3, the consistent choice: replica 3 is in the minority, so it refuses the US client's read with an error, while the EU majority keeps working. Step 4, the available choice: replica 3 answers the US client with its stale value x equals 1, and the replicas reconcile after the partition heals.">
+      <g class="sd-zone" transform="translate(150 10)"><rect width="250" height="264" rx="8"/><text x="10" y="18">Region EU (majority)</text></g>
+      <g class="sd-zone" transform="translate(470 10)"><rect width="250" height="264" rx="8"/><text x="10" y="18">Region US (minority)</text></g>
+      <g class="sd-client" transform="translate(16 40)"><rect width="110" height="52" rx="6"/><text class="sd-t" x="55" y="23">EU client</text><text class="sd-ts" x="55" y="40">write x = 2</text></g>
+      <g class="sd-svc" transform="translate(190 40)"><rect width="170" height="52" rx="6"/><text class="sd-t" x="85" y="23">Replica 1</text><text class="sd-ts" x="85" y="40">x = 2</text></g>
+      <g class="sd-svc" transform="translate(190 190)"><rect width="170" height="52" rx="6"/><text class="sd-t" x="85" y="23">Replica 2</text><text class="sd-ts" x="85" y="40">x = 2</text></g>
+      <g class="sd-svc" transform="translate(510 115)"><rect width="170" height="52" rx="6"/><text class="sd-t" x="85" y="23">Replica 3</text><text class="sd-ts" x="85" y="40">x = 1 (not yet 2)</text></g>
+      <g class="sd-client" transform="translate(754 115)"><rect width="110" height="52" rx="6"/><text class="sd-t" x="55" y="23">US client</text><text class="sd-ts" x="55" y="40">read x</text></g>
+      <path class="sd-arrow" d="M126 66 H190"/>
+      <path class="sd-arrow" d="M275 92 V190"/>
+      <text class="sd-elabel start" x="283" y="146">replicate</text>
+      <path class="sd-arrow" d="M754 133 H680"/>
+      <g data-only="1">
+        <path class="sd-arrow" d="M360 66 H595 V115"/>
+        <text class="sd-elabel mid" x="476" y="58">replicate</text>
+      </g>
+      <g data-step="2">
+        <path class="sd-arrow bad" d="M360 66 H428"/>
+        <path class="sd-arrow bad nohead" d="M435 4 V284"/>
+        <text class="sd-elabel end" x="428" y="264">network partition</text>
+      </g>
+      <g data-only="3">
+        <path class="sd-arrow reply bad" d="M680 153 H754"/>
+        <text class="sd-elabel mid" x="717" y="190">error / timeout</text>
+        <g class="sd-note" transform="translate(150 290)"><rect width="570" height="40" rx="3"/><text x="8" y="16">Consistent (CP): the minority side refuses; the EU majority keeps serving.</text><text x="8" y="32">etcd, ZooKeeper, Spanner, a Postgres primary with synchronous replicas.</text></g>
+      </g>
+      <g data-only="4">
+        <path class="sd-arrow reply focal" d="M680 153 H754"/>
+        <text class="sd-elabel mid" x="717" y="190">x = 1 (stale)</text>
+        <g class="sd-note" transform="translate(150 290)"><rect width="570" height="40" rx="3"/><text x="8" y="16">Available (AP): both sides answer and may accept writes; reconcile after the heal.</text><text x="8" y="32">Cassandra at ONE, DynamoDB eventually consistent reads, DNS, shopping carts.</text></g>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Normal operation"><b>Normal operation.</b> A write to replica 1 replicates to 2 and 3. Even here there's a choice: wait for replica 3 (consistent, slower) or not (faster, briefly stale). That's PACELC's "else".</li>
+      <li data-title="Partition"><b>Partition.</b> The link between regions fails. Replica 3 can't learn about x = 2, and the US client asks it for x.</li>
+      <li data-title="Choose consistency"><b>Choose consistency.</b> Replica 3 can't reach a majority, so it returns an error or waits. No stale answer, but the US is unavailable for this data.</li>
+      <li data-title="Choose availability"><b>Choose availability.</b> Replica 3 answers with x = 1. The US stays up, the answer is stale, and writes on both sides must be merged later.</li>
+    </ol>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <h3>The latency cost, in numbers</h3>
+      <p>A linearizable write in a consensus system (Raft or Paxos) needs a round trip to a majority. Inside one region across zones that's about <strong>1-2 ms</strong>; across regions it's the round trip to the nearest majority, <strong>tens of milliseconds, often 50-100 ms</strong>. Linearizable reads also need care: either go through the leader with a lease, or confirm leadership with a quorum (etcd's ReadIndex: the leader checks with one heartbeat round that it is still leader before answering). Spanner adds a <strong>commit wait</strong> of a few milliseconds: its clocks give a time range, not a point, so it waits out that uncertainty before acknowledging, and timestamps are then globally ordered. (ReadIndex and commit wait are staff-level depth: name them only if you can say those sentences.) That's PACELC's "else": consistency costs latency even when nothing is broken.</p>
+
+      <h3>Linearizable is not serializable</h3>
+      <p><strong>Linearizability</strong> is about single objects and real time: once a write is acknowledged, every later read sees it. <strong>Serializability</strong> is about transactions over many objects: the result equals some serial order, which need not match real time. A database can be serializable but serve a stale snapshot. <strong>Strict serializability</strong> is both; Spanner provides it, and that's what you want for a cross-region ledger.</p>
+
+      <h3>The models between strong and eventual</h3>
+      <p><strong>Causal consistency</strong> (strictly, real-time causal, with "sticky" availability: each client keeps talking to the same replica) is the strongest model that stays available during a partition, which makes it the sweet spot for social features: nobody sees a reply before the post it answers. It's implemented by tracking dependencies with version vectors or hybrid logical clocks (a physical timestamp plus a counter, so causally later events always get a bigger stamp). The everyday version of it is the four <strong>session guarantees</strong>: read your writes, monotonic reads, monotonic writes, and writes follow reads. A sticky replica plus a log-position token gives all four per user, as long as the token also goes on writes: for writes-follow-reads, a write carries the client's read position as a dependency, so no replica applies it before what the client had seen.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2.5 min</span></p>
+      <ul>
+        <li><b>Draw now</b>Two boxes, a red zig-zag between them, and two arrows to a client: "error" and "stale". That is CAP in 15 seconds.</li>
+        <li><b>Seniority signal</b>Putting milliseconds on consistency, and separating linearizable from serializable.</li>
+        <li><b>Common mistake</b>Saying eventual consistency means "consistent in a few seconds". It promises convergence, with no time bound.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="spec-title">
+    <p class="sd-fig-title" id="spec-title">The consistency spectrum</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Consistency spectrum diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 170" role="img" aria-label="Five consistency models from strongest to weakest: linearizable, used by etcd and Spanner; sequential, as in ZooKeeper reads (ZooKeeper writes are linearizable); causal, the strongest that stays available in a partition, used by MongoDB causal sessions; session guarantees such as read-your-writes using a sticky replica and a log token; and eventual, used by Cassandra at consistency ONE and DNS. Stronger models are easier to reason about but need more coordination and latency; weaker ones stay available and fast.">
+      <g class="sd-svc" transform="translate(16 36)"><rect width="156" height="56" rx="6"/><text class="sd-t" x="78" y="24">Linearizable</text><text class="sd-ts" x="78" y="42">etcd, Spanner</text></g>
+      <g class="sd-svc" transform="translate(192 36)"><rect width="156" height="56" rx="6"/><text class="sd-t" x="78" y="24">Sequential</text><text class="sd-ts" x="78" y="42">ZooKeeper reads</text></g>
+      <g class="sd-svc focal" transform="translate(368 36)"><rect width="156" height="56" rx="6"/><text class="sd-t" x="78" y="24">Causal</text><text class="sd-ts" x="78" y="42">MongoDB causal sessions</text></g>
+      <g class="sd-svc" transform="translate(544 36)"><rect width="156" height="56" rx="6"/><text class="sd-t" x="78" y="24">Session (RYW)</text><text class="sd-ts" x="78" y="42">sticky replica + token</text></g>
+      <g class="sd-svc" transform="translate(720 36)"><rect width="144" height="56" rx="6"/><text class="sd-t" x="72" y="24">Eventual</text><text class="sd-ts" x="72" y="42">Cassandra ONE, DNS</text></g>
+      <path class="sd-arrow both" d="M24 124 H856"/>
+      <text class="sd-elabel start" x="24" y="148">stronger: one-copy illusion, needs coordination and latency</text>
+      <text class="sd-elabel end" x="856" y="148">weaker: available in a partition, fast, app handles staleness</text>
+      <text class="sd-ann" x="372" y="20">strongest model that stays available</text>
+    </svg>
+    </div>
+  </figure>
+</section>
+
+<!-- ===================== 3. IN A DESIGN ===================== -->
+<section class="phase" id="p-use" aria-labelledby="h-use">
+  <div class="phase-head"><span class="phase-tag">3 · When I'd use it in a design</span><h2 id="h-use">One model per piece of data</h2><span class="phase-time">≈ 1.5 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>In a design I never say "the system is AP". I go through the data and pick per item:</p>
+      <ul>
+        <li><strong>Linearizable</strong>: anything where two clients acting on stale data cause harm. Leader election and locks (with fencing tokens), username or short-link uniqueness, the last seat or the last unit of stock, an account balance check before a debit. Small, critical, and worth a consensus round trip.</li>
+        <li><strong>Causal or session</strong>: user-facing social data. Your own posts and edits must show up for you immediately (read-your-writes), comments must not appear before their post.</li>
+        <li><strong>Eventual</strong>: feeds, like counts, view counts, recommendations, search indexes, analytics. A few seconds of staleness is invisible, and these are the high-volume paths where latency and availability matter most.</li>
+      </ul>
+      <ul class="script">
+        <li>During a partition, checkout chooses consistency and shows an error, because selling a seat twice costs more than a failed checkout; the product page chooses availability and shows a slightly stale price, with the price re-checked at checkout.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Per-feature choices, justified by the cost of being wrong, are how this topic shows up inside real HLD answers.</li>
+        <li><b>Seniority signal</b>"Re-check at checkout": weak consistency on the browse path, strong at the moment that matters.</li>
+        <li><b>If short on time</b>Give the checkout vs product page line and stop.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. COMPARE ===================== -->
+<section class="phase" id="p-compare" aria-labelledby="h-compare">
+  <div class="phase-head"><span class="phase-tag">4 · Compare</span><h2 id="h-compare">Side by side</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Consistency models, strongest first.</caption>
+      <thead><tr><th scope="col">Model</th><th scope="col">Guarantee</th><th scope="col">Available in a partition?</th><th scope="col">Cost</th><th scope="col">Use for</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Linearizable</th><td>One copy, real-time order</td><td><span class="mark bad">No</span></td><td>Majority round trip per op</td><td>Locks, uniqueness, balances, inventory</td></tr>
+        <tr><th scope="row">Sequential</th><td>One global order, per-client order kept</td><td><span class="mark bad">No</span></td><td>Ordering by a leader</td><td>Coordination metadata</td></tr>
+        <tr class="pick"><th scope="row">Causal</th><td>Cause before effect, for everyone</td><td><span class="mark good">Yes</span></td><td>Dependency tracking</td><td>Comments, messages, social data</td></tr>
+        <tr><th scope="row">Session guarantees</th><td>RYW, monotonic reads and writes per client</td><td><span class="mark good">Yes</span> (sticky)</td><td>Token or sticky routing</td><td>Profiles, settings, "my orders"</td></tr>
+        <tr><th scope="row">Eventual</th><td>Converges when writes stop</td><td><span class="mark good">Yes</span></td><td><span class="mark good">Lowest</span>; conflicts to resolve</td><td>Counters, feeds, caches, DNS</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>PACELC classification of common systems in their default configuration. Most are tunable.</caption>
+      <thead><tr><th scope="col">System</th><th scope="col">Partition: A or C</th><th scope="col">Else: L or C</th><th scope="col">Notes</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Cassandra, ScyllaDB</th><td>A</td><td>L</td><td>Per query: ONE, QUORUM, LOCAL_QUORUM, ALL</td></tr>
+        <tr><th scope="row">DynamoDB</th><td>A</td><td>L</td><td>Reads eventually consistent by default; strongly consistent reads cost 2 ×</td></tr>
+        <tr><th scope="row">Spanner, CockroachDB</th><td>C</td><td>C</td><td>Consensus per range; strict serializable / serializable</td></tr>
+        <tr><th scope="row">etcd, ZooKeeper</th><td>C</td><td>C</td><td>Small coordination data, not bulk storage</td></tr>
+        <tr><th scope="row">MongoDB (majority)</th><td>C</td><td>C</td><td>Weaker if you read from secondaries or write with w:1</td></tr>
+        <tr><th scope="row">Cosmos DB</th><td>Tunable</td><td>Tunable</td><td>Five levels: strong, bounded staleness, session, consistent prefix, eventual</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="beat">
+    <div class="say">
+      <p>The tables are the vocabulary; the design decision is per feature. Most systems are tunable, so I say which setting each path uses, not which product is "AP".</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Name the tunable setting you'd use (QUORUM, strongly consistent read, majority) next to each data set.</li>
+        <li><b>Seniority signal</b>Knowing DynamoDB strong reads cost twice the read capacity, and Cassandra's per-query levels.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. IN CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · In code</span><h2 id="h-code">Checking a history: linearizable or only sequential?</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The definitions become concrete when you check real histories. This brute-force checker looks for a total order of operations on one register. Linearizability must respect real time; sequential consistency only each client's own order. A stale read after a completed write fails the first and passes the second, which is exactly what a lagging replica does.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>check_history.py · runnable: <code>python3 check_history.py</code></figcaption>
+        <pre><code>"""Brute-force checker for a single register: is a history linearizable,
+or only sequentially consistent? (Fine for tiny histories; real tools such as
+Jepsen's Knossos/Porcupine prune the same search much harder.)"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable
+from enum import Enum
+
+
+class Kind(Enum):
+    WRITE = "w"
+    READ = "r"
+
+
+@dataclass(frozen=True)
+class Op:
+    proc: str          # client / process name
+    kind: Kind
+    value: int         # value written, or value the read returned
+    start: float       # invocation time
+    end: float         # response time
+
+
+def _search(history: list[Op], must_precede: Callable[[Op, Op], bool]) -&gt; bool:
+    """DFS over total orders that respect must_precede(a, b) and register semantics:
+    every read returns the value of the latest write placed before it."""
+
+    def dfs(left: list[Op], current: int) -&gt; bool:
+        if not left:
+            return True
+        for op in left:
+            # op may go next only if nothing still unplaced has to come before it
+            if any(must_precede(other, op) for other in left if other is not op):
+                continue
+            if op.kind is Kind.READ and op.value != current:
+                continue
+            nxt = op.value if op.kind is Kind.WRITE else current
+            if dfs([o for o in left if o is not op], nxt):
+                return True
+        return False
+
+    return dfs(list(history), 0)            # the register starts at 0
+
+
+def linearizable(history: list[Op]) -&gt; bool:
+    # real-time order: if a finished before b started, a must come first
+    return _search(history, lambda a, b: a.end &lt; b.start)
+
+
+def sequentially_consistent(history: list[Op]) -&gt; bool:
+    # only each process's own program order must be kept
+    return _search(history, lambda a, b: a.proc == b.proc and a.end &lt; b.start)
+
+
+W, R = Kind.WRITE, Kind.READ
+
+if __name__ == "__main__":
+    # 1. A write completes, then a later read returns the old value (a lagging replica).
+    stale = [Op("P1", W, 1, 0, 10), Op("P2", R, 0, 20, 30)]
+    # 2. Read returns new value, then a LATER read returns the old one (new-then-old flip).
+    flip = [Op("P1", W, 1, 0, 30), Op("P2", R, 1, 10, 20), Op("P3", R, 0, 25, 35)]
+    # 3. Reads overlapping the write may see either value, as long as they don't go back.
+    fine = [Op("P1", W, 1, 0, 30), Op("P2", R, 0, 5, 10), Op("P3", R, 1, 20, 40)]
+    # 4. A single process that doesn't see its own write breaks even sequential consistency.
+    own = [Op("P1", W, 1, 0, 10), Op("P1", R, 0, 20, 30)]
+
+    cases = {"stale": stale, "flip": flip, "fine": fine, "own": own}
+    for name, h in cases.items():
+        print(f"{name:6} linearizable={linearizable(h)!s:5} sequential={sequentially_consistent(h)}")
+    assert not linearizable(stale) and sequentially_consistent(stale)
+    assert not linearizable(flip) and sequentially_consistent(flip)
+    assert linearizable(fine) and sequentially_consistent(fine)
+    assert not linearizable(own) and not sequentially_consistent(own)
+    print("ok")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>The "flip" history (new value, then old) is the cleanest example of what eventual consistency allows and linearizability forbids.</li>
+        <li><b>Also mention</b>Jepsen tests real databases exactly this way, with smarter search.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Is Cassandra with QUORUM reads and writes linearizable?</summary><div class="ans"><p>Not strictly. Quorums overlap, so reads usually see the latest acknowledged write, but last-write-wins timestamps, a write that failed after reaching one replica, and read repair timing can all produce histories that aren't linearizable. For compare-and-set Cassandra offers lightweight transactions, which run Paxos and cost about four round trips.</p></div></details>
+    <details><summary>How do you get linearizable reads cheaply from a Raft cluster?</summary><div class="ans"><p>Three options. Send reads through the log, which is correct but slow. ReadIndex: the leader confirms it's still leader with one heartbeat round to a majority, then serves the read once it has applied up to that index. Or lease reads: the leader serves locally while its lease is valid, which saves the round trip but relies on bounded clock drift.</p></div></details>
+    <details><summary>What is bounded staleness?</summary><div class="ans"><p>A promise that reads lag writes by at most K versions or T seconds. It's a useful middle ground: a dashboard can say "at most 5 seconds old". Cosmos DB offers it as a level, and you can build it yourself by routing reads only to replicas whose lag is below the bound.</p></div></details>
+    <details><summary>Why can't you have a lock service that's always available?</summary><div class="ans"><p>Because a lock is a linearizable object: two clients on opposite sides of a partition must not both get it. An available lock service would give it to both. So a lock service is CP: the minority side can't grant locks. And even then, a client paused after acquiring can outlive its lease, so the protected resource must check a fencing token.</p></div></details>
+    <details><summary>Where does "consistency" in ACID fit in all this?</summary><div class="ans"><p>It's a different word. ACID consistency means the database moves between states that satisfy your invariants. CAP consistency means linearizability of reads and writes across replicas. And "eventual consistency" is about replica convergence. Same word, three meanings, so I always say which one I mean.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"CAP means you pick two of three."</p><p class="yes">"Partitions happen, so during one each replica chooses: refuse to stay linearizable, or answer and risk staleness."</p></li>
+    <li><p class="no">"We'll make it strongly consistent."</p><p class="yes">"Seat holds are linearizable through a consensus store, about 2 ms in-region; the seat map shown to browsers is eventually consistent."</p></li>
+    <li><p class="no">"Our system is AP."</p><p class="yes">"Checkout is CP; browsing, feeds and counters are AP; profiles get read-your-writes."</p></li>
+    <li><p class="no">"Eventually consistent means a few seconds behind."</p><p class="yes">"Eventual means it converges with no time bound; I'd monitor replica lag and add bounded staleness if users need a promise."</p></li>
+    <li><p class="no">"Serializable, so it's linearizable."</p><p class="yes">"Serializable is about transactions; it can still read a stale snapshot. For a cross-region ledger I want strict serializability, as in Spanner."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>CAP: during a partition a replica either refuses to stay linearizable or answers and may be stale; "pick two" is misleading.</li>
+      <li>PACELC adds the everyday trade: without a partition, consistency still costs latency, 1-2 ms in a region and 50-100 ms across regions.</li>
+      <li>Linearizable, sequential, causal, session and eventual go from one-copy illusion to "converges eventually".</li>
+      <li>Causal (with sticky clients) is the strongest model that stays available; session guarantees give each user read-your-writes cheaply.</li>
+      <li>Choose per feature: locks, uniqueness and money strong; social data causal; feeds and counters eventual.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="sharding.html"><small>← Previous</small><span class="title">Partitioning and sharding</span></a>
+  <a class="next" href="messaging.html"><small>Next →</small><span class="title">Message queues and streams</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

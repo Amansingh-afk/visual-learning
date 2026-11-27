@@ -1,0 +1,744 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vending machine · System design</title>
+<meta name="description" content="How to answer the vending machine LLD question out loud: a state diagram first, then the State pattern, correct change-making with limited coins, thread safety for hardware events, and a complete Python program with tests.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Vending machine</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD question 3 of 14</p>
+  <h1>Design a vending machine</h1>
+  <p class="big-idea">This is the State pattern question. The design is <em>a state diagram you draw first, turned into one class per state</em>, plus one piece of real algorithm: giving change when the coin tubes run low.</p>
+  <div class="hero-meta"><span>60-minute LLD round</span><span>Level: mid to senior</span><span>Uses: <a href="behavioral.html">State pattern</a>, <a href="concurrency.html">locks</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a vending machine. It accepts coins, lets the user pick a product, dispenses it and returns change. The user can cancel and get the money back. An operator can restock it.</p>
+    <p class="sd-q-meta">Asked to see whether you reach for the State pattern and whether you notice the change-making edge cases.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Can you replace a tangle of <code>if state == ...</code> checks with a state diagram and one class per state?</li>
+      <li>Do you keep a sale atomic: no product without payment, no lost coins, no sale the machine can't give change for?</li>
+      <li>Do you know greedy change-making fails when coins run out, and what to do instead?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 60-minute LLD round">
+  <span class="sd-label"><span>Time budget</span><span>60 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:10"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">10-20</span></a></li>
+    <li style="--m:5"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">20-25</span></a></li>
+    <li style="--m:20"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">25-45</span></a></li>
+    <li style="--m:7"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Concurrency</span><span class="tb-min">45-52</span></a></li>
+    <li style="--m:5"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">52-57</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">57-60</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Scope and the money rules</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Before I draw anything, let me agree the use cases and the money rules, because most bugs in this question are money bugs.</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> Insert coins (5, 10, 25 and 100 cents); the balance adds up.</li>
+        <li><b>F2</b> Select a product by slot code. If paid enough, it drops and the change comes back.</li>
+        <li><b>F3</b> Cancel at any time before the drop: all inserted money comes back.</li>
+        <li><b>F4</b> Operator mode: restock slots. No sales while in maintenance.</li>
+        <li><b>N1</b> A sale is <strong>atomic</strong>: if the machine can't make change, it refuses the sale and keeps the balance. Money is integer cents.</li>
+        <li><b>N2</b> The coin acceptor, keypad and service port report events on <strong>separate threads</strong>; events must not interleave inside a transition.</li>
+        <li class="out"><b>—</b> Out of scope: card and mobile payments, notes, a telemetry backend, the motor driver.</li>
+      </ul>
+      <p>Questions: "If change can't be made, do we refuse or sell anyway? I'll refuse and show 'exact change only'." "Is the balance kept for a second purchase, or is change returned at once? I'll return it at once." "Card payments later? Then payment becomes a strategy; for now coins only."</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>"What if it can't make change" is the question interviewers save for minute 40. Ask it at minute 3.</li>
+        <li><b>Draw now</b>F1-F4 and N1-N2, then leave space for the state diagram.</li>
+        <li><b>Seniority signal</b>Integer cents and atomic sales stated as requirements, not discovered as bugs.</li>
+        <li><b>Common mistake</b>Floats for money: 0.1 + 0.2 is not 0.3.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">Entities, and the state diagram first</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The nouns are small: <strong>Coin</strong> (enum with a value), <strong>Slot</strong> (code, product, price, count), <strong>Vend</strong> (what drops into the tray: a product or nothing, plus coins), and the <strong>VendingMachine</strong> itself, which holds the balance and the coin bank. The interesting part is that the machine behaves differently depending on where it is in a sale, so I draw the states before any class.</p>
+      <ul class="script">
+        <li>Every event, in every state, has a defined answer. If I can fill this table, the State pattern is just typing it in.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>The state diagram is the design. The classes follow from it.</li>
+        <li><b>Draw now</b>The four states and labelled arrows below, then the event table.</li>
+        <li><b>Seniority signal</b>Defining what happens to illegal events (select while idle) instead of ignoring them.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="states-title">
+    <p class="sd-fig-title" id="states-title">Vending machine: state diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="State diagram, scrollable">
+      <svg class="sd-diagram" viewBox="0 0 880 330" role="img" aria-label="State diagram. Idle goes to Has money when a coin is inserted. Has money stays in Has money on more coins or on a failed select. Has money goes to Dispensing on a paid select with change available, and back to Idle on cancel with a refund. Dispensing returns to Idle when the motor is done. Idle goes to Maintenance when service mode is turned on, and back when it is turned off.">
+        <g class="sd-svc" transform="translate(60 150)"><rect width="150" height="56" rx="6"/><text class="sd-t" x="75" y="25">Idle</text><text class="sd-ts" x="75" y="42">balance = 0</text></g>
+        <g class="sd-svc focal" transform="translate(370 150)"><rect width="150" height="56" rx="6"/><text class="sd-t" x="75" y="25">Has money</text><text class="sd-ts" x="75" y="42">balance &gt; 0</text></g>
+        <g class="sd-svc" transform="translate(690 150)"><rect width="150" height="56" rx="6"/><text class="sd-t" x="75" y="25">Dispensing</text><text class="sd-ts" x="75" y="42">motor running</text></g>
+        <g class="sd-svc" transform="translate(60 268)"><rect width="150" height="50" rx="6"/><text class="sd-t" x="75" y="22">Maintenance</text><text class="sd-ts" x="75" y="38">restock allowed</text></g>
+        <path class="sd-arrow" d="M210 166 H370"/><text class="sd-elabel mid" x="290" y="160">insert(coin)</text>
+        <path class="sd-arrow reply" d="M370 192 H210"/><text class="sd-elabel mid" x="290" y="210">cancel() / refund</text>
+        <path class="sd-arrow focal" d="M520 178 H690"/><text class="sd-elabel mid" x="605" y="172">select: paid, change ok</text>
+        <path class="sd-arrow" d="M765 150 V60 H135 V150"/><text class="sd-elabel mid" x="450" y="54">motor done / give change</text>
+        <path class="sd-arrow" d="M420 150 V104 H470 V150"/><text class="sd-elabel mid" x="445" y="96">insert, or select fails</text>
+        <path class="sd-arrow" d="M110 206 V268"/><text class="sd-elabel end" x="104" y="242">service on</text>
+        <path class="sd-arrow reply" d="M160 268 V206"/><text class="sd-elabel start" x="166" y="242">service off</text>
+      </svg>
+    </div>
+    <figcaption>"Select fails" means sold out, not enough money, or no change possible: the machine stays in Has money so the user can pick again or cancel.</figcaption>
+  </figure>
+
+  <div class="beat full">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">State \ event</th><th scope="col">insert</th><th scope="col">select</th><th scope="col">cancel</th><th scope="col">service</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Idle</th><td>accept → Has money</td><td>refuse</td><td>refuse</td><td>on → Maintenance</td></tr>
+            <tr class="pick"><th scope="row">Has money</th><td>accept</td><td>vend → Dispensing, or refuse and stay</td><td>refund → Idle</td><td>refuse: finish the sale</td></tr>
+            <tr><th scope="row">Dispensing</th><td>refuse</td><td>refuse</td><td>refuse</td><td>refuse</td></tr>
+            <tr><th scope="row">Maintenance</th><td>refuse</td><td>refuse</td><td>refuse</td><td>off → Idle</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Class diagram, built up in four steps</h2><span class="phase-time">min 10-20</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>Values first, then the machine (the "context" in State-pattern terms), then one class per state, then change-making.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">Vending machine: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 560" role="img" aria-label="Class diagram. VendingMachine composes many Slots, keeps a bank of Coins, returns Vend values, holds one current State and uses the make_change function. State is abstract, with four subclasses: IdleState, HasMoneyState, DispensingState and MaintenanceState."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Values"><b>Values.</b> Coin is an enum whose value is cents. Slot holds a product, price and count. Vend is what drops into the tray.</li>
+      <li data-title="Context"><b>Context.</b> VendingMachine owns slots, the coin bank, the balance and the current state. Its public methods lock, then delegate to the state.</li>
+      <li data-title="States"><b>States.</b> The abstract State refuses every event by default. Each concrete state overrides only the events it accepts, exactly the table above.</li>
+      <li data-title="Change"><b>Change.</b> A pure function finds the fewest coins for an amount from the coins actually in the bank, or says it's impossible.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>◆ composition</li><li>△ extends</li><li>→ uses</li><li>⇢ depends on</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>The trick that keeps this short: <strong>the base State class raises <code>InvalidAction</code> for every event</strong>, so each concrete state overrides only what it allows. DispensingState overrides nothing at all, and the code reads like the table: Idle adds <code>insert</code> and <code>service</code>, Has money adds <code>insert</code>, <code>select</code> and <code>cancel</code>, Maintenance adds only <code>service</code>.</p>
+      <ul class="script">
+        <li>States don't hold data. Balance and coins live on the machine; a state is pure behaviour, so I can create a new one on each transition, or share instances.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-20</span></p>
+      <ul>
+        <li><b>Why say this</b>"Default refuse, override to allow" removes most of the boilerplate people complain about with State.</li>
+        <li><b>Draw now</b>Context on the left, State hierarchy on the right, the "state" arrow between them.</li>
+        <li><b>Common mistake</b>Putting the balance inside HasMoneyState. It's lost on the next transition.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">State pattern, and change that greedy gets wrong</h2><span class="phase-time">min 20-25</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Option</th><th scope="col">How it looks</th><th scope="col">Verdict</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Enum + if/elif in every method</th><td>Four methods × four states of checks</td><td><span class="mark meh">ok</span> for 2 states; grows as states × events</td></tr>
+            <tr><th scope="row">Transition table (dict)</th><td><code>(state, event) → handler</code></td><td><span class="mark meh">ok</span> compact; handlers still need the context</td></tr>
+            <tr class="pick"><th scope="row">State pattern</th><td>One class per state; the context delegates</td><td><span class="mark good">pick</span> a new state is a new class; illegal events refuse by default</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Change-making is the one real algorithm here. With a full canonical coin set (5, 10, 25, 100) the greedy "largest coin first" is optimal. But the machine has <strong>limited coins</strong>. With two quarters and four dimes, 40 cents back: greedy takes a quarter, then needs 15 from dimes, and fails. Four dimes work. So I do a small <strong>depth-first search</strong>, largest coin first, trying each count from the most down to zero, pruning any branch already longer than the best found. Amounts are a few dollars and there are four coin types, so it runs in microseconds.</p>
+      <ul class="script">
+        <li>Greedy is optimal for canonical coin systems with unlimited coins. A vending machine has neither guarantee once its tubes run low, so I search.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 20-25</span></p>
+      <ul>
+        <li><b>Why say this</b>The 40-cent counterexample is short enough to say aloud, and it's the moment interviewers lean in.</li>
+        <li><b>Seniority signal</b>Knowing the general case: bounded coin change is a DP (bounded knapsack: each coin type can be used at most as many times as the tube holds); the DFS is fine because amounts are tiny.</li>
+        <li><b>If short on time</b>Write greedy with a <code># TODO: search when tubes run low</code> comment, and say the counterexample: 40 cents from 2 quarters and 4 dimes. Greedy takes a quarter and is stuck at 15; four dimes work.</li>
+        <li><b>Common mistake</b>Greedy with unlimited coins, then dispensing change the machine doesn't have.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code: states, context, change</h2><span class="phase-time">min 25-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Order: errors, Coin, Slot, Vend, <code>make_change</code>, the State hierarchy, then the machine and a demo. Coins are accepted into the bank as they're inserted, so a refund can always be paid from the coins the user put in.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="60">
+        <figcaption>vending_machine.py · complete and runnable: <code>python3 vending_machine.py</code></figcaption>
+        <pre><code>"""Vending machine with the State pattern: a complete LLD answer in one file.
+
+Run:  python3 vending_machine.py
+"""
+from __future__ import annotations
+
+import threading
+from abc import ABC, abstractmethod
+from collections import Counter
+from dataclasses import dataclass
+from enum import Enum
+
+
+# ---------- errors ----------
+class VendingError(Exception):
+    """Base class: the keypad shows its message."""
+
+
+class InvalidAction(VendingError):
+    pass
+
+
+class SoldOut(VendingError):
+    pass
+
+
+class CannotMakeChange(VendingError):
+    pass
+
+
+# ---------- value objects ----------
+class Coin(Enum):
+    NICKEL = 5
+    DIME = 10
+    QUARTER = 25
+    DOLLAR = 100
+
+
+@dataclass
+class Slot:
+    code: str
+    product: str
+    price_cents: int
+    count: int
+
+
+@dataclass(frozen=True)
+class Vend:
+    """What drops into the tray."""
+    product: str | None
+    change: tuple[Coin, ...]
+
+
+def make_change(amount: int, bank: Counter[Coin]) -&gt; list[Coin] | None:
+    """Fewest coins for `amount` using only coins in `bank`; None if impossible.
+
+    Greedy is not enough once coins run out (30c with no nickels: 25+5 fails, 10+10+10 works),
+    so this is a small depth-first search, largest coin first. Amounts are a few dollars.
+    """
+    coins = sorted((c for c in bank if bank[c] &gt; 0), key=lambda c: -c.value)
+    best: list[Coin] | None = None
+
+    def dfs(i: int, left: int, used: list[Coin]) -&gt; None:
+        nonlocal best
+        if left == 0:
+            if best is None or len(used) &lt; len(best):
+                best = list(used)
+            return
+        if i == len(coins) or (best is not None and len(used) &gt;= len(best)):
+            return
+        c = coins[i]
+        for k in range(min(bank[c], left // c.value), -1, -1):
+            dfs(i + 1, left - k * c.value, used + [c] * k)
+
+    dfs(0, amount, [])
+    return best
+
+
+# ---------- the State pattern ----------
+class State(ABC):
+    """Each state answers every event; the illegal ones raise."""
+    name = "state"
+
+    def insert(self, m: VendingMachine, coin: Coin) -&gt; None:
+        raise InvalidAction(f"cannot insert coins while {self.name}")
+
+    def select(self, m: VendingMachine, code: str) -&gt; Vend:
+        raise InvalidAction(f"cannot select while {self.name}")
+
+    def cancel(self, m: VendingMachine) -&gt; Vend:
+        raise InvalidAction(f"nothing to cancel while {self.name}")
+
+    def service(self, m: VendingMachine, on: bool) -&gt; None:
+        raise InvalidAction(f"cannot change service mode while {self.name}")
+
+
+class IdleState(State):
+    name = "idle"
+
+    def service(self, m: VendingMachine, on: bool) -&gt; None:
+        if not on:
+            raise InvalidAction("already in service")
+        m._set(MaintenanceState())
+
+    def insert(self, m: VendingMachine, coin: Coin) -&gt; None:
+        m._accept(coin)
+        m._set(HasMoneyState())
+
+
+class HasMoneyState(State):
+    name = "has money"
+
+    def insert(self, m: VendingMachine, coin: Coin) -&gt; None:
+        m._accept(coin)
+
+    def select(self, m: VendingMachine, code: str) -&gt; Vend:
+        slot = m._slot(code)
+        if slot.count == 0:
+            raise SoldOut(slot.product)
+        if m.balance &lt; slot.price_cents:
+            raise InvalidAction(f"insert {slot.price_cents - m.balance} more cents")
+        change = make_change(m.balance - slot.price_cents, m.bank)
+        if change is None:
+            raise CannotMakeChange("exact change only")    # stay here: pick again or cancel
+        m._set(DispensingState())
+        return m._dispense(slot, change)
+
+    def cancel(self, m: VendingMachine) -&gt; Vend:
+        refund = make_change(m.balance, m.bank)
+        if refund is None:                 # not an assert: asserts vanish under python -O
+            raise RuntimeError("invariant broken: the inserted coins are always a refund")
+        return m._refund(refund)
+
+
+class DispensingState(State):
+    """The motor is running: every event is refused (all inherited from State).
+
+    A placeholder for the drop sensor: in this synchronous version select() enters
+    and leaves it inside one locked call. With a real motor, select() would return
+    here and a hardware callback on_drop() would move the machine to Idle.
+    """
+    name = "dispensing"
+
+
+class MaintenanceState(State):
+    name = "in maintenance"
+
+    def service(self, m: VendingMachine, on: bool) -&gt; None:
+        if on:
+            raise InvalidAction("already in maintenance")
+        m._set(IdleState())
+
+
+# ---------- the context ----------
+class VendingMachine:
+    def __init__(self, slots: list[Slot], bank: Counter[Coin] | None = None) -&gt; None:
+        self._slots = {s.code: s for s in slots}
+        self.bank: Counter[Coin] = Counter(bank or {})
+        self.balance = 0
+        self._state: State = IdleState()
+        self._lock = threading.Lock()      # keypad, coin acceptor and service port are separate threads
+
+    @property
+    def state(self) -&gt; str:
+        return self._state.name
+
+    # public events: lock, then delegate to the current state
+    def insert(self, coin: Coin) -&gt; None:
+        with self._lock:
+            self._state.insert(self, coin)
+
+    def select(self, code: str) -&gt; Vend:
+        with self._lock:
+            return self._state.select(self, code)
+
+    def cancel(self) -&gt; Vend:
+        with self._lock:
+            return self._state.cancel(self)
+
+    def service_mode(self, on: bool) -&gt; None:
+        with self._lock:
+            self._state.service(self, on)
+
+    def restock(self, code: str, count: int) -&gt; None:
+        with self._lock:
+            if not isinstance(self._state, MaintenanceState):
+                raise InvalidAction("enter maintenance first")
+            self._slot(code).count += count
+
+    # helpers the states call (lock already held)
+    def _set(self, state: State) -&gt; None:
+        self._state = state
+
+    def _slot(self, code: str) -&gt; Slot:
+        if code not in self._slots:
+            raise VendingError(f"no slot {code}")
+        return self._slots[code]
+
+    def _accept(self, coin: Coin) -&gt; None:
+        self.bank[coin] += 1
+        self.balance += coin.value
+
+    def _dispense(self, slot: Slot, change: list[Coin]) -&gt; Vend:
+        slot.count -= 1
+        self.bank.subtract(change)
+        self.balance = 0
+        self._set(IdleState())             # motor done: back to idle
+        return Vend(slot.product, tuple(change))
+
+    def _refund(self, coins: list[Coin]) -&gt; Vend:
+        self.bank.subtract(coins)
+        self.balance = 0
+        self._set(IdleState())
+        return Vend(None, tuple(coins))
+
+
+if __name__ == "__main__":
+    vm = VendingMachine([Slot("A1", "water", 65, 2), Slot("B2", "chips", 150, 0)],
+                        bank=Counter({Coin.QUARTER: 4, Coin.DIME: 5}))
+    vm.insert(Coin.DOLLAR)
+    out = vm.select("A1")                                  # 100 - 65 = 35 = 25 + 10
+    assert out == Vend("water", (Coin.QUARTER, Coin.DIME)) and vm.state == "idle"
+
+    try:
+        vm.select("A1")
+    except InvalidAction as e:
+        print("refused:", e)                               # no money yet
+
+    vm.insert(Coin.QUARTER)
+    vm.insert(Coin.QUARTER)
+    try:
+        vm.select("B2")
+    except SoldOut:
+        print("chips sold out")
+    assert vm.cancel() == Vend(None, (Coin.QUARTER, Coin.QUARTER))
+
+    assert make_change(30, Counter({Coin.QUARTER: 1, Coin.DIME: 3})) == [Coin.DIME] * 3
+    assert make_change(30, Counter({Coin.QUARTER: 1})) is None
+
+    vm.service_mode(True)
+    vm.restock("B2", 5)
+    vm.service_mode(False)
+
+    # 10 threads each insert 10 dimes at once: no coin is lost.
+    def feed() -&gt; None:
+        for _ in range(10):
+            vm.insert(Coin.DIME)
+
+    threads = [threading.Thread(target=feed) for _ in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert vm.balance == 1000 and vm.state == "has money"
+    out = vm.select("B2")
+    assert out.product == "chips" and sum(c.value for c in out.change) == 850
+    print("all checks passed")</code></pre>
+      </figure>
+      <p>What makes the sale atomic: in <code>HasMoneyState.select</code> every check (slot exists, not sold out, enough money, change possible) runs <strong>before</strong> any state changes. Only then does <code>_dispense</code> decrement stock, pay out change and reset the balance, all under one lock.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-45</span></p>
+      <ul>
+        <li><b>Why say this</b>"Validate everything, then mutate" is the in-memory version of a transaction. Say it.</li>
+        <li><b>Seniority signal</b><code>Counter</code> for the coin bank, a frozen <code>Vend</code> result, custom exceptions the keypad can display.</li>
+        <li><b>If short on time</b>Greedy change first with a comment "fails with limited coins, DFS next", then upgrade it.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. CONCURRENCY ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">Hardware threads, and what comes next</h2><span class="phase-time">min 45-52</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>One machine, one customer, but three event sources: the coin acceptor's interrupt, the keypad and the service port. Without a lock, a coin landing during <code>select</code> could be added after the balance check and then wiped when the balance resets: a lost coin.</p>
+      <ul>
+        <li>Every public method takes <strong>one machine-wide lock</strong> and delegates to the state. A transition is then a critical section: no event sees a half-finished sale.</li>
+        <li>One lock is the right grain here: there's one balance and one state, so finer locks would buy nothing.</li>
+        <li>States call machine helpers that assume the lock is held; they never call public methods, so a plain <code>Lock</code> is enough, not <code>RLock</code>.</li>
+        <li>In this code DispensingState is a placeholder: <code>select</code> enters and leaves it inside one locked call, and a unit test checks it refuses every event. In real hardware, Dispensing waits for the drop sensor. If the item doesn't drop within about 2 seconds, it refunds and marks the slot faulty. The demo moves straight to Idle.</li>
+      </ul>
+      <p>The demo proves no coin is lost: 10 threads insert 10 dimes each, and the balance is exactly 1,000 cents.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">New requirement</th><th scope="col">What changes</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Card payments</th><td>A PaymentMethod strategy; HasMoneyState becomes "has credit", and a card sale skips change-making</td></tr>
+            <tr><th scope="row">Drop sensor failure</th><td>DispensingState gets <code>on_drop(ok)</code>: ok → Idle; failed → refund, slot marked faulty</td></tr>
+            <tr><th scope="row">Low-stock alerts</th><td>An observer called from <code>_dispense</code> when count falls below a threshold</td></tr>
+            <tr><th scope="row">Keep balance for a second item</th><td>Only HasMoneyState.select changes: return to Has money with the remainder instead of paying change</td></tr>
+            <tr><th scope="row">A fleet of machines</th><td>Each machine sends events (sale, stock, fault) to a backend over MQTT; the machine stays the source of truth offline</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 45-52</span></p>
+      <ul>
+        <li><b>Why say this</b>The lost-coin interleaving is a concrete race in a "single-user" system. It shows you look for event sources, not just users.</li>
+        <li><b>Seniority signal</b>Choosing one lock on purpose and explaining why finer locks buy nothing here.</li>
+        <li><b>Common mistake</b>"Only one person uses it, so no concurrency." The hardware disagrees.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 52-57</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Edge cases: exact money (no change at all); too little money (the balance survives); a sale the bank can't make change for (refused, then cancel returns the original dollar); the last item; maintenance blocked mid-sale; and the greedy counterexample.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_vending_machine.py · <code>python3 -m unittest test_vending_machine</code></figcaption>
+        <pre><code>import unittest
+from collections import Counter
+
+from vending_machine import (CannotMakeChange, Coin, DispensingState, InvalidAction, Slot,
+                             SoldOut, Vend, VendingMachine, make_change)
+
+
+class VendingMachineTest(unittest.TestCase):
+    def setUp(self) -&gt; None:
+        self.vm = VendingMachine([Slot("A1", "water", 65, 1)], bank=Counter({Coin.DIME: 1}))
+
+    def test_exact_money_vends_with_no_change(self) -&gt; None:
+        for c in (Coin.QUARTER, Coin.QUARTER, Coin.DIME, Coin.NICKEL):
+            self.vm.insert(c)
+        self.assertEqual(self.vm.select("A1"), Vend("water", ()))
+        self.assertEqual(self.vm.state, "idle")
+
+    def test_not_enough_money_keeps_the_balance(self) -&gt; None:
+        self.vm.insert(Coin.QUARTER)
+        with self.assertRaises(InvalidAction):
+            self.vm.select("A1")
+        self.assertEqual((self.vm.balance, self.vm.state), (25, "has money"))
+
+    def test_refuses_sale_it_cannot_make_change_for(self) -&gt; None:
+        self.vm.insert(Coin.DOLLAR)                       # needs 35c back; bank has one dime
+        with self.assertRaises(CannotMakeChange):
+            self.vm.select("A1")
+        self.assertEqual(self.vm.cancel(), Vend(None, (Coin.DOLLAR,)))
+
+    def test_sold_out_after_last_item(self) -&gt; None:
+        for c in (Coin.QUARTER, Coin.QUARTER, Coin.QUARTER):
+            self.vm.insert(c)
+        self.vm.select("A1")
+        self.vm.insert(Coin.DOLLAR)
+        with self.assertRaises(SoldOut):
+            self.vm.select("A1")
+
+    def test_maintenance_blocks_coins_and_needs_an_idle_machine(self) -&gt; None:
+        self.vm.insert(Coin.DIME)
+        with self.assertRaises(InvalidAction):
+            self.vm.service_mode(True)
+        self.vm.cancel()
+        self.vm.service_mode(True)
+        with self.assertRaises(InvalidAction):
+            self.vm.insert(Coin.DIME)
+
+    def test_dispensing_refuses_every_event(self) -&gt; None:
+        self.vm._set(DispensingState())               # as if the motor were still running
+        for event in (lambda: self.vm.insert(Coin.DIME), lambda: self.vm.select("A1"),
+                      self.vm.cancel, lambda: self.vm.service_mode(True)):
+            with self.assertRaises(InvalidAction):
+                event()
+
+    def test_service_mode_follows_the_table(self) -&gt; None:
+        with self.assertRaises(InvalidAction):
+            self.vm.service_mode(False)                # idle: already in service
+        self.vm.service_mode(True)
+        with self.assertRaises(InvalidAction):
+            self.vm.service_mode(True)                 # already in maintenance
+        self.vm.service_mode(False)
+        self.assertEqual(self.vm.state, "idle")
+
+    def test_change_search_beats_greedy(self) -&gt; None:
+        bank = Counter({Coin.QUARTER: 2, Coin.DIME: 4})
+        self.assertEqual(sorted(c.value for c in make_change(40, bank)), [10, 10, 10, 10])
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 52-57</span></p>
+      <ul>
+        <li><b>Why say this</b>One test per row of the state table is a complete, readable spec.</li>
+        <li><b>Common mistake</b>Not testing that a refused sale leaves the balance intact.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up</h2><span class="phase-time">min 57-60</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>All four use cases run. Behaviour per state is one class per state, straight from the diagram; illegal events are refused by default. A sale validates everything, including change from the coins actually in the machine, before it changes anything, and one lock makes each transition atomic. Next I'd add the drop sensor and card payments.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 57-60</span></p>
+      <ul>
+        <li><b>Why say this</b>Point at the state diagram one last time: the code is that picture.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why is greedy change-making wrong here?</summary><div class="ans"><p>Greedy is optimal only for canonical coin systems with unlimited coins. A machine with two quarters and four dimes asked for 40 cents takes a quarter, then can't make 15. The DFS tries fewer quarters and finds four dimes. For large amounts I'd switch to a bounded-knapsack DP over the amount.</p></div></details>
+    <details><summary>What's the difference between the State and Strategy patterns? They look the same.</summary><div class="ans"><p>Structurally both delegate to an interface. The difference is who switches. With Strategy, the client picks the algorithm and it rarely changes. With State, the object switches itself as events arrive: each state decides the next one. Here, HasMoneyState moves the machine to Dispensing.</p></div></details>
+    <details><summary>Should states be singletons?</summary><div class="ans"><p>They can be, because my states hold no data: everything is on the machine. Sharing one instance per state saves a few allocations. I create them on each transition because it's clearer and costs nothing at vending-machine speeds. If a state ever needs data, like a dispense timeout, it must be per machine.</p></div></details>
+    <details><summary>What happens on a power cut mid-sale?</summary><div class="ans"><p>The balance and coin counts are in memory, so I'd persist them on each change to non-volatile memory, or write an event log: coin accepted, sale started, item dropped. On boot, replay the log; a sale that started without "dropped" is refunded. That's the same write-ahead idea databases use.</p></div></details>
+    <details><summary>How would you add a "buy two, get 20% off" offer?</summary><div class="ans"><p>Pricing becomes a strategy that takes the basket, and HasMoneyState keeps a basket instead of selecting one item. The State structure doesn't change; only what "select" does inside HasMoneyState and how the price is computed.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"I'll keep a state variable and check it in every method."</p><p class="yes">"Here's the state diagram; each state is a class, and the base class refuses every event unless the state overrides it."</p></li>
+    <li><p class="no">"Change is the balance minus the price, using the biggest coins."</p><p class="yes">"I search the coins actually in the bank for the fewest that make the amount; greedy fails once a coin type runs out."</p></li>
+    <li><p class="no">"If there's no change, I'll give what I can."</p><p class="yes">"If change is impossible the sale is refused before anything moves, and the balance stays for another pick or a refund."</p></li>
+    <li><p class="no">"Only one user at a time, so no locking."</p><p class="yes">"Coin acceptor, keypad and service port are separate threads, so one lock makes each transition atomic."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Four states, Idle, Has money, Dispensing and Maintenance, drawn as a diagram before any class.</li>
+      <li>The State pattern: the machine delegates each event to its current state, and the base state refuses everything by default.</li>
+      <li>A sale checks stock, money and change first and mutates only after, so a refused sale leaves the balance intact.</li>
+      <li>Change is a search over the coins really in the bank, because greedy fails when a coin type runs out: 40 cents from two quarters and four dimes.</li>
+      <li>Money is integer cents, and one lock serialises the coin, keypad and service threads so no coin is ever lost.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="elevator.html"><small>← Previous</small><span class="title">Design an elevator system</span></a>
+  <a class="next" href="splitwise.html"><small>Next →</small><span class="title">Design an expense-sharing app</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: values
+  var coin = box({ x: 20, y: 20, w: 200, name: 'Coin', kind: 'enum', fields: ['NICKEL = 5', 'DIME = 10', 'QUARTER = 25', 'DOLLAR = 100'], step: 1 });
+  var slot = box({ x: 20, y: 170, w: 200, name: 'Slot', fields: ['code: str', 'product: str', 'price_cents: int', 'count: int'], step: 1 });
+  var vend = box({ x: 20, y: 310, w: 200, name: 'Vend', stereo: '«value object»', fields: ['product: str | None', 'change: tuple[Coin, ...]'], step: 1 });
+  // Step 2: context
+  var vm = box({ x: 300, y: 20, w: 280, name: 'VendingMachine', focal: true, fields: ['-slots: dict[str, Slot]', '-bank: Counter[Coin]', '-balance: int', '-state: State'], methods: ['+insert(coin)', '+select(code) Vend', '+cancel() Vend', '+service_mode(on)', '+restock(code, count)'], step: 2 });
+  SD.relate(svg, vm, coin, { kind: 'assoc', from: 'left', ft: 40 / vm.h, to: 'right', tt: 40 / coin.h, label: 'bank', step: 2 });
+  SD.relate(svg, vm, slot, { kind: 'compose', from: 'left', ft: 180 / vm.h, to: 'right', tt: 30 / slot.h, m2: '*', step: 2 });
+  SD.relate(svg, vm, vend, { kind: 'depend', from: 'bottom', ft: 20 / 280, via: [[320, vend.y + vend.h / 2]], to: 'right', label: 'returns', step: 2 });
+  // Step 3: states
+  var st = box({ x: 640, y: 20, w: 220, name: 'State', kind: 'abstract', methods: ['+insert(m, coin)', '+select(m, code) Vend', '+cancel(m) Vend', '+service(m, on)'], step: 3 });
+  SD.relate(svg, vm, st, { kind: 'assoc', from: 'right', ft: 40 / vm.h, to: 'left', tt: 40 / st.h, label: 'state', step: 3 });
+  var specs = [
+    { y: 180, name: 'IdleState', methods: ['+insert()', '+service()'] },
+    { y: 284, name: 'HasMoneyState', methods: ['+insert()', '+select()', '+cancel()'] },
+    { y: 404, name: 'DispensingState', methods: [] },
+    { y: 474, name: 'MaintenanceState', methods: ['+service()'] }
+  ];
+  specs.forEach(function (s) {
+    var b = box({ x: 690, y: s.y, w: 170, name: s.name, methods: s.methods, step: 3 });
+    SD.relate(svg, b, st, { kind: 'inherit', from: 'left', ft: 13 / b.h, via: [[664, s.y + 13]], to: 'bottom', tt: 24 / 220, step: 3 });
+  });
+  // Step 4: change making
+  var mc = box({ x: 300, y: 300, w: 260, name: 'make_change()', stereo: '«function»', fields: ['bounded DFS, fewest coins'], methods: ['(amount, bank) list[Coin] | None'], step: 4 });
+  SD.relate(svg, vm, mc, { kind: 'depend', from: 'bottom', ft: (470 - 300) / 280, to: 'top', tt: (470 - 300) / 260, label: 'uses', step: 4 });
+})();
+</script>
+</body>
+</html>

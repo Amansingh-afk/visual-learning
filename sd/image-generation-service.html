@@ -1,0 +1,777 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Image and video generation · System design</title>
+<meta name="description" content="Design a text-to-image and video generation service, answered as you would say it in a 45-minute interview: an async job queue, GPU scheduling with priority tiers, progress updates, cost per job, prompt and output safety filtering, storage and CDN, and retries on preemptible GPUs.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+<style>
+.sd-spine{margin:1.6rem 0 .75rem;padding:14px 18px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--radius);background:var(--surface)}
+.sd-spine ol{margin:.5rem 0 .7rem;padding-left:1.5rem}
+.sd-spine li{margin:.25rem 0}
+.sd-spine .ph{font-size:.72rem;font-weight:600;color:var(--muted);margin-left:.35rem;white-space:nowrap}
+.sd-spine .depth-note{font-size:.9rem;color:var(--muted);margin:0}
+.sd-words{margin:.5rem 0 .6rem;padding:8px 12px;list-style:none;border:1px dashed var(--line-strong);border-radius:var(--radius-sm);font-size:.88rem;color:var(--ink-2)}
+.sd-words li{margin:.2rem 0}
+.sd-words b{color:var(--ink)}
+.sd-words-label{display:block;font-size:.72rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-top:.4rem}
+.depth-rule{display:flex;align-items:center;gap:12px;margin:1.25rem 0 1.5rem;font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.depth-rule::before,.depth-rule::after{content:"";flex:1;border-top:1px dashed var(--line-strong)}
+.nd{font-size:.72rem;font-weight:600;color:var(--gold);background:var(--gold-soft);border-radius:var(--radius-sm);padding:1px 6px}
+.sd-push{list-style:none;padding:0;margin:0;display:grid;gap:12px}
+.sd-push li{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);padding:12px 16px}
+.sd-push .pq{font-weight:650;margin:0 0 .35rem}
+.sd-push .pa{margin:0;color:var(--ink-2)}
+.wb-full{margin-top:1rem}
+</style>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Image and video generation</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+<header class="hero">
+  <p class="kicker">System design · AI-era design 12 of 16</p>
+  <h1>Design a text-to-image / video generation service</h1>
+  <p class="big-idea">Each request rents a GPU for seconds or minutes. The design is <em>an async job system that keeps expensive GPUs full, shares them fairly between tiers, and survives losing a cheap GPU in the middle of a job</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: mid to senior</span><span>Uses: <a href="task-scheduler.html">job scheduling</a>, <a href="video-streaming.html">storage + CDN</a>, <a href="content-moderation.html">moderation</a>, <a href="llm-inference-platform.html">GPU serving</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a service where users type a prompt and get generated images, and later short videos. There is a free tier, a paid tier and an API for businesses.</p>
+    <p class="sd-q-meta">Asked at AI product and infrastructure companies. It looks like video upload in reverse, but the cost and scheduling problems are new.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know that GPU time is the cost, and can you put a dollar figure on one job?</li>
+      <li>Can you design a job queue with priorities, leases and retries that does each job exactly once in effect?</li>
+      <li>Do you filter both the prompt and the output, and treat generated media as risky content?</li>
+    </ul>
+  </div>
+</section>
+
+<section class="sd-sec" id="spine" aria-labelledby="h-spine">
+  <div class="sd-spine">
+    <span class="sd-label" id="h-spine">The spine: the 12 lines to actually say, in order</span>
+    <span class="sd-words-label">Words you need first</span>
+    <ul class="sd-words">
+      <li><b>Diffusion</b>: the model starts from random noise in a small compressed image (the latent) and removes noise over about 28 steps. Each step is one GPU pass.</li>
+      <li><b>Cost rule</b>: cost is roughly steps × pixels, so a distilled 4-step model is about 7 times cheaper.</li>
+      <li><b>Lease</b>: a time-limited claim on a job, renewed by heartbeats.</li>
+      <li><b>Fencing token</b>: a number that grows with each new lease. Storage rejects writes that carry an older number.</li>
+    </ul>
+    <ol>
+      <li>I'll focus on images at 10 million a day, with video as the long-job case, and three tiers. <span class="ph">clarify</span></li>
+      <li>Generation takes seconds to minutes, so the API is async: submit returns a job id, then progress streams back. <span class="ph">API</span></li>
+      <li>Roughly 4 GPU-seconds per image means about 1,400 busy GPUs at peak, and $0.002-0.004 per image. <span class="ph">estimate</span></li>
+      <li>A 5-second video clip is roughly 2-10 GPU-minutes, so about $0.07-0.67: a different cost class. <span class="ph">estimate</span></li>
+      <li>Submit is idempotent with a client key, and a 10 ms prompt check runs before any GPU time is spent. <span class="ph">API</span></li>
+      <li>Jobs live in Postgres, with one queue per tier and a weighted fair scheduler: pro 6, free 3, batch 1. <span class="ph">data</span></li>
+      <li>Workers pull a job under a 30-second lease and an attempt number. Every write carries that number, so a stale worker is fenced out. <span class="ph">deep dive</span></li>
+      <li>Spot GPUs are 60-70% cheaper but can vanish, so images just retry and video checkpoints every few steps. <span class="ph">deep dive</span></li>
+      <li>GPU pools are per model and kept warm, and jobs with the same model and size are batched together. <span class="ph">deep dive</span></li>
+      <li>Every output passes an image safety check and gets a watermark before it goes to storage and the CDN. <span class="ph">design</span></li>
+      <li>Progress goes from worker heartbeats through Redis pub/sub to the client over SSE. <span class="ph">design</span></li>
+      <li>Under overload, batch waits, free users see a queue position, and pro keeps its latency target. <span class="ph">trade-offs</span></li>
+    </ol>
+    <p class="depth-note">Everything below the spine is depth. Say the spine first, then open the part the interviewer digs into.</p>
+  </div>
+</section>
+
+<p class="depth-rule">Depth below</p>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Let me agree the scope. Images first, video as the long-running variant.</p>
+      <ul class="req">
+        <li><b>F1</b> Submit a prompt with options (size, style, seed); get one or more images back.</li>
+        <li><b>F2</b> See progress while it runs, and cancel a job.</li>
+        <li><b>F3</b> Three tiers: <strong>pro</strong> (paid, fast), <strong>free</strong> (best effort), <strong>batch</strong> (API, cheap, hours are fine).</li>
+        <li><b>F4</b> Refuse unsafe prompts and unsafe outputs; mark outputs as AI-generated.</li>
+        <li><b>F5</b> Store results and serve them through a CDN; keep a history per user.</li>
+        <li class="out"><b>—</b> Out of scope: training the models, image editing tools, billing details.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> <strong>10 million images a day</strong>, and about 100,000 short video clips.</li>
+        <li><b>N2</b> Pro tier: an image in <strong>under 10 seconds</strong> at p95. Free tier: under 60 seconds normally.</li>
+        <li><b>N3</b> A job runs <strong>at most once in effect</strong>: retries must not bill twice or show duplicates.</li>
+        <li><b>N4</b> Cost per image is tracked and kept low; GPUs are the main bill.</li>
+      </ul>
+      <p>The key fact: <span class="hl">the expensive resource is GPU-seconds, not requests</span>. Everything is sized from that.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Tiers are what make scheduling interesting. Ask for them if the interviewer doesn't say.</li>
+        <li><b>Draw now</b>F1-F5, N1-N4, and a box saying "GPU-seconds are the cost".</li>
+        <li><b>Common mistake</b>Designing it like a normal web request with a 30-second timeout.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The numbers here are rough ranges, because they depend on the model. I'll state my assumptions.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Rough assumptions (2026, they vary a lot by model): a 1024 × 1024 image from a modern ~10 B-parameter diffusion or flow model at ~28 steps takes 2-6 s on one H100; I use 4 s. Distilled 4-step models take under 1 s. A 5-second 720p clip takes 2-10 GPU-minutes; I use 5. Peak = 3 × average. GPU price $2-4 per hour on demand. WebP output ≈ 400 KB, each image viewed 3 times.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Images, average</td><td>10 M ÷ 86,400 s</td><td>≈ 116 /s</td></tr>
+            <tr><td>Images, peak</td><td>116 × 3</td><td>≈ 350 /s</td></tr>
+            <tr><td>Busy GPUs at peak</td><td>347 /s × 4 GPU-s</td><td>≈ 1,400</td></tr>
+            <tr><td>Busy GPUs on average</td><td>116 × 4</td><td>≈ 460</td></tr>
+            <tr><td>Image GPU-hours per day</td><td>10 M × 4 s ÷ 3,600</td><td>≈ 11,100 ($22-44 k/day)</td></tr>
+            <tr><td>Cost per image</td><td>4 s × $2-4 ÷ 3,600</td><td>$0.002-0.004</td></tr>
+            <tr><td>Cost per video clip</td><td>2-10 GPU-min × $2-4/h</td><td>$0.07-0.67</td></tr>
+            <tr><td>Video GPUs on average</td><td>100 k × 5 min ÷ 60 ÷ 24 h</td><td>≈ 350</td></tr>
+            <tr><td>Storage per day</td><td>10 M × 400 KB</td><td>4 TB (120 TB for 30 days)</td></tr>
+            <tr class="total"><td>CDN egress per day</td><td>30 M views × 400 KB</td><td>12 TB</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Three takeaways. First, the peak needs 3 times the average GPUs, so the batch tier must soak up the quiet hours. Second, video is a small share of requests but a similar GPU bill to all images. Third, storage and CDN are normal web-scale, not the hard part.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>"$0.003 per image" is the number the business cares about, and it frames every later choice.</li>
+        <li><b>Draw now</b>Two lines: 1,400 GPUs at peak, $0.002-0.004 per image.</li>
+        <li><b>Seniority signal</b>Saying the per-image time is a rough range and naming what changes it: steps, resolution, model size.</li>
+        <li><b>Common mistake</b>Sizing by requests per second as if each request were a few ms of CPU.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The async API</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Submit, watch, fetch, cancel. Submit takes an idempotency key, because a retried submit must not start a second paid job.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>REST + SSE</figcaption>
+        <pre><code>POST /v1/generations
+Idempotency-Key: 4b1e7c9a-0d2f-4e8b-9a61-5c3d2e1f0a9b
+{ "prompt": "a red fox in snow, watercolor", "kind": "image", "size": "1024x1024", "n": 1, "seed": 42 }
+
+HTTP/1.1 202 Accepted
+{ "job_id": "j_8f2c", "status": "queued", "queue_position": 12, "eta_s": 9 }
+
+GET /v1/generations/j_8f2c/events          // Server-Sent Events
+event: progress   data: {"pct": 36}
+event: progress   data: {"pct": 71}
+event: done       data: {"outputs": ["https://cdn.gen.example/o/j_8f2c_0.webp?sig=...&amp;exp=..."]}
+
+GET    /v1/generations/j_8f2c              // polling fallback, same state
+DELETE /v1/generations/j_8f2c              // cancel: frees the GPU at the next step</code></pre>
+      </figure>
+      <p>Errors: <code>422</code> when the prompt is refused, with a policy reason; <code>429</code> when the user is over quota; and a <code>failed</code> state if all retries ran out. Output URLs are signed and expire, so private images are not public by guessing.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>202 plus SSE plus a polling fallback covers every client, including ones behind proxies that break streams.</li>
+        <li><b>Seniority signal</b>Cancel that takes effect at the next denoising step, so GPU time stops at once.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Jobs, leases and outputs</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>Postgres (jobs); object storage (checkpoints, outputs)</figcaption>
+        <pre><code>CREATE TABLE jobs (
+  job_id TEXT PRIMARY KEY, user_id TEXT, tier TEXT, kind TEXT,   -- image | video
+  params JSONB, state TEXT,                                      -- queued|running|done|blocked|failed|cancelled
+  attempts INT DEFAULT 0, lease_owner TEXT, lease_until TIMESTAMPTZ,
+  progress REAL, gpu_seconds REAL, cost_usd REAL, output_keys TEXT[],
+  created_at TIMESTAMPTZ, UNIQUE (user_id, idempotency_key));
+
+-- A worker claims the next job of a tier without blocking other workers:
+UPDATE jobs SET state='running', lease_owner=$1, lease_until=now()+interval '30 s', attempts=attempts+1
+WHERE job_id = (SELECT job_id FROM jobs WHERE tier=$2 AND state='queued'
+                ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
+RETURNING *;</code></pre>
+      </figure>
+      <p>At 350 jobs a second, Postgres with <code>SKIP LOCKED</code> works, partitioned by tier. If it ever becomes the bottleneck, I'd move the queue part to Redis Streams and keep Postgres as the record. Outputs and checkpoints go to object storage under the job id.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b><code>SKIP LOCKED</code> is the simple, correct way to make a work queue out of a table.</li>
+        <li><b>Seniority signal</b>The unique (user, idempotency key) constraint is what makes N3 true.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>I'll follow one job: submit, queue, GPU, safety, delivery. Then the progress path.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Image and video generation: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 460" role="img" aria-label="A client calls the generation API, which checks auth, quota and idempotency, runs a fast prompt safety check, writes the job to Postgres and puts it on a per-tier queue. A weighted fair scheduler leases jobs to GPU workers on spot and on-demand nodes. Workers write checkpoints and outputs to object storage. An output safety check scans and watermarks each result, and a CDN serves it through signed URLs. Workers send heartbeats with progress to the scheduler, which publishes progress through Redis pub/sub to the API and on to the client over Server-Sent Events.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 40)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Client</text><text class="sd-ts" x="60" y="40">app · API user</text></g>
+        <g class="sd-lb" transform="translate(172 40)"><rect width="130" height="52" rx="6"/><text class="sd-t" x="65" y="23">Generation API</text><text class="sd-ts" x="65" y="40">auth · quota · idem</text></g>
+        <g class="sd-svc" transform="translate(340 40)"><rect width="130" height="52" rx="6"/><text class="sd-t" x="65" y="23">Prompt check</text><text class="sd-ts" x="65" y="40">≈10 ms classifier</text></g>
+        <g class="sd-store" transform="translate(510 24)"><path d="M0 12 V84 A65 12 0 0 0 130 84 V12"/><ellipse cx="65" cy="12" rx="65" ry="12"/><text class="sd-t" x="65" y="50">Job DB</text><text class="sd-ts" x="65" y="66">Postgres</text></g>
+        <path class="sd-arrow focal" d="M136 66 H172"/>
+        <path class="sd-arrow focal" d="M302 66 H340"/>
+        <path class="sd-arrow focal" d="M470 66 H510"/>
+        <text class="sd-elabel mid" x="490" y="56">insert</text>
+        <g class="sd-num" transform="translate(154 54)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(321 54)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(490 82)"><circle r="9"/><text>3</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-queue" transform="translate(510 170)"><rect width="130" height="44" rx="6"/><line x1="102" y1="8" x2="102" y2="36"/><line x1="112" y1="8" x2="112" y2="36"/><line x1="122" y1="8" x2="122" y2="36"/><text class="sd-t" x="50" y="20">Tier queues</text><text class="sd-ts" x="50" y="35">pro · free · batch</text></g>
+        <g class="sd-svc" transform="translate(700 166)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Scheduler</text><text class="sd-ts" x="70" y="40">weighted fair · leases</text></g>
+        <path class="sd-arrow" d="M575 120 V170"/>
+        <text class="sd-elabel start" x="582" y="160">enqueue</text>
+        <path class="sd-arrow" d="M640 192 H700"/>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc focal" transform="translate(700 290)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">GPU workers</text><text class="sd-ts" x="70" y="40">H100 · spot + on-demand</text></g>
+        <g class="sd-store" transform="translate(510 280)"><path d="M0 10 V62 A65 10 0 0 0 130 62 V10"/><ellipse cx="65" cy="10" rx="65" ry="10"/><text class="sd-t" x="65" y="40">Object store</text><text class="sd-ts" x="65" y="56">ckpts · outputs</text></g>
+        <path class="sd-arrow focal" d="M760 218 V290"/>
+        <text class="sd-elabel end" x="754" y="258">lease</text>
+        <path class="sd-arrow async" d="M790 290 V218"/>
+        <text class="sd-elabel start" x="796" y="258">heartbeat %</text>
+        <path class="sd-arrow focal" d="M700 316 H640"/>
+        <g class="sd-num" transform="translate(744 240)"><circle r="9"/><text>4</text></g>
+        <g class="sd-num" transform="translate(670 304)"><circle r="9"/><text>5</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-svc" transform="translate(340 290)"><rect width="130" height="52" rx="6"/><text class="sd-t" x="65" y="23">Output check</text><text class="sd-ts" x="65" y="40">NSFW · watermark</text></g>
+        <g class="sd-lb" transform="translate(172 290)"><rect width="130" height="52" rx="6"/><text class="sd-t" x="65" y="23">CDN</text><text class="sd-ts" x="65" y="40">signed URLs</text></g>
+        <path class="sd-arrow" d="M510 316 H470"/>
+        <path class="sd-arrow" d="M340 316 H302"/>
+        <path class="sd-arrow reply" d="M172 316 H76 V92"/>
+        <text class="sd-elabel mid" x="124" y="308">image</text>
+        <g class="sd-num" transform="translate(490 304)"><circle r="9"/><text>6</text></g>
+        <g class="sd-num" transform="translate(76 200)"><circle r="9"/><text>7</text></g>
+      </g>
+      <g data-step="5">
+        <g class="sd-cache" transform="translate(172 170)"><rect width="130" height="52" rx="6"/><text class="sd-t" x="65" y="23">Progress</text><text class="sd-ts" x="65" y="40">Redis pub/sub</text></g>
+        <path class="sd-arrow async" d="M770 166 V140 H270 V170"/>
+        <path class="sd-arrow async" d="M206 170 V92"/>
+        <text class="sd-elabel end" x="200" y="132">SSE</text>
+        <g class="sd-num" transform="translate(450 140)"><circle r="9"/><text>8</text></g>
+      </g>
+      <g data-step="6">
+        <g class="sd-zone" transform="translate(16 380)"><rect width="824" height="64" rx="8"/><text x="10" y="18">GPU pools, one per model: warm weights · batch by size · spot for free and batch · on-demand for pro</text></g>
+        <g class="sd-svc fail" transform="translate(700 396)"><rect width="130" height="40" rx="6"/><text class="sd-t" x="65" y="25">spot node lost</text></g>
+        <path class="sd-arrow bad" d="M765 396 V342"/>
+        <text class="sd-ann" x="32" y="430">lease expires → requeue → resume from checkpoint</text>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Submit"><b>Submit.</b> (1) The client posts a prompt. The API checks auth, quota and the idempotency key. (2) A small classifier checks the prompt in about 10 ms, before any GPU is used. (3) The job is inserted into Postgres.</li>
+      <li data-title="Queue and schedule"><b>Queue and schedule.</b> The job goes on its tier's queue. The scheduler picks across tiers with weighted fair share: pro 6, free 3, batch 1.</li>
+      <li data-title="GPU work"><b>GPU work.</b> (4) A GPU worker takes the job under a 30-second lease and renews it with heartbeats. (5) It writes checkpoints for long jobs, and the final output, to object storage.</li>
+      <li data-title="Safety and delivery"><b>Safety and delivery.</b> (6) The output check scans the image and adds an invisible watermark and content credentials. (7) The CDN serves it through a signed, expiring URL.</li>
+      <li data-title="Progress"><b>Progress.</b> (8) Heartbeats carry progress. The scheduler publishes it on Redis pub/sub, and the API streams it to the client over SSE.</li>
+      <li data-title="Pools and preemption"><b>Pools and preemption.</b> GPUs are grouped in pools per model, kept warm. If a spot node disappears, its lease expires, the job is requeued, and the next worker resumes from the last checkpoint.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / reply</li><li><i class="focal"></i>hot path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Why workers pull, not the scheduler push: a worker knows when it has free memory. Pulling also means a crashed worker just stops asking, and its lease runs out.</p>
+      <p>The model weights are 20-40 GB, and loading them takes 30-60 seconds. So a worker never switches models per job. Each model has its own pool, and the autoscaler moves GPUs between pools slowly, on queue depth.</p>
+      <p>Inside a worker, jobs with the same model and size are batched, 2 to 8 at a time. That raises throughput per GPU by roughly 1.2-1.6 times (measure it), but adds a little wait. The gain is smaller than LLM batching: at 1024×1024 one image already keeps an H100's compute busy, while LLM decode at batch 1 mostly waits on memory. Pro jobs get small batches; batch-tier jobs get big ones.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Pull plus leases is the standard reliable worker pattern, and it explains failure handling for free.</li>
+        <li><b>Draw now</b>Top row: the submit path. Middle: queue and scheduler. Bottom: workers, storage, delivery.</li>
+        <li><b>Seniority signal</b>Per-model pools because of load time. That's the GPU version of a cold start.</li>
+        <li><b>Common mistake</b>One generic GPU pool that loads whatever model the next job needs.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Three hard parts: <strong>scheduling tiers fairly</strong>, <strong>retries on preemptible GPUs</strong>, and <strong>safety on both ends</strong>. Which first? <span class="stage">Default: scheduling.</span></p>
+      <h3>Deep dive A: priority tiers without starving anyone</h3>
+      <p>Strict priority would starve the free tier on a busy evening. So I use <strong>weighted fair sharing</strong>: when all tiers have work, picks go 6 to pro, 3 to free and 1 to batch. When a tier is empty, its share goes to the others.</p>
+      <p>Admission control sits in front. Each tier has a target wait time. When the free queue's estimated wait goes over 60 seconds, new free jobs get a queue position and an ETA, or a faster, smaller model. Batch jobs simply wait for the night, when 1,000 GPUs are idle anyway.</p>
+      <p>Per-user limits matter too. One API customer can submit 100,000 jobs at once. Within a tier, I round-robin across users, so one big customer can't fill the whole tier.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-30</span></p>
+      <ul>
+        <li><b>Why say this</b>"6:3:1 weighted share plus admission control" is concrete and testable.</li>
+        <li><b>Draw now</b>Three queues feeding one funnel labelled 6 / 3 / 1.</li>
+        <li><b>Seniority signal</b>Fairness inside a tier, across users, not just across tiers.</li>
+        <li><b>Common mistake</b>A single FIFO queue, so a batch upload of 100,000 jobs blocks paying users.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: retries on preemptible GPUs</h3>
+      <p>Spot or preemptible GPUs cost roughly 60-70% less, but the cloud can take them back with 30 seconds to 2 minutes of notice. I use them for free and batch, and keep on-demand for pro.</p>
+      <p>The safety net is the <strong>lease</strong>. A worker holds a job for 30 seconds and renews it each step. If the node dies, renewals stop, the lease expires, and the job goes back to the front of its queue. After 3 attempts it fails with a clear error and no charge.</p>
+      <p>For a 4-second image, I just redo it. For a video job of several minutes, I <strong>checkpoint the latents</strong> every few steps to object storage. They're a few MB to tens of MB, much smaller than the frames. The next worker resumes from the checkpoint, so a preemption wastes a few steps, not the whole job.</p>
+      <p>Retries mean a job can run twice. So outputs are written under the job id, and only the first "done" counts. Billing reads the job row, not worker events, so the user pays once.</p>
+      <p>The nasty case: worker A pauses past its lease, B takes the job, then A wakes up and writes. So the attempt number is a <strong>fencing token</strong>. Every checkpoint and output write is conditional on it, like <code>UPDATE ... WHERE id = $1 AND attempts = $2</code>, and A's stale write is rejected.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard version: <code>worker.py</code> · write this first · runnable: <code>python3 worker.py</code></figcaption>
+        <pre><code>def fenced_put(job: dict, attempt: int, store: dict, key: str, value) -&gt; bool:
+    ok = job["attempts"] == attempt     # prod: UPDATE ... WHERE id=$1 AND attempts=$2, or a conditional put
+    if ok: store[key] = value           # a newer lease exists? the stale worker's write is rejected
+    return ok
+
+
+def run_job(job: dict, store: dict, model, attempt: int, lease_s: int, now, every: int = 5) -&gt; str:
+    """One GPU worker, one job. Safe to crash anywhere: the lease expires, the next attempt resumes."""
+    step, z = store.get(f"ckpt:{job['id']}") or (0, model.init(job["seed"]))   # resume if checkpointed
+    while step &lt; job["steps"]:
+        if job["attempts"] != attempt or job["lease_until"] &lt; now():
+            return "lost lease"                          # someone else owns it now
+        z, step = model.denoise(z, step, job["prompt"]), step + 1
+        job["lease_until"], job["progress"] = now() + lease_s, step / job["steps"]   # heartbeat, SSE
+        if step % every == 0 and not fenced_put(job, attempt, store, f"ckpt:{job['id']}", (step, z)):
+            return "fenced"                              # latents: a few MB, not pixels
+    return "done" if fenced_put(job, attempt, store, f"out:{job['id']}", model.decode(z)) else "fenced"
+
+
+if __name__ == "__main__":
+    class FakeModel:                                     # deterministic, no GPU
+        init = staticmethod(lambda seed: seed)
+        denoise = staticmethod(lambda z, i, p: (z * 31 + i + len(p)) % 1_000_003)
+        decode = staticmethod(lambda z: f"png-bytes-{z}")
+    clock = iter(range(10_000))
+    job, store = {"id": "j1", "seed": 42, "steps": 20, "prompt": "a red fox", "attempts": 1, "lease_until": 100}, {}
+    assert run_job(job, store, FakeModel, 1, 30, lambda: next(clock)) == "done"
+    job["attempts"] = 2                                  # worker A stalled; worker B re-leased the job
+    assert not fenced_put(job, 1, store, "out:j1", "stale") and store["out:j1"].startswith("png")</code></pre>
+      </figure>
+      <details class="more wb-full">
+        <summary>Full runnable file: idempotent submit, safety hooks, 6:3:1 scheduler, leases, preemption and resume, cost per job (212 lines)</summary>
+        <figure class="sd-code" data-lang="python" data-collapse="60">
+          <figcaption>gen_service.py · runnable offline: <code>python3 gen_service.py</code> (fake diffusion model and fake clock, no GPU)</figcaption>
+          <pre><code>"""Image / video generation job service, standard library only. No GPU, no real model:
+FakeDiffusion is a deterministic stub. Shows idempotent submit, prompt and output safety
+hooks, weighted-fair scheduling across priority tiers, leases with heartbeats,
+checkpoint-and-resume after a spot GPU is preempted, progress events and cost per job.
+Run: python3 gen_service.py"""
+from __future__ import annotations
+
+import hashlib
+import threading
+from collections import deque
+from dataclasses import dataclass, field
+from enum import Enum
+
+
+class State(Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+    BLOCKED = "blocked"          # refused by a safety check
+    FAILED = "failed"
+
+
+@dataclass
+class Job:
+    job_id: str
+    user: str
+    tier: str                    # "pro" | "free" | "batch"
+    prompt: str
+    steps: int
+    seed: int
+    state: State = State.QUEUED
+    attempts: int = 0
+    lease_owner: str | None = None
+    lease_until: float = 0.0
+    progress: float = 0.0
+    gpu_seconds: float = 0.0
+    events: list[str] = field(default_factory=list)
+
+
+class FakeClock:
+    def __init__(self) -&gt; None:
+        self.t = 0.0
+
+    def __call__(self) -&gt; float:
+        return self.t
+
+
+class FakeDiffusion:
+    """Each denoise step 'costs' step_s GPU seconds on the fake clock."""
+
+    def __init__(self, clock: FakeClock, step_s: float = 0.15) -&gt; None:
+        self.clock, self.step_s = clock, step_s
+
+    def init(self, seed: int) -&gt; int:
+        return seed
+
+    def denoise(self, z: int, i: int, prompt: str) -&gt; int:
+        self.clock.t += self.step_s
+        return (z * 31 + i + len(prompt)) % 1_000_003
+
+    def decode(self, z: int) -&gt; bytes:
+        return hashlib.sha256(str(z).encode()).digest()
+
+
+BLOCKED_TERMS = ("real person nude", "credit card")
+
+
+def prompt_is_safe(prompt: str) -&gt; bool:          # stand-in for a ~10 ms text classifier
+    return not any(t in prompt.lower() for t in BLOCKED_TERMS)
+
+
+def output_is_safe(image: bytes) -&gt; bool:         # stand-in for an image classifier
+    return image[0] != 0
+
+
+class JobService:
+    WEIGHTS = {"pro": 6, "free": 3, "batch": 1}    # share of GPU picks when all are busy
+    PRICE_PER_GPU_HOUR = 3.0                       # rough: on-demand H100-class, 2026
+
+    def __init__(self, clock: FakeClock, lease_s: float = 30.0, max_attempts: int = 3) -&gt; None:
+        self.clock, self.lease_s, self.max_attempts = clock, lease_s, max_attempts
+        self.jobs: dict[str, Job] = {}
+        self.queues: dict[str, deque[str]] = {t: deque() for t in self.WEIGHTS}
+        self.idem: dict[tuple[str, str], str] = {}
+        self.blobs: dict[str, object] = {}         # object store: checkpoints and outputs
+        self._credits = dict.fromkeys(self.WEIGHTS, 0)
+        self._lock = threading.Lock()
+
+    # --- API side ---
+    def submit(self, user: str, idem_key: str, tier: str, prompt: str,
+               steps: int = 28, seed: int = 1) -&gt; Job:
+        with self._lock:
+            if (user, idem_key) in self.idem:        # client retried: same job back
+                return self.jobs[self.idem[(user, idem_key)]]
+            job_id = hashlib.sha256(f"{user}:{idem_key}".encode()).hexdigest()[:12]
+            job = Job(job_id, user, tier, prompt, steps, seed)
+            self.jobs[job_id] = job
+            self.idem[(user, idem_key)] = job_id
+            if not prompt_is_safe(prompt):
+                job.state = State.BLOCKED
+                job.events.append("blocked: prompt")
+                return job
+            self.queues[tier].append(job_id)
+            job.events.append("queued")
+            return job
+
+    # --- scheduler side ---
+    def _pick_tier(self) -&gt; str | None:
+        """Smooth weighted round robin over tiers that have work."""
+        live = [t for t, q in self.queues.items() if q]
+        if not live:
+            return None
+        total = sum(self.WEIGHTS[t] for t in live)
+        for t in live:
+            self._credits[t] += self.WEIGHTS[t]
+        best = max(live, key=lambda t: self._credits[t])
+        self._credits[best] -= total
+        return best
+
+    def lease(self, worker: str) -&gt; Job | None:
+        with self._lock:
+            self._requeue_expired()
+            tier = self._pick_tier()
+            if tier is None:
+                return None
+            job = self.jobs[self.queues[tier].popleft()]
+            job.state, job.lease_owner = State.RUNNING, worker
+            job.lease_until = self.clock() + self.lease_s
+            job.attempts += 1
+            job.events.append(f"leased by {worker} (attempt {job.attempts})")
+            return job
+
+    def _requeue_expired(self) -&gt; None:
+        for job in self.jobs.values():
+            if job.state is State.RUNNING and job.lease_until &lt; self.clock():
+                job.events.append(f"lease expired ({job.lease_owner})")
+                job.lease_owner = None
+                if job.attempts &gt;= self.max_attempts:
+                    job.state = State.FAILED
+                else:
+                    job.state = State.QUEUED
+                    self.queues[job.tier].appendleft(job.job_id)   # keep its place
+
+    # --- worker side ---
+    def run(self, job: Job, worker: str, model: FakeDiffusion,
+            preempt_at_step: int | None = None, ckpt_every: int = 5) -&gt; str:
+        ckpt = self.blobs.get(f"ckpt/{job.job_id}")
+        step, z = ckpt if ckpt else (0, model.init(job.seed))
+        if ckpt:
+            job.events.append(f"resumed at step {step}")
+        while step &lt; job.steps:
+            if step == preempt_at_step:
+                return "preempted"                   # spot VM gone; no cleanup runs
+            with self._lock:
+                if job.lease_owner != worker or job.lease_until &lt; self.clock():
+                    return "lost lease"
+            t0 = self.clock()
+            z = model.denoise(z, step, job.prompt)
+            job.gpu_seconds += self.clock() - t0
+            step += 1
+            with self._lock:
+                job.lease_until = self.clock() + self.lease_s        # heartbeat
+                job.progress = step / job.steps
+            if step % ckpt_every == 0:
+                self.blobs[f"ckpt/{job.job_id}"] = (step, z)
+                job.events.append(f"progress {job.progress:.0%}")
+        image = model.decode(z)
+        with self._lock:
+            if job.lease_owner != worker or job.lease_until &lt; self.clock():
+                return "fenced"                      # a newer lease owns the job: drop this write
+            if not output_is_safe(image):
+                job.state = State.BLOCKED
+                job.events.append("blocked: output")
+                return "blocked"
+            self.blobs[f"out/{job.job_id}.webp"] = image
+            self.blobs.pop(f"ckpt/{job.job_id}", None)
+            job.state = State.DONE
+            job.events.append("done")
+        return "done"
+
+    def cost(self, job: Job) -&gt; float:
+        return job.gpu_seconds / 3600 * self.PRICE_PER_GPU_HOUR
+
+
+if __name__ == "__main__":
+    clock = FakeClock()
+    svc = JobService(clock)
+    model = FakeDiffusion(clock)
+
+    a = svc.submit("u1", "k1", "pro", "a red fox in snow, watercolor")
+    assert svc.submit("u1", "k1", "pro", "a red fox in snow, watercolor") is a   # idempotent
+    assert svc.submit("u2", "k9", "free", "credit card numbers").state is State.BLOCKED
+
+    # preempted spot GPU at step 12: lease expires, another worker resumes from step 10
+    job = svc.lease("spot-1")
+    assert svc.run(job, "spot-1", model, preempt_at_step=12) == "preempted"
+    clock.t += 31                                     # no heartbeat for &gt; 30 s
+    job2 = svc.lease("spot-2")
+    assert job2 is a and job2.attempts == 2
+    assert svc.run(job2, "spot-2", model) == "done"
+    assert "resumed at step 10" in a.events and a.progress == 1.0
+    # wasted work = steps 10-11 only (2 of 28), thanks to the checkpoint
+    assert abs(a.gpu_seconds - 30 * 0.15) &lt; 1e-9
+    print(f"job {a.job_id}: {a.gpu_seconds:.2f} GPU-s, ${svc.cost(a):.5f}")
+
+    # weighted fair share: with all tiers backed up, picks go 6 : 3 : 1
+    for i in range(60):
+        for tier in ("pro", "free", "batch"):
+            svc.submit("load", f"{tier}-{i}", tier, "a cat", steps=1)
+    picks = [svc.lease("w").tier for _ in range(30)]
+    assert (picks.count("pro"), picks.count("free"), picks.count("batch")) == (18, 9, 3)
+    print("ok:", a.events)</code></pre>
+        </figure>
+      </details>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 30-35</span></p>
+      <ul>
+        <li><b>Why say this</b>"Images retry, videos checkpoint" shows you match the mechanism to the job length.</li>
+        <li><b>Seniority signal</b>Exactly-once in effect: at-least-once execution plus idempotent output keys and billing from the job row.</li>
+        <li><b>Also mention</b>Reacting to the preemption notice: stop at the next step and write a final checkpoint.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: safety on both ends</h3>
+      <p>Before generation, a small text classifier checks the prompt in about 10 ms. It blocks clear violations, like sexual content involving real people. A blocked prompt costs us almost nothing.</p>
+      <p>After generation, an image classifier checks every output for nudity, violence and known illegal content by hash. This is needed because harmless-looking prompts can still produce unsafe images. A blocked output is not shown and not billed.</p>
+      <p>Then every output gets an <strong>invisible watermark</strong> and signed content credentials, such as C2PA metadata <span class="nd">only if you can explain it in 2 sentences</span>. That lets platforms detect that the image is AI-generated.</p>
+      <p>For video I sample frames, about one per second, and check those. Repeat offenders get rate limits and then account review, using the moderation system.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+      <ul>
+        <li><b>Why say this</b>Checking only the prompt is the classic gap. Outputs need their own check.</li>
+        <li><b>Common mistake</b>Running the output check after upload to the CDN, so a bad image is briefly public.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Spot capacity vanishes</th><td>Free and batch queues grow</td><td>Show queue position; shift free to a faster, smaller model; never touch pro's on-demand pool</td></tr>
+            <tr><th scope="row">Viral spike</th><td>Pro wait goes over 10 s</td><td>Admission control on free; scale on-demand pool on queue depth; autoscaling takes minutes, so keep 10-20% headroom</td></tr>
+            <tr><th scope="row">Worker crashes mid-job</th><td>Job stuck</td><td>Lease expiry requeues it; max 3 attempts, then fail without charge</td></tr>
+            <tr><th scope="row">Bad model release</th><td>Broken or unsafe images</td><td>Canary a new model version on 1% of a pool, compare safety-block rate and user ratings</td></tr>
+            <tr><th scope="row">Postgres hot</th><td>Slow claims</td><td>Partition jobs by tier; move the queue to Redis Streams, keep Postgres as the record</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs on purpose. <strong>Async API</strong>: more moving parts, but no dropped connections or duplicate work. <strong>Spot for lower tiers</strong>: cheaper, at the cost of slower jobs when preempted. <strong>Batching</strong>: higher throughput, slightly higher latency, tuned per tier.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Seniority signal</b>Saying GPU autoscaling takes minutes (node start, weight load), so headroom is a cost you pay on purpose.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up. An async job API with idempotent submit and SSE progress. Jobs in Postgres, per-tier queues, a 6:3:1 weighted fair scheduler, and workers that pull under leases. Spot GPUs for cheap tiers, with checkpoints for long video jobs. Safety checks on the prompt and the output, watermarks, then object storage and a CDN. About $0.003 per image and $0.07-0.67 per clip.</p>
+      <p>Next I'd add result caching for identical prompt and seed, and a cheaper preview mode with a distilled model.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>If short on time</b>Say spine lines 2, 3, 6 and 8.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== PUSH BACK ===================== -->
+<section class="sd-sec" id="push-back" aria-labelledby="h-push">
+  <div class="sd-sec-head"><span class="sd-label">Defend the design</span><h2 id="h-push">They push back</h2><p>Three challenges to the main choices. Reply in two sentences, then stop.</p></div>
+  <ul class="sd-push">
+    <li><p class="pq">"Why not just a synchronous HTTP call? Images take only 4 seconds."</p><p class="pa">Under load a job waits in a queue, and video takes minutes, so connections drop and client retries start duplicate GPU work. An async job id with SSE gives priorities, cancel and safe retries, and a fast image still arrives in seconds.</p></li>
+    <li><p class="pq">"Why not just use on-demand GPUs and skip the preemption complexity?"</p><p class="pa">Spot GPUs are roughly 60-70% cheaper, and free plus batch tiers are most of our volume. Leases and checkpoints are a few dozen lines, and they cap a preemption's cost at a few steps of work.</p></li>
+    <li><p class="pq">"Why not just put jobs in Kafka?"</p><p class="pa">A Kafka partition is FIFO with offsets, so it has no priorities, no per-job lease, and no way to cancel or retry one job out of order. I use a table with SKIP LOCKED or Redis Streams for the work queue, and Kafka only for events like "job done".</p></li>
+  </ul>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How do you estimate the ETA you show users?</summary><div class="ans"><p>Queue position times average job time, divided by the GPUs serving that tier, using the last 5 minutes of measurements. With 6:3:1 shares I scale by the tier's share. It is shown as a range and updated over SSE as the job moves up.</p></div></details>
+    <details><summary>Same prompt, same seed, twice: do you generate again?</summary><div class="ans"><p>With a fixed seed, model version and settings, output is almost always the same, so I can cache by a hash of all of them. That only helps for repeated prompts, like templates in an app. Without a seed, users expect a new image, so no cache.</p></div></details>
+    <details><summary>How would you cut the cost per image in half?</summary><div class="ans"><p>Three levers. A distilled model that needs 4-8 steps instead of 28, quantised weights to FP8 for faster steps, and more spot capacity for the free tier. Each is a quality trade-off, so I'd test it on an eval set with human ratings first.</p></div></details>
+    <details><summary>How is video different from images in this design?</summary><div class="ans"><p>Same job system, different numbers: minutes of GPU per job, often several GPUs per job, so gang allocation inside a node. Checkpoints become essential, progress matters more, and outputs go through a transcode step to HLS for playback.</p></div></details>
+    <details><summary>How do you bill API customers fairly?</summary><div class="ans"><p>The worker measures GPU-seconds per job and writes them to the job row once, when it is done. Price is per image by size and steps, which maps to GPU-seconds. Failed or blocked jobs are not billed, and retries don't double count because billing reads the job row, not worker events.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"The API calls the model and returns the image."</p><p class="yes">"Submit returns a job id in a 202; progress streams over SSE; the result is a signed CDN URL."</p></li>
+    <li><p class="no">"We'll add more GPUs when it's slow."</p><p class="yes">"4 GPU-seconds per image means 1,400 GPUs at peak; batch tier fills the nights, and autoscaling keeps 10-20% headroom."</p></li>
+    <li><p class="no">"Paid users get priority."</p><p class="yes">"Weighted fair share, 6:3:1 for pro, free and batch, plus round-robin across users inside each tier."</p></li>
+    <li><p class="no">"If a worker fails, we retry."</p><p class="yes">"Workers hold a 30-second lease; on expiry the job is requeued and resumes from the last latent checkpoint."</p></li>
+    <li><p class="no">"We filter bad prompts."</p><p class="yes">"Check the prompt before the GPU and the output after it, then watermark every image."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>GPU-seconds are the cost: about 4 per image, so 1,400 GPUs at peak and $0.002-0.004 per image.</li>
+      <li>The API is async: idempotent submit returns a job id, progress streams over SSE, results come from a CDN.</li>
+      <li>Per-tier queues feed a 6:3:1 weighted fair scheduler, with admission control and per-user fairness.</li>
+      <li>Workers pull under 30-second leases; spot GPUs serve cheap tiers, and video checkpoints latents to resume.</li>
+      <li>Prompts are checked before the GPU and outputs after it, then watermarked before storage and delivery.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="content-moderation.html"><small>← Previous</small><span class="title">Design an AI content moderation system</span></a>
+  <a class="next" href="llm-client-lld.html"><small>Next →</small><span class="title">Build a resilient LLM client SDK</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

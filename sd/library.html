@@ -1,0 +1,924 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Library management · System design</title>
+<meta name="description" content="How to answer the LLD question &#x27;design a library management system&#x27;: books versus copies, loans, a holds queue, fines, search, per-title locking, with runnable Python.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Library management</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD question 11 of 14</p>
+  <h1>Design a library management system</h1>
+  <p class="big-idea">The modelling test is one distinction: a <em>Book is a title, a Copy is a thing on a shelf</em>. Loans, holds and fines all hang off copies, while search and the holds queue hang off titles.</p>
+  <div class="hero-meta"><span>60-minute LLD round</span><span>Level: mid</span><span>Uses: <a href="oop-uml.html">entities vs value objects</a>, <a href="behavioral.html">strategy, observer</a>, <a href="concurrency.html">lock ordering</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a library management system. Members can search for books, borrow and return them, renew, and reserve a book that is out. Late returns are fined. Show the classes and code the main flows.</p>
+    <p class="sd-q-meta">Looks easy, so it is graded on modelling precision and business rules: loan limits, the holds queue, fines and what happens at the edges.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Modelling: Book vs Copy, Loan as its own entity with a lifecycle, rules on the right object.</li>
+      <li>Business rules made explicit and testable: limits by tier, fines, holds that expire, no renewal when someone is waiting.</li>
+      <li>Concurrency where it really bites: two members and one last copy, and one member at two kiosks.</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 60-minute LLD round">
+  <span class="sd-label"><span>Time budget</span><span>60 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:10"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">10-20</span></a></li>
+    <li style="--m:5"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">20-25</span></a></li>
+    <li style="--m:20"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">25-45</span></a></li>
+    <li style="--m:7"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Concurrency</span><span class="tb-min">45-52</span></a></li>
+    <li style="--m:5"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">52-57</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">57-60</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Use cases and the rules behind them</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Let me list the use cases with the rules I'll assume, with numbers, so you can correct any of them now rather than in code.</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> Catalogue: add titles (by ISBN) and physical copies (by barcode); search by words in title or author.</li>
+        <li><b>F2</b> Checkout: standard members may hold <strong>3 loans for 14 days</strong>, premium <strong>8 for 28 days</strong>; unpaid fines of <strong>5.00 or more</strong> block borrowing.</li>
+        <li><b>F3</b> Return: a late return is fined <strong>0.25 a day, capped at 10.00</strong>. Returning twice is harmless.</li>
+        <li><b>F4</b> Renew: at most <strong>2 times</strong>, not when overdue, and not when someone is waiting for the title.</li>
+        <li><b>F5</b> Holds: a FIFO queue per title. A returned copy is set aside for the first in line, who is notified and has <strong>3 days</strong> to collect it; then it passes to the next.</li>
+        <li><b>N1</b> Several desks and kiosks at once: one copy is never lent twice, and limits hold under concurrency.</li>
+        <li><b>N2</b> Money in integer cents, never floats.</li>
+        <li class="out"><b>—</b> Out of scope: paying fines, e-books, transfers between branches, staff roles and login, a UI.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Putting numbers on every rule turns vague requirements into test cases you can show at minute 55.</li>
+        <li><b>Draw now</b>The five use cases with their numbers.</li>
+        <li><b>Seniority signal</b>Asking about holds and renewals: they are where the rules interact.</li>
+        <li><b>Common mistake</b>Spending five minutes on librarian vs member vs admin roles. Mention it; keep it out.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">Entities: title vs copy</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Noun</th><th scope="col">Kind</th><th scope="col">Why</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Book</th><td>Value-like entity</td><td>The title: ISBN, title, authors. Search and the holds queue live here.</td></tr>
+            <tr class="pick"><th scope="row">Copy</th><td>Entity</td><td>A physical item with a barcode and a status. Loans point at a copy, not a book.</td></tr>
+            <tr><th scope="row">Member</th><td>Entity</td><td>Tier, fines due, current loans.</td></tr>
+            <tr><th scope="row">Loan</th><td>Entity</td><td>Copy, member, due date, renewals, returned date. Kept after return: it's the history.</td></tr>
+            <tr><th scope="row">CopyStatus, Tier</th><td>Enums</td><td>AVAILABLE, ON_LOAN, ON_HOLD, LOST; STANDARD and PREMIUM carry their limits.</td></tr>
+            <tr><th scope="row">FinePolicy, Notifier</th><td>Interfaces</td><td>The two rules most likely to change.</td></tr>
+            <tr><th scope="row">Library</th><td>Service</td><td>Runs the use cases; owns the maps and locks.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul class="script">
+        <li>A Book is the title and a Copy is the thing on the shelf. You reserve a title, because any copy will do, but you borrow a copy, because the barcode is what comes back.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>Book vs Copy is the single most graded point in this question. Say it before you draw.</li>
+        <li><b>Draw now</b>Two boxes, Book 1 — * Copy, before anything else.</li>
+        <li><b>Seniority signal</b>Making Loan a first-class entity that outlives the return, instead of a field on Copy.</li>
+        <li><b>Common mistake</b>A <code>Book</code> with an <code>available_count</code>: you can't tell which copy is late.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Class diagram, built up in four steps</h2><span class="phase-time">min 10-20</span></div>
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">Library management: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 570" role="img" aria-label="Class diagram. A Copy refers to one Book and has a CopyStatus. The Library service composes Books, Copies and Loans. A Loan refers to one Copy and one Member; a Member has a Tier enum that carries loan limits. The Library uses a FinePolicy interface, implemented by PerDayCapped, and a Notifier interface for hold-ready messages."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Title and copy"><b>Title and copy.</b> Book (ISBN, title, authors) and Copy (barcode, status). Many copies per book.</li>
+      <li data-title="Library"><b>Library.</b> The service: maps by ISBN for books, copies and hold queues, an inverted index for search, one lock per title.</li>
+      <li data-title="Loans and members"><b>Loans and members.</b> A Loan links one copy to one member with a due date. Tier holds the limits, so rules read <code>m.tier.max_loans</code>.</li>
+      <li data-title="Policies"><b>Policies.</b> Fines are a strategy; notifications go through an observer interface.</li>
+    </ol>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>The holds queue is a <code>deque</code> of member ids per ISBN, kept in the Library rather than on Book. Book stays an immutable description, and everything that changes lives in one place that one lock can protect.</p>
+      <p>A copy's life is a small state machine. I keep it as an enum with the transitions inside the service, and draw it so the rules are visible:</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-20</span></p>
+      <ul>
+        <li><b>Why say this</b>Explaining why mutable state is not on Book shows you think about where locks go before you write them.</li>
+        <li><b>Draw now</b>Ten boxes, then the four-state copy diagram next to it.</li>
+        <li><b>Common mistake</b>Inheritance for media types (<code>Book</code>, <code>DVD</code>, <code>Magazine</code>) when nothing behaves differently. A <code>media_type</code> field is enough until a rule differs.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="copy-title">
+    <p class="sd-fig-title" id="copy-title">A copy's states</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Copy state diagram, scrollable">
+      <svg class="sd-diagram" viewBox="0 0 880 270" role="img" aria-label="State diagram for a copy. AVAILABLE goes to ON_LOAN on checkout. ON_LOAN goes back to AVAILABLE on return when nobody is waiting, or to ON_HOLD on return when the holds queue is not empty. ON_HOLD goes to ON_LOAN when the member it is held for checks it out. When a hold expires after three days, ON_HOLD passes to the next member in the queue, or back to AVAILABLE if the queue is empty. ON_LOAN can go to LOST.">
+        <g class="sd-svc" transform="translate(24 108)"><rect width="150" height="44" rx="6"/><text class="sd-t" x="75" y="20">AVAILABLE</text><text class="sd-ts" x="75" y="35">on the shelf</text></g>
+        <g class="sd-svc focal" transform="translate(300 108)"><rect width="150" height="44" rx="6"/><text class="sd-t" x="75" y="20">ON_LOAN</text><text class="sd-ts" x="75" y="35">Loan open, due date</text></g>
+        <g class="sd-svc" transform="translate(600 108)"><rect width="150" height="44" rx="6"/><text class="sd-t" x="75" y="20">ON_HOLD</text><text class="sd-ts" x="75" y="35">held_for, 3 days</text></g>
+        <g class="sd-svc dim" transform="translate(300 214)"><rect width="150" height="44" rx="6"/><text class="sd-t" x="75" y="20">LOST</text><text class="sd-ts" x="75" y="35">extension</text></g>
+        <path class="sd-arrow focal" d="M174 120 H300"/><text class="sd-elabel mid" x="237" y="112">checkout</text>
+        <path class="sd-arrow" d="M300 140 H174"/><text class="sd-elabel mid" x="237" y="160">return, no one waiting</text>
+        <path class="sd-arrow" d="M450 120 H600"/><text class="sd-elabel mid" x="525" y="112">return, queue not empty</text>
+        <path class="sd-arrow focal" d="M600 140 H450"/><text class="sd-elabel mid" x="525" y="160">holder checks out</text>
+        <path class="sd-arrow" d="M700 108 V76 H730 V108"/><text class="sd-elabel start" x="738" y="84">expired: next in queue</text>
+        <path class="sd-arrow" d="M640 108 V40 H100 V108"/><text class="sd-elabel mid" x="370" y="34">hold expired, queue empty</text>
+        <path class="sd-arrow muted" d="M375 152 V214"/><text class="sd-elabel start" x="383" y="188">declared lost</text>
+      </svg>
+    </div>
+    <figcaption>The bold path is the normal life of a copy. Expiry is checked lazily at the next checkout of that title; a nightly job could do it too.</figcaption>
+  </figure>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">Patterns, each tied to a requirement</h2><span class="phase-time">min 20-25</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Pattern</th><th scope="col">Requirement</th><th scope="col">Where</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">Strategy</th><td>F3: fine rules change (per day, flat, waived for children)</td><td><code>FinePolicy</code></td></tr>
+            <tr class="pick"><th scope="row">Observer</th><td>F5: "your hold is ready" by e-mail, SMS, app</td><td><code>Notifier</code></td></tr>
+            <tr class="pick"><th scope="row">Inverted index</th><td>F1: search by any word</td><td><code>_by_word</code>: word → set of ISBNs; a query intersects sets</td></tr>
+            <tr><th scope="row">State (pattern)</th><td>Copy status</td><td>Not used: four states, and only the service acts on them. An enum is clearer.</td></tr>
+            <tr><th scope="row">Repository</th><td>"Store it in a database later"</td><td>The maps move behind <code>BookRepository</code>, <code>LoanRepository</code></td></tr>
+            <tr><th scope="row">Facade</th><td>One entry point for desks and kiosks</td><td><code>Library</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul class="script">
+        <li>Tier carries its own limits as enum values. A new tier is one line, and the checkout rule never has an if on tier names.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 20-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Data-driven rules (limits inside the enum) are a lighter answer than a strategy class per tier, and interviewers like the restraint.</li>
+        <li><b>Seniority signal</b>Saying no to the State pattern with a reason.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code</h2><span class="phase-time">min 25-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Order: <strong>errors → enums → Book, Copy, Member, Loan → FinePolicy and Notifier → Library (catalogue, checkout, return, renew, hold) → demo</strong>. Checkout and return first; holds last, because they touch both.</p>
+      <ul class="script">
+        <li>The subtle rule is in <code>_pick_copy</code>: if people are queueing, free copies are owed to them, so a walk-in can only take a copy when there are more free copies than people waiting. So <code>place_hold</code> refuses a hold when a copy is on the shelf for walk-ins, or when the member already has that title on loan; otherwise a hold could block walk-ins for nothing.</li>
+      </ul>
+      <p class="core-lead"><strong>Type this first</strong> (81 lines, about 15 minutes). Book (the title) versus Copy (the item), Loan, and checkout and return with a fine function. Holds are step 2; search is "a dict of word to ISBNs, 6 lines, if asked". Full reference version below.</p>
+      <figure class="sd-code core" data-lang="python">
+        <figcaption>library_core.py · Book vs Copy, checkout and return · runnable: <code>python3 library_core.py</code></figcaption>
+        <pre><code>"""Core: Book (title) vs Copy (item), Loan, checkout and return with a fine strategy."""
+import itertools
+import threading
+from dataclasses import dataclass
+from datetime import date, timedelta
+
+
+@dataclass(frozen=True)
+class Book:                                           # the title: one per ISBN
+    isbn: str
+    title: str
+
+
+@dataclass
+class Copy:                                           # a physical item: many per Book
+    barcode: str
+    book: Book
+    on_loan: bool = False
+
+
+@dataclass
+class Loan:
+    loan_id: int
+    copy: Copy
+    member: str
+    due: date
+    returned: date | None = None
+
+
+def per_day_capped(days_late: int) -&gt; int:            # later: FinePolicy interface
+    return min(max(days_late, 0) * 25, 1_000)         # cents
+
+
+class Library:
+    LOAN_DAYS, MAX_LOANS = 14, 3
+
+    def __init__(self) -&gt; None:
+        self.copies: dict[str, list[Copy]] = {}
+        self.loans: dict[int, Loan] = {}
+        self.ids = itertools.count(1)
+        self.lock = threading.Lock()                  # later: a lock per title + per member
+
+    def add_copy(self, book: Book, barcode: str) -&gt; None:
+        with self.lock:
+            self.copies.setdefault(book.isbn, []).append(Copy(barcode, book))
+
+    def checkout(self, member: str, isbn: str, today: date) -&gt; Loan:
+        with self.lock:
+            open_loans = sum(1 for l in self.loans.values() if l.member == member and not l.returned)
+            if open_loans &gt;= self.MAX_LOANS:
+                raise PermissionError("loan limit")
+            copy = next((c for c in self.copies.get(isbn, []) if not c.on_loan), None)
+            if copy is None:
+                raise LookupError("no copy available")    # later: holds queue
+            copy.on_loan = True
+            loan = Loan(next(self.ids), copy, member, today + timedelta(days=self.LOAN_DAYS))
+            self.loans[loan.loan_id] = loan
+            return loan
+
+    def return_copy(self, loan_id: int, today: date) -&gt; int:
+        with self.lock:
+            loan = self.loans[loan_id]
+            if loan.returned:
+                return 0                              # second scan: no double fine
+            loan.returned, loan.copy.on_loan = today, False
+            return per_day_capped((today - loan.due).days)
+
+
+if __name__ == "__main__":
+    lib, d0 = Library(), date(2026, 3, 2)
+    ddia = Book("978-1", "Designing Data-Intensive Applications")
+    lib.add_copy(ddia, "C-1")
+    loan = lib.checkout("asha", ddia.isbn, d0)
+    try:
+        lib.checkout("ben", ddia.isbn, d0)            # the only copy is out
+    except LookupError:
+        pass
+    assert lib.return_copy(loan.loan_id, d0 + timedelta(days=17)) == 75   # 3 days late
+    assert lib.return_copy(loan.loan_id, d0 + timedelta(days=17)) == 0
+    assert lib.checkout("ben", ddia.isbn, d0).copy.barcode == "C-1"
+    print("core ok")</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="60">
+        <figcaption>library.py · full reference (holds queue, renewals, search, per-title and per-member locks) · complete and runnable: <code>python3 library.py</code></figcaption>
+        <pre><code>"""Library management: catalogue, copies, loans, holds queue, fines.
+
+Run:  python3 library.py
+"""
+from __future__ import annotations
+
+import itertools
+import threading
+from abc import ABC, abstractmethod
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from enum import Enum
+
+
+# ---------- errors ----------
+class LibraryError(Exception):
+    pass
+
+
+class NotAllowed(LibraryError):
+    """A rule says no: loan limit, unpaid fines, copy held for someone else."""
+
+
+class NotFound(LibraryError):
+    pass
+
+
+# ---------- enums and value objects ----------
+class CopyStatus(Enum):
+    AVAILABLE = "available"
+    ON_LOAN = "on_loan"
+    ON_HOLD = "on_hold"        # set aside for the first member in the holds queue
+    LOST = "lost"
+
+
+class Tier(Enum):
+    STANDARD = (3, 14)         # (max loans, loan days)
+    PREMIUM = (8, 28)
+
+    @property
+    def max_loans(self) -&gt; int:
+        return self.value[0]
+
+    @property
+    def loan_days(self) -&gt; int:
+        return self.value[1]
+
+
+@dataclass(frozen=True)
+class Book:                     # the title: one per ISBN
+    isbn: str
+    title: str
+    authors: tuple[str, ...]
+
+
+@dataclass
+class Copy:                     # a physical item on a shelf: many per Book
+    barcode: str
+    book: Book
+    status: CopyStatus = CopyStatus.AVAILABLE
+    held_for: str | None = None
+    hold_expires: date | None = None
+
+
+@dataclass
+class Member:
+    member_id: str
+    name: str
+    tier: Tier = Tier.STANDARD
+    fines_due: int = 0          # in cents: never floats for money
+    loans: set[int] = field(default_factory=set)
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+
+@dataclass
+class Loan:
+    loan_id: int
+    copy: Copy
+    member: Member
+    due: date
+    renewals: int = 0
+    returned: date | None = None
+
+
+# ---------- extension points ----------
+class FinePolicy(ABC):
+    @abstractmethod
+    def fine(self, days_late: int) -&gt; int: ...
+
+
+class PerDayCapped(FinePolicy):
+    def __init__(self, cents_per_day: int = 25, cap_cents: int = 1000) -&gt; None:
+        self.per_day, self.cap = cents_per_day, cap_cents
+
+    def fine(self, days_late: int) -&gt; int:
+        return min(max(days_late, 0) * self.per_day, self.cap)
+
+
+class Notifier(ABC):
+    @abstractmethod
+    def notify(self, member: Member, text: str) -&gt; None: ...
+
+
+class InboxNotifier(Notifier):
+    def __init__(self) -&gt; None:
+        self.sent: list[tuple[str, str]] = []
+
+    def notify(self, member: Member, text: str) -&gt; None:
+        self.sent.append((member.member_id, text))
+
+
+# ---------- the service ----------
+class Library:
+    MAX_RENEWALS = 2
+    HOLD_DAYS = 3
+    FINE_BLOCK_CENTS = 500
+
+    def __init__(self, fines: FinePolicy | None = None, notifier: Notifier | None = None) -&gt; None:
+        self.fines, self.notifier = fines or PerDayCapped(), notifier or InboxNotifier()
+        self._books: dict[str, Book] = {}
+        self._copies: dict[str, list[Copy]] = defaultdict(list)       # isbn -&gt; copies
+        self._holds: dict[str, deque[str]] = defaultdict(deque)      # isbn -&gt; member ids, FIFO
+        self._members: dict[str, Member] = {}
+        self._loans: dict[int, Loan] = {}
+        self._by_word: dict[str, set[str]] = defaultdict(set)        # inverted index: word -&gt; isbns
+        self._title_locks: dict[str, threading.Lock] = {}                # isbn -&gt; lock
+        self._ids = itertools.count(1)
+        self._lock = threading.Lock()                                # guards the maps themselves
+
+    # -- catalogue --
+    def add_copy(self, book: Book, barcode: str) -&gt; Copy:
+        with self._lock:
+            self._books.setdefault(book.isbn, book)
+            for word in (book.title + " " + " ".join(book.authors)).lower().split():
+                self._by_word[word].add(book.isbn)
+            copy = Copy(barcode, book)
+            self._copies[book.isbn].append(copy)
+            self._title_locks.setdefault(book.isbn, threading.Lock())
+            return copy
+
+    def search(self, query: str) -&gt; list[Book]:
+        words = query.lower().split()
+        with self._lock:
+            hits = set.intersection(*(self._by_word.get(w, set()) for w in words)) if words else set()
+            return sorted((self._books[i] for i in hits), key=lambda b: b.title)
+
+    def join(self, member: Member) -&gt; Member:
+        with self._lock:
+            self._members[member.member_id] = member
+        return member
+
+    # -- use cases: each locks one title, so different books never wait on each other.
+    #    Lock order is always member -&gt; title -&gt; self._lock (a leaf), so no deadlock.
+    def checkout(self, member_id: str, isbn: str, today: date) -&gt; Loan:
+        m = self._member(member_id)
+        outbox: list[tuple[Member, str]] = []
+        try:
+            with m.lock, self._title_lock(isbn):          # member lock: the loan limit spans titles
+                outbox += self._expire_holds(isbn, today)
+                return self._checkout_locked(m, isbn, today)
+        finally:
+            self._send(outbox)                            # notify AFTER the locks are released
+
+    def _checkout_locked(self, m: Member, isbn: str, today: date) -&gt; Loan:
+        """Caller holds the member lock and the title lock."""
+        member_id = m.member_id
+        if len(m.loans) &gt;= m.tier.max_loans:
+            raise NotAllowed(f"loan limit {m.tier.max_loans} reached")
+        if m.fines_due &gt;= self.FINE_BLOCK_CENTS:
+            raise NotAllowed(f"unpaid fines {m.fines_due} cents")
+        copy = self._pick_copy(isbn, member_id)
+        if copy is None:
+            raise NotAllowed("no copy available: place a hold")
+        copy.status, copy.held_for, copy.hold_expires = CopyStatus.ON_LOAN, None, None
+        loan = Loan(next(self._ids), copy, m, today + timedelta(days=m.tier.loan_days))
+        with self._lock:
+            self._loans[loan.loan_id] = loan
+            m.loans.add(loan.loan_id)
+        return loan
+
+    def return_copy(self, loan_id: int, today: date) -&gt; int:
+        loan = self._loan(loan_id)
+        isbn = loan.copy.book.isbn
+        with self._title_lock(isbn):
+            if loan.returned is not None:
+                return 0                                   # idempotent: second scan is a no-op
+            loan.returned = today
+            fine = self.fines.fine((today - loan.due).days)
+            with self._lock:
+                loan.member.fines_due += fine
+                loan.member.loans.discard(loan_id)
+            outbox = self._shelve_or_hold(loan.copy, today)
+        self._send(outbox)                                 # e-mail / SMS: never under a lock
+        return fine
+
+    def renew(self, loan_id: int, today: date) -&gt; date:
+        loan = self._loan(loan_id)
+        with self._title_lock(loan.copy.book.isbn):
+            if loan.returned or loan.renewals &gt;= self.MAX_RENEWALS:
+                raise NotAllowed("cannot renew")
+            if self._holds[loan.copy.book.isbn]:
+                raise NotAllowed("someone is waiting for this book")
+            if today &gt; loan.due:
+                raise NotAllowed("overdue: return it first")
+            loan.renewals += 1
+            loan.due += timedelta(days=loan.member.tier.loan_days)
+            return loan.due
+
+    def place_hold(self, member_id: str, isbn: str) -&gt; int:
+        m = self._member(member_id)
+        with self._title_lock(isbn):
+            q = self._holds[isbn]
+            if member_id in q:
+                raise NotAllowed("already in the queue")
+            free = sum(c.status is CopyStatus.AVAILABLE for c in self._copies[isbn])
+            if free &gt; len(q):                              # a copy is on the shelf for walk-ins
+                raise NotAllowed("a copy is available: check it out instead")
+            with self._lock:
+                if any(self._loans[i].copy.book.isbn == isbn for i in m.loans):
+                    raise NotAllowed("you already have this title on loan")
+            q.append(member_id)
+            return len(q)                                  # position in the queue
+
+    # -- helpers (caller holds the title lock) --
+    def _pick_copy(self, isbn: str, member_id: str) -&gt; Copy | None:
+        copies = self._copies.get(isbn)
+        if not copies:
+            raise NotFound(isbn)
+        for c in copies:                                   # a copy held for me comes first
+            if c.status is CopyStatus.ON_HOLD and c.held_for == member_id:
+                self._holds[isbn].remove(member_id)
+                return c
+        if self._holds[isbn] and member_id not in self._holds[isbn]:
+            free = sum(c.status is CopyStatus.AVAILABLE for c in copies)
+            if free &lt;= len(self._holds[isbn]):             # free copies are owed to the queue
+                return None
+        return next((c for c in copies if c.status is CopyStatus.AVAILABLE), None)
+
+    def _shelve_or_hold(self, copy: Copy, today: date) -&gt; list[tuple[Member, str]]:
+        """Returns the notifications to send; the caller sends them after unlocking."""
+        q = self._holds[copy.book.isbn]
+        waiting = [mid for mid in q if not any(c.held_for == mid for c in self._copies[copy.book.isbn])]
+        if waiting:
+            copy.status, copy.held_for = CopyStatus.ON_HOLD, waiting[0]
+            copy.hold_expires = today + timedelta(days=self.HOLD_DAYS)
+            return [(self._members[waiting[0]],
+                     f"'{copy.book.title}' is ready; collect by {copy.hold_expires}")]
+        copy.status, copy.held_for, copy.hold_expires = CopyStatus.AVAILABLE, None, None
+        return []
+
+    def _expire_holds(self, isbn: str, today: date) -&gt; list[tuple[Member, str]]:
+        outbox: list[tuple[Member, str]] = []
+        for c in self._copies.get(isbn, []):
+            if c.status is CopyStatus.ON_HOLD and c.hold_expires and today &gt; c.hold_expires:
+                self._holds[isbn].remove(c.held_for)       # missed it: drop from the queue
+                outbox += self._shelve_or_hold(c, today)   # and pass it to the next person
+        return outbox
+
+    def _send(self, outbox: list[tuple[Member, str]]) -&gt; None:
+        for member, text in outbox:
+            self.notifier.notify(member, text)
+
+    def _title_lock(self, isbn: str) -&gt; threading.Lock:
+        with self._lock:                                   # never create locks lazily outside a lock
+            if isbn not in self._title_locks:
+                raise NotFound(isbn)
+            return self._title_locks[isbn]
+
+    def _member(self, member_id: str) -&gt; Member:
+        try:
+            return self._members[member_id]
+        except KeyError:
+            raise NotFound(member_id) from None
+
+    def _loan(self, loan_id: int) -&gt; Loan:
+        try:
+            return self._loans[loan_id]
+        except KeyError:
+            raise NotFound(loan_id) from None
+
+
+if __name__ == "__main__":
+    lib = Library()
+    ddia = Book("978-1449373320", "Designing Data-Intensive Applications", ("Martin Kleppmann",))
+    sicp = Book("978-0262510875", "Structure and Interpretation of Computer Programs", ("Abelson", "Sussman"))
+    lib.add_copy(ddia, "D-1")
+    lib.add_copy(sicp, "S-1")
+    lib.add_copy(sicp, "S-2")
+    asha, ben, chen = (lib.join(Member(i, n)) for i, n in [("m1", "Asha"), ("m2", "Ben"), ("m3", "Chen")])
+    day0 = date(2026, 3, 2)
+
+    assert [b.isbn for b in lib.search("kleppmann designing")] == [ddia.isbn]
+    loan = lib.checkout("m1", ddia.isbn, day0)                     # due in 14 days
+    try:
+        lib.checkout("m2", ddia.isbn, day0)
+        raise AssertionError("only one copy exists")
+    except NotAllowed:
+        pass
+    assert lib.place_hold("m2", ddia.isbn) == 1 and lib.place_hold("m3", ddia.isbn) == 2
+    try:
+        lib.renew(loan.loan_id, day0)
+        raise AssertionError("renew must fail while others wait")
+    except NotAllowed:
+        pass
+
+    fine = lib.return_copy(loan.loan_id, day0 + timedelta(days=17))  # 3 days late
+    assert fine == 75 and asha.fines_due == 75
+    assert lib.return_copy(loan.loan_id, day0 + timedelta(days=18)) == 0   # idempotent
+    assert lib.notifier.sent[-1][0] == "m2"                        # Ben is first in the queue
+    try:
+        lib.checkout("m3", ddia.isbn, day0 + timedelta(days=18))   # held for Ben, not Chen
+        raise AssertionError("copy is held for m2")
+    except NotAllowed:
+        pass
+    # Ben never collects; after 3 days the hold passes to Chen.
+    lib.checkout("m3", ddia.isbn, day0 + timedelta(days=21))
+    assert lib.notifier.sent[-1][0] == "m3"
+
+    # 20 threads race for 2 SICP copies: exactly 2 loans.
+    racers = [lib.join(Member(f"r{i}", f"Racer {i}")) for i in range(20)]
+    wins: list[Loan] = []
+
+    def race(mid: str) -&gt; None:
+        try:
+            wins.append(lib.checkout(mid, sicp.isbn, day0))
+        except NotAllowed:
+            pass
+
+    ts = [threading.Thread(target=race, args=(r.member_id,)) for r in racers]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert sorted(w.copy.barcode for w in wins) == ["S-1", "S-2"]
+
+    # One member, 10 kiosks, 10 different titles at once: the limit of 3 still holds.
+    greedy = lib.join(Member("g1", "Greedy"))
+    for i in range(10):
+        lib.add_copy(Book(f"isbn-{i}", f"Title {i}", ("Anon",)), f"T-{i}")
+    got: list[Loan] = []
+
+    def grab(i: int) -&gt; None:
+        try:
+            got.append(lib.checkout("g1", f"isbn-{i}", day0))
+        except NotAllowed:
+            pass
+
+    ts = [threading.Thread(target=grab, args=(i,)) for i in range(10)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert len(got) == 3 and len(greedy.loans) == 3
+    print("fine:", fine, "cents; notices:", lib.notifier.sent)
+    print("all checks passed")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-45</span></p>
+      <ul>
+        <li><b>Why say this</b>Walk through the demo story aloud: borrow, queue, late return with a 75-cent fine, hold passes on after 3 days. It tests every rule in one narrative.</li>
+        <li><b>Seniority signal</b><code>date</code> passed in as <code>today</code> instead of calling <code>date.today()</code> inside: deterministic tests.</li>
+        <li><b>If short on time</b>Drop search and renew; keep checkout, return with fines, and holds.</li>
+        <li><b>Common mistake</b>Fines as floats: <code>0.1 + 0.2 != 0.3</code>.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. CONCURRENCY ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">Two races, one lock order</h2><span class="phase-time">min 45-52</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Two races matter:</p>
+      <ol>
+        <li><strong>Two members, one last copy.</strong> Copies and the holds queue of a title change together, so I lock <strong>per title</strong>. Different books never wait on each other. The demo races 20 threads for 2 copies: exactly 2 loans.</li>
+        <li><strong>One member, two kiosks, two different titles.</strong> Title locks don't help: the loan limit spans titles. So checkout also takes a <strong>per-member lock</strong>. The demo sends one member to 10 kiosks for 10 titles at once: exactly 3 loans.</li>
+      </ol>
+      <p>Taking two locks invites deadlock, so I fix one order everywhere: <span class="hl">member lock, then title lock, then the short global lock</span>, which is a leaf and never held while waiting for another. Return and renew only need the title lock.</p>
+      <dl class="sd-kv">
+        <dt>always</dt><dd>member lock → title lock → global lock (leaf)</dd>
+        <dt>never</dt><dd>title lock, then waiting for a member lock</dd>
+      </dl>
+      <p>Notifications (e-mail or SMS in real life) are I/O, so they never run under a lock. The helpers that set a copy aside <em>return</em> the notices; <code>checkout</code> and <code>return_copy</code> send them after the locks are released. A test checks the title lock is free when <code>notify</code> runs.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Next requirement</th><th scope="col">What changes</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">"Store in Postgres"</th><td>Repositories; the copy race becomes <code>UPDATE copy SET status='on_loan' WHERE barcode=? AND status='available'</code> and checking that one row changed.</td></tr>
+            <tr><th scope="row">"Several branches"</th><td>Copy gets a <code>branch_id</code>; a hold can ask for a transfer, which adds an IN_TRANSIT state.</td></tr>
+            <tr><th scope="row">"Children pay no fines"</th><td>A <code>NoFine</code> policy chosen by tier: a new class, no edits.</td></tr>
+            <tr><th scope="row">"Reminder 2 days before due"</th><td>A daily job scans loans due in 2 days and calls the Notifier.</td></tr>
+            <tr><th scope="row">"DVDs: 7 days, 1.00 a day"</th><td>Loan days and fine policy looked up by media type instead of only tier.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 45-52</span></p>
+      <ul>
+        <li><b>Why say this</b>Race 2 is the one most candidates miss. Finding it yourself is a strong signal.</li>
+        <li><b>Seniority signal</b>Translating the in-memory lock to a conditional UPDATE in SQL.</li>
+        <li><b>Common mistake</b>Creating per-key locks lazily with a <code>defaultdict(Lock)</code> from several threads: two threads can each get a different lock for the same key. Create them under a lock, or up front.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 52-57</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Edge cases: <strong>fines</strong> for early, on-time, slightly late and very late returns (the cap); <strong>tier limits</strong>; <strong>fines blocking</strong> checkout at exactly 500 cents; <strong>renewal</strong> count and new due date; an <strong>unknown ISBN</strong>; a <strong>duplicate hold</strong>. The demo covers holds passing on and the two races.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_library.py · <code>python3 -m unittest test_library</code></figcaption>
+        <pre><code>import unittest
+from datetime import date, timedelta
+
+from library import Book, Library, Member, NotAllowed, NotFound, PerDayCapped, Tier
+
+D0 = date(2026, 3, 2)
+BOOK = Book("111", "Clean Architecture", ("Robert Martin",))
+
+
+class LibraryTest(unittest.TestCase):
+    def setUp(self) -&gt; None:
+        self.lib = Library()
+        self.lib.add_copy(BOOK, "C-1")
+        self.m = self.lib.join(Member("m1", "Asha"))
+
+    def test_fine_is_per_day_and_capped(self) -&gt; None:
+        p = PerDayCapped(cents_per_day=25, cap_cents=1000)
+        self.assertEqual([p.fine(-2), p.fine(0), p.fine(4), p.fine(400)], [0, 0, 100, 1000])
+
+    def test_loan_limit_depends_on_tier(self) -&gt; None:
+        for i in range(3):
+            self.lib.add_copy(Book(f"b{i}", f"T{i}", ("A",)), f"X-{i}")
+            self.lib.checkout("m1", f"b{i}", D0)
+        with self.assertRaises(NotAllowed):
+            self.lib.checkout("m1", BOOK.isbn, D0)
+        self.m.tier = Tier.PREMIUM
+        self.assertEqual(self.lib.checkout("m1", BOOK.isbn, D0).due, D0 + timedelta(days=28))
+
+    def test_unpaid_fines_block_checkout(self) -&gt; None:
+        self.m.fines_due = 500
+        with self.assertRaises(NotAllowed):
+            self.lib.checkout("m1", BOOK.isbn, D0)
+
+    def test_renew_twice_then_refused(self) -&gt; None:
+        loan = self.lib.checkout("m1", BOOK.isbn, D0)
+        self.lib.renew(loan.loan_id, D0)
+        self.assertEqual(self.lib.renew(loan.loan_id, D0), D0 + timedelta(days=42))
+        with self.assertRaises(NotAllowed):
+            self.lib.renew(loan.loan_id, D0)
+
+    def test_notifications_are_sent_after_the_locks_are_released(self) -&gt; None:
+        lib = self.lib
+        seen: list[bool] = []
+
+        class Probe:
+            def notify(self, member, text) -&gt; None:
+                lock = lib._title_locks[BOOK.isbn]
+                seen.append(lock.locked())                 # must be False: no I/O under a lock
+        lib.notifier = Probe()
+        loan = lib.checkout("m1", BOOK.isbn, D0)
+        lib.join(Member("m2", "Ben"))
+        lib.place_hold("m2", BOOK.isbn)
+        lib.return_copy(loan.loan_id, D0)
+        self.assertEqual(seen, [False])
+
+    def test_unknown_isbn_and_duplicate_hold(self) -&gt; None:
+        with self.assertRaises(NotFound):
+            self.lib.checkout("m1", "nope", D0)
+        self.lib.join(Member("m2", "Ben"))
+        with self.assertRaises(NotAllowed):                # a copy is on the shelf: no hold
+            self.lib.place_hold("m2", BOOK.isbn)
+        self.lib.checkout("m1", BOOK.isbn, D0)
+        with self.assertRaises(NotAllowed):                # can't queue for your own loan
+            self.lib.place_hold("m1", BOOK.isbn)
+        self.lib.place_hold("m2", BOOK.isbn)
+        with self.assertRaises(NotAllowed):
+            self.lib.place_hold("m2", BOOK.isbn)
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 52-57</span></p>
+      <ul>
+        <li><b>Why say this</b>Boundary values (exactly 500 cents, exactly 2 renewals) are where business rules break.</li>
+        <li><b>Common mistake</b>Tests that depend on today's date.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up</h2><span class="phase-time">min 57-60</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Books are titles and copies are items; loans link a copy and a member and stay as history. All five use cases run with their rules: tier limits, capped fines in cents, two renewals, a FIFO holds queue with a 3-day pickup. Per-title and per-member locks in a fixed order keep it correct under concurrency. Next: repositories for a database.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 57-60</span></p>
+      <ul>
+        <li><b>Why say this</b>Tick F1-F5; point at the demo assertions as proof.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why not store the holds queue on Book?</summary><div class="ans"><p>Book is an immutable description that many objects share; putting a mutable queue on it mixes catalogue data with circulation state. In the Library, keyed by ISBN, the queue sits next to the copies it competes for, under the same title lock.</p></div></details>
+    <details><summary>How would search scale to a million titles?</summary><div class="ans"><p>The inverted index already makes a query cost the size of the posting lists, not the catalogue. For prefix and fuzzy matching I'd normalise words (lowercase, strip accents, stem) and move to a search engine such as Elasticsearch or Postgres full-text search with a GIN index.</p></div></details>
+    <details><summary>What if a member loses a book?</summary><div class="ans"><p>The copy goes to LOST, the loan closes with a replacement charge from the FinePolicy, and the member's loan count drops. If someone was waiting, they stay in the queue for the remaining copies.</p></div></details>
+    <details><summary>Why are the hold expiries checked lazily?</summary><div class="ans"><p>Because the only moment it matters is when someone tries to borrow that title. Checking at that point keeps the code simple and correct. For notifications ("your hold expired"), a nightly job does the same check across all titles.</p></div></details>
+    <details><summary>How do you avoid a deadlock with two locks?</summary><div class="ans"><p>One global order: member, then title, then the short global lock, which never waits for anything. Every code path that needs more than one lock takes them in that order, so a cycle is impossible.</p></div></details>
+    <details><summary>Where would you put an audit trail?</summary><div class="ans"><p>Loans already are one: they're never deleted. For everything else I'd add a listener that appends events (checked out, returned, fined) to an append-only log, outside the locks.</p></div></details>
+  </div>
+</section>
+
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"Book has a count of available copies."</p><p class="yes">"Book is the title; each Copy has a barcode and a status, and a Loan points at a copy."</p></li>
+    <li><p class="no">"Fine is days late times 0.25."</p><p class="yes">"25 cents a day capped at 1,000 cents, in integers, behind a FinePolicy so it can change."</p></li>
+    <li><p class="no">"Reservations are first come first served."</p><p class="yes">"A FIFO queue per ISBN; a returned copy is held for the first member for 3 days, then passes on."</p></li>
+    <li><p class="no">"I'll lock the whole library during checkout."</p><p class="yes">"A lock per title for the copy race, plus a lock per member for the loan limit, always in that order."</p></li>
+    <li><p class="no">"I'll make Book, DVD and Magazine subclasses."</p><p class="yes">"A media type field until a rule actually differs; then the rule, not the item, becomes a strategy."</p></li>
+  </ul>
+</section>
+
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Book is the title, Copy is the item with a barcode and status, and Loan links a copy to a member and stays as history.</li>
+      <li>Rules have numbers: 3 loans for 14 days or 8 for 28, fines of 25 cents a day capped at 10.00, two renewals.</li>
+      <li>Holds are a FIFO queue per ISBN; a returned copy is held 3 days for the first member, then passes on.</li>
+      <li>Fines are a strategy and notices an observer; search is an inverted index from word to ISBNs.</li>
+      <li>A lock per title stops double lending, a lock per member enforces the limit, and one lock order prevents deadlock.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="kv-store-lld.html"><small>← Previous</small><span class="title">Design an in-memory key-value store</span></a>
+  <a class="next" href="atm.html"><small>Next →</small><span class="title">Design an ATM</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: title and copy
+  var book = box({ x: 20, y: 20, w: 200, name: 'Book', fields: ['isbn: str', 'title: str', 'authors: tuple[str]'], step: 1 });
+  var copy = box({ x: 20, y: 150, w: 200, name: 'Copy', fields: ['barcode: str', 'book: Book', 'status: CopyStatus', 'held_for: str | None', 'hold_expires: date | None'], step: 1 });
+  var cst = box({ x: 20, y: 320, w: 200, name: 'CopyStatus', kind: 'enum', fields: ['AVAILABLE', 'ON_LOAN', 'ON_HOLD', 'LOST'], step: 1 });
+  SD.relate(svg, copy, book, { kind: 'assoc', from: 'top', to: 'bottom', m2: '1', step: 1 });
+  SD.relate(svg, copy, cst, { kind: 'assoc', from: 'bottom', to: 'top', step: 1 });
+  // Step 2: library
+  var lib = box({ x: 300, y: 20, w: 280, name: 'Library', focal: true, fields: ['-books: dict[isbn, Book]', '-copies: dict[isbn, list[Copy]]', '-holds: dict[isbn, deque[str]]', '-loans: dict[int, Loan]', '-by_word: dict[str, set[isbn]]', '-title_locks: dict[isbn, Lock]'], methods: ['+add_copy(book, barcode) Copy', '+search(query) list[Book]', '+checkout(member, isbn, day) Loan', '+return_copy(loan_id, day) int', '+renew(loan_id, day) date', '+place_hold(member, isbn) int'], step: 2 });
+  SD.relate(svg, lib, book, { kind: 'compose', from: 'left', ft: (book.cy - lib.y) / lib.h, to: 'right', m2: '*', step: 2 });
+  SD.relate(svg, lib, copy, { kind: 'compose', from: 'left', ft: (copy.cy - lib.y) / lib.h, to: 'right', m2: '*', step: 2 });
+  // Step 3: loans and members
+  var loan = box({ x: 300, y: 300, w: 280, name: 'Loan', fields: ['loan_id: int', 'copy: Copy', 'member: Member', 'due: date', 'renewals: int', 'returned: date | None'], step: 3 });
+  var mem = box({ x: 640, y: 330, w: 220, name: 'Member', fields: ['member_id: str', 'tier: Tier', 'fines_due: int  (cents)', 'loans: set[int]', '-lock: Lock'], step: 3 });
+  var tier = box({ x: 640, y: 476, w: 220, name: 'Tier', kind: 'enum', fields: ['STANDARD (3, 14 days)', 'PREMIUM (8, 28 days)'], step: 3 });
+  SD.relate(svg, lib, loan, { kind: 'compose', from: 'bottom', to: 'top', m2: '*', step: 3 });
+  SD.relate(svg, loan, copy, { kind: 'assoc', from: 'left', ft: 0.15, to: 'right', tt: 0.9, elbow: 'h', step: 3 });
+  SD.relate(svg, loan, mem, { kind: 'assoc', from: 'right', ft: (390 - 300) / loan.h, to: 'left', tt: (390 - 330) / mem.h, step: 3 });
+  SD.relate(svg, mem, tier, { kind: 'assoc', from: 'bottom', to: 'top', step: 3 });
+  // Step 4: policies
+  var fine = box({ x: 640, y: 20, w: 220, name: 'FinePolicy', kind: 'interface', methods: ['+fine(days_late) int'], step: 4 });
+  var pdc = box({ x: 640, y: 120, w: 220, name: 'PerDayCapped', fields: ['per_day: int = 25', 'cap: int = 1000'], methods: ['+fine(days_late) int'], step: 4 });
+  var noti = box({ x: 640, y: 236, w: 220, name: 'Notifier', kind: 'interface', methods: ['+notify(member, text)'], step: 4 });
+  SD.relate(svg, lib, fine, { kind: 'assoc', from: 'right', ft: (fine.cy - lib.y) / lib.h, to: 'left', step: 4 });
+  SD.relate(svg, pdc, fine, { kind: 'implement', from: 'top', to: 'bottom', step: 4 });
+  SD.relate(svg, lib, noti, { kind: 'assoc', from: 'right', ft: (lib.y + lib.h - 6 - lib.y) / lib.h, to: 'left', tt: (lib.y + lib.h - 6 - noti.y) / noti.h, step: 4 });
+})();
+</script>
+</body>
+</html>

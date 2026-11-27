@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Back-of-envelope estimation · System design</title>
+<meta name="description" content="Back-of-envelope estimation for system design interviews: QPS, storage, bandwidth and server counts with the working shown, plus the latency numbers every engineer should know.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+<style>
+svg .lat-name { font-size: 12px; fill: var(--ink); text-anchor: end; }
+svg .lat-val { font-family: var(--mono); font-size: 11px; fill: var(--ink-2); paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+</style>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Back-of-envelope estimation</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · Fundamentals 2 of 10</p>
+  <h1>Back-of-envelope estimation</h1>
+  <p class="big-idea">Estimation is not arithmetic for its own sake: every number you compute must <em>change a decision</em>, such as "it fits in RAM", "we need a CDN" or "one database is enough".</p>
+  <div class="hero-meta"><span>Concept question · ≈ 8 min of talk</span><span>Level: all</span><span>Uses: <a href="hld-playbook.html">HLD playbook</a>, <a href="caching.html">caching</a>, <a href="sharding.html">sharding</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Estimate the traffic, storage and bandwidth for a photo-sharing app with 100 million daily active users. And which latency numbers do you keep in your head?</p>
+    <p class="sd-q-meta">Comes up in phase 2 of every HLD round, and sometimes as a standalone warm-up. The trap is going slow or going vague.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Can you go from users to requests per second, bytes and machines in two minutes, with stated assumptions?</li>
+      <li>Do you separate average from peak, and raw from replicated storage?</li>
+      <li>Do you have a feel for orders of magnitude: memory vs disk vs network, and what one box can do?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar" aria-label="Talk time for this topic, about 8 minutes">
+  <span class="sd-label"><span>Talk time</span><span>≈ 8 min</span></span>
+  <ol>
+    <li style="--m:1"><a href="#p-answer"><span class="tb-n">1</span><span class="tb-name">The answer</span><span class="tb-min">1</span></a></li>
+    <li style="--m:3.5"><a href="#p-how"><span class="tb-n">2</span><span class="tb-name">How it works</span><span class="tb-min">3.5</span></a></li>
+    <li style="--m:1.5"><a href="#p-use"><span class="tb-n">3</span><span class="tb-name">In a design</span><span class="tb-min">1.5</span></a></li>
+    <li style="--m:1"><a href="#p-compare"><span class="tb-n">4</span><span class="tb-name">Compare</span><span class="tb-min">1</span></a></li>
+    <li style="--m:1"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">In code</span><span class="tb-min">1</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. THE ANSWER ===================== -->
+<section class="phase" id="p-answer" aria-labelledby="h-answer">
+  <div class="phase-head"><span class="phase-tag">1 · The answer</span><h2 id="h-answer">The method in one breath</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I'll state a handful of assumptions, then run three chains, and after each one I'll say what it means for the design.</p>
+      <ul class="req">
+        <li><b>QPS</b> users × actions per day ÷ 86,400, then × a peak factor of 2-5. I round a day to 10<sup>5</sup> seconds in my head, so <strong>1 million a day is about 12 a second</strong>.</li>
+        <li><b>Storage</b> new items per day × bytes per item × retention × replicas.</li>
+        <li><b>Bandwidth</b> QPS × bytes per response, in bytes and then × 8 in bits, because network links are sold in Gbit/s.</li>
+        <li><b>Machines</b> peak QPS ÷ what one box does at about 60% load (measure or assume that number at 60%, not at 100%), then add a zone's worth of spare.</li>
+      </ul>
+      <ul class="script">
+        <li>Let me write the assumptions on the board so you can change any of them, and I'll round hard: I care about the order of magnitude, not the third digit.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>It shows a repeatable method, so the interviewer relaxes and lets you run it.</li>
+        <li><b>Draw now</b>A box in the corner: "100 M DAU · 0.1 uploads · 100 views · 2 MB · peak 3×". Leave it up all round.</li>
+        <li><b>Common mistake</b>Asking the interviewer for every number. Propose them; let them correct you.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. HOW IT WORKS ===================== -->
+<section class="phase" id="p-how" aria-labelledby="h-how">
+  <div class="phase-head"><span class="phase-tag">2 · How it works</span><h2 id="h-how">The worked example, then the numbers to know</h2><span class="phase-time">≈ 3.5 min</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>My assumptions for the photo app: 100 million daily users; 1 in 10 uploads a photo a day, so 10 million uploads; each user scrolls past 100 photos a day; a stored photo is 2 MB, plus 25% for resized copies; the feed shows a 200 KB version; peak is 3 × average; 5 years of retention.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Assumptions: 100 M DAU, 0.1 uploads and 100 photo views per user per day, 2 MB per original (+25% for resized variants = 2.5 MB stored), 200 KB served per view, 10 photos per feed call, peak = 3 × average, 5-year retention, 3 replicas. 1 day = 86,400 s.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Uploads, average</td><td>10 M ÷ 86,400 s</td><td>≈ 116 /s</td></tr>
+            <tr><td>Uploads, peak</td><td>115.7 × 3</td><td>≈ 350 /s</td></tr>
+            <tr><td>Photo views, average</td><td>100 M × 100 ÷ 86,400</td><td>≈ 116,000 /s</td></tr>
+            <tr><td>Photo views, peak</td><td>115,741 × 3</td><td>≈ 350,000 /s</td></tr>
+            <tr><td>Feed API calls, peak</td><td>347,222 ÷ 10 photos per call</td><td>≈ 35,000 /s</td></tr>
+            <tr><td>Upload ingress, peak</td><td>347 /s × 2 MB</td><td>≈ 700 MB/s ≈ 5.6 Gbit/s</td></tr>
+            <tr><td>Image egress, peak</td><td>347,222 /s × 200 KB</td><td>≈ 69 GB/s ≈ 556 Gbit/s</td></tr>
+            <tr><td>New blobs per day</td><td>10 M × 2.5 MB</td><td>25 TB</td></tr>
+            <tr><td>Blobs, 5 years raw</td><td>25 TB × 365 × 5</td><td>≈ 45.6 PB</td></tr>
+            <tr class="total"><td>Blobs, 5 years × 3 replicas</td><td>45.6 PB × 3</td><td>≈ 137 PB</td></tr>
+            <tr><td>Metadata, 5 years</td><td>10 M × 365 × 5 × 1 KB</td><td>≈ 18 TB</td></tr>
+            <tr><td>Feed servers</td><td>34,722 ÷ 1,000 per server at ~60% load</td><td>35</td></tr>
+            <tr><td>… surviving a zone loss</td><td>35 × 3 ÷ 2 across 3 zones</td><td>≈ 53</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Then the part that matters, the decisions:</p>
+      <ul>
+        <li><strong>Reads outnumber writes 1,000 to 1</strong> (350,000 views against 350 uploads a second). The design is read-optimised: caches and a CDN.</li>
+        <li><strong>556 Gbit/s of images cannot come from our origin.</strong> In my head: 350k × 200 KB ≈ 70 GB/s, × 8 ≈ 560 Gbit/s; out loud, "about half a terabit a second". That's a CDN with a 95%+ hit rate, which leaves about 28 Gbit/s for origin.</li>
+        <li><strong>137 PB of blobs</strong> is object storage, never a database. With erasure coding at about 1.5 × instead of 3 copies, that's about 68 PB.</li>
+        <li><strong>18 TB of metadata</strong> fits a sharded relational or wide-column store; a handful of shards, not hundreds.</li>
+        <li><strong>350 uploads a second</strong> is small: one queue and a pool of resize workers.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>The bullet list after the table is where the marks are. A number with no "so…" is wasted time.</li>
+        <li><b>Draw now</b>Five lines, not a table: QPS avg/peak, egress, storage, metadata, servers.</li>
+        <li><b>Seniority signal</b>Separating photo views from API calls (10 per page), and raw from replicated or erasure-coded storage.</li>
+        <li><b>Common mistake</b>Forgetting the peak factor, or quoting bandwidth in bytes and comparing it to a 10 Gbit/s NIC.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="chains" aria-labelledby="chains-title">
+    <p class="sd-fig-title" id="chains-title">The three estimation chains for the photo app</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Estimation chains diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 300" role="img" aria-label="Three chains of boxes. QPS: 100 million daily users times 100 views is 10 billion views a day, divided by 86,400 seconds is 116 thousand a second, times 3 for peak is 347 thousand a second, which needs 35 feed servers. Storage: 10 million photos a day times 2.5 megabytes is 25 terabytes a day, times 365 times 5 years is 45.6 petabytes, times 3 replicas is 137 petabytes, or 68 with erasure coding. Bandwidth: 347 thousand views a second times 200 kilobytes is 69 gigabytes a second, times 8 is 556 gigabits a second, so a CDN must serve the images.">
+      <g data-step="1">
+        <text class="sd-ann" x="16" y="38">Traffic</text>
+        <g class="sd-svc" transform="translate(16 48)"><rect width="140" height="44" rx="6"/><text class="sd-t" x="70" y="20">100 M DAU</text><text class="sd-ts" x="70" y="35">assumption</text></g>
+        <g class="sd-svc" transform="translate(196 48)"><rect width="140" height="44" rx="6"/><text class="sd-t" x="70" y="20">× 100 views</text><text class="sd-ts" x="70" y="35">10 B views / day</text></g>
+        <g class="sd-svc" transform="translate(376 48)"><rect width="140" height="44" rx="6"/><text class="sd-t" x="70" y="20">÷ 86,400 s</text><text class="sd-ts" x="70" y="35">≈ 116k / s</text></g>
+        <g class="sd-svc" transform="translate(556 48)"><rect width="140" height="44" rx="6"/><text class="sd-t" x="70" y="20">× 3 peak</text><text class="sd-ts" x="70" y="35">≈ 347k / s</text></g>
+        <g class="sd-svc" transform="translate(736 48)"><rect width="128" height="44" rx="6"/><text class="sd-t" x="64" y="20">35 servers</text><text class="sd-ts" x="64" y="35">÷10 per call, ÷1k/s</text></g>
+        <path class="sd-arrow" d="M156 70 H196"/><path class="sd-arrow" d="M336 70 H376"/><path class="sd-arrow" d="M516 70 H556"/><path class="sd-arrow" d="M696 70 H736"/>
+      </g>
+      <g data-step="2">
+        <text class="sd-ann" x="16" y="138">Storage</text>
+        <g class="sd-svc" transform="translate(16 148)"><rect width="140" height="44" rx="6"/><text class="sd-t" x="70" y="20">10 M photos/day</text><text class="sd-ts" x="70" y="35">0.1 per user</text></g>
+        <g class="sd-svc" transform="translate(196 148)"><rect width="140" height="44" rx="6"/><text class="sd-t" x="70" y="20">× 2.5 MB</text><text class="sd-ts" x="70" y="35">25 TB / day</text></g>
+        <g class="sd-svc" transform="translate(376 148)"><rect width="140" height="44" rx="6"/><text class="sd-t" x="70" y="20">× 365 × 5 y</text><text class="sd-ts" x="70" y="35">≈ 45.6 PB raw</text></g>
+        <g class="sd-svc" transform="translate(556 148)"><rect width="140" height="44" rx="6"/><text class="sd-t" x="70" y="20">× 3 replicas</text><text class="sd-ts" x="70" y="35">≈ 137 PB</text></g>
+        <g class="sd-svc" transform="translate(736 148)"><rect width="128" height="44" rx="6"/><text class="sd-t" x="64" y="20">Object store</text><text class="sd-ts" x="64" y="35">≈ 68 PB if EC 1.5×</text></g>
+        <path class="sd-arrow" d="M156 170 H196"/><path class="sd-arrow" d="M336 170 H376"/><path class="sd-arrow" d="M516 170 H556"/><path class="sd-arrow" d="M696 170 H736"/>
+      </g>
+      <g data-step="3">
+        <text class="sd-ann" x="16" y="238">Bandwidth</text>
+        <g class="sd-svc" transform="translate(16 248)"><rect width="140" height="44" rx="6"/><text class="sd-t" x="70" y="20">347k views/s</text><text class="sd-ts" x="70" y="35">peak, from chain 1</text></g>
+        <g class="sd-svc" transform="translate(196 248)"><rect width="140" height="44" rx="6"/><text class="sd-t" x="70" y="20">× 200 KB</text><text class="sd-ts" x="70" y="35">≈ 69 GB / s</text></g>
+        <g class="sd-svc" transform="translate(376 248)"><rect width="140" height="44" rx="6"/><text class="sd-t" x="70" y="20">× 8 bits</text><text class="sd-ts" x="70" y="35">≈ 556 Gbit / s</text></g>
+        <g class="sd-svc" transform="translate(556 248)"><rect width="140" height="44" rx="6"/><text class="sd-t" x="70" y="20">CDN hit 95%</text><text class="sd-ts" x="70" y="35">origin ≈ 28 Gbit/s</text></g>
+        <g class="sd-svc focal" transform="translate(736 248)"><rect width="128" height="44" rx="6"/><text class="sd-t" x="64" y="20">So: a CDN</text><text class="sd-ts" x="64" y="35">decision, not a number</text></g>
+        <path class="sd-arrow" d="M156 270 H196"/><path class="sd-arrow" d="M336 270 H376"/><path class="sd-arrow" d="M516 270 H556"/><path class="sd-arrow focal" d="M696 270 H736"/>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Traffic"><b>Traffic.</b> Users × actions ÷ seconds, × peak, ÷ per-server capacity. 35 servers serve the feed API; the image bytes go elsewhere.</li>
+      <li data-title="Storage"><b>Storage.</b> Items × size × retention × replicas. 137 PB means object storage, and erasure coding halves the bill.</li>
+      <li data-title="Bandwidth"><b>Bandwidth.</b> QPS × response size, in bits. 556 Gbit/s at peak is why images come from a CDN, not from our servers.</li>
+    </ol>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <h3>The latency numbers I carry</h3>
+      <p>I don't memorise a table to the nanosecond. I keep the <strong>ratios</strong>: memory is about 100 ns, an NVMe read about 20-100 µs, a round trip inside a data centre about half a millisecond, and across an ocean 100-150 ms. So a network hop costs about <strong>5,000 memory reads</strong>, and a cross-continent call costs about 300 local round trips.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Ratios are what change designs: "one extra hop is 0.5 ms, we have 50 ms, fine" or "a cross-region call per request blows the budget".</li>
+        <li><b>Seniority signal</b>Saying the numbers are from modern hardware and are rough, with a range for SSDs.</li>
+        <li><b>Common mistake</b>Reciting the 2010-era list with spinning disks as the norm.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="lat-title">
+    <p class="sd-fig-title" id="lat-title">Latency numbers, on a log scale (each grid line is 1,000 times the last)</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Latency chart, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 420" role="img" aria-label="Horizontal bars on a logarithmic time axis from 1 nanosecond to 1 second. L1 cache 1 ns, branch mispredict 3 ns, uncontended mutex 20 ns, main memory 100 ns, compressing 1 KB 2 microseconds, NVMe random read 20 to 100 microseconds, reading 1 MB from RAM 50 microseconds, reading 1 MB from NVMe 200 microseconds, a round trip inside a data centre 0.5 milliseconds, sending 1 MB over 10 gigabit 0.8 milliseconds, a hard disk seek 10 milliseconds, a US coast-to-coast round trip 65 milliseconds, and a Europe to US west round trip 150 milliseconds.">
+      <line class="sd-lifeline" x1="368" y1="30" x2="368" y2="382"/>
+      <text class="sd-ts" x="368" y="24">1 ns</text>
+      <line class="sd-lifeline" x1="524" y1="30" x2="524" y2="382"/>
+      <text class="sd-ts" x="524" y="24">1 µs</text>
+      <line class="sd-lifeline" x1="680" y1="30" x2="680" y2="382"/>
+      <text class="sd-ts" x="680" y="24">1 ms</text>
+      <line class="sd-lifeline" x1="836" y1="30" x2="836" y2="382"/>
+      <text class="sd-ts" x="836" y="24">1 s</text>
+      <text class="lat-name" x="306" y="57">L1 cache reference</text>
+      <g class="sd-cache"><rect x="316" y="47" width="52" height="14" rx="2"/></g>
+      <text class="lat-val" x="374" y="58">1 ns</text>
+      <text class="lat-name" x="306" y="83">Branch mispredict</text>
+      <g class="sd-cache"><rect x="316" y="73" width="77" height="14" rx="2"/></g>
+      <text class="lat-val" x="399" y="84">3 ns</text>
+      <text class="lat-name" x="306" y="109">Mutex lock/unlock, uncontended</text>
+      <g class="sd-cache"><rect x="316" y="99" width="120" height="14" rx="2"/></g>
+      <text class="lat-val" x="442" y="110">20 ns</text>
+      <text class="lat-name" x="306" y="135">Main memory reference</text>
+      <g class="sd-cache"><rect x="316" y="125" width="156" height="14" rx="2"/></g>
+      <text class="lat-val" x="478" y="136">100 ns</text>
+      <text class="lat-name" x="306" y="161">Compress 1 KB (LZ4, Snappy)</text>
+      <g class="sd-cache"><rect x="316" y="151" width="224" height="14" rx="2"/></g>
+      <text class="lat-val" x="546" y="162">2 µs</text>
+      <text class="lat-name" x="306" y="187">NVMe SSD random 4 KB read</text>
+      <g class="sd-queue"><rect x="316" y="177" width="276" height="14" rx="2"/></g>
+      <text class="lat-val" x="598" y="188">20-100 µs</text>
+      <text class="lat-name" x="306" y="213">Read 1 MB sequentially from RAM</text>
+      <g class="sd-cache"><rect x="316" y="203" width="296" height="14" rx="2"/></g>
+      <text class="lat-val" x="618" y="214">50 µs</text>
+      <text class="lat-name" x="306" y="239">Read 1 MB sequentially from NVMe</text>
+      <g class="sd-queue"><rect x="316" y="229" width="328" height="14" rx="2"/></g>
+      <text class="lat-val" x="650" y="240">200 µs</text>
+      <text class="lat-name" x="306" y="265">Round trip inside one data centre</text>
+      <g class="sd-lb"><rect x="316" y="255" width="348" height="14" rx="2"/></g>
+      <text class="lat-val" x="670" y="266">0.5 ms</text>
+      <text class="lat-name" x="306" y="291">Send 1 MB over a 10 Gbit/s link</text>
+      <g class="sd-lb"><rect x="316" y="281" width="359" height="14" rx="2"/></g>
+      <text class="lat-val" x="681" y="292">0.8 ms</text>
+      <text class="lat-name" x="306" y="317">HDD seek</text>
+      <g class="sd-queue"><rect x="316" y="307" width="416" height="14" rx="2"/></g>
+      <text class="lat-val" x="738" y="318">10 ms</text>
+      <text class="lat-name" x="306" y="343">Round trip, US east ↔ US west</text>
+      <g class="sd-lb"><rect x="316" y="333" width="458" height="14" rx="2"/></g>
+      <text class="lat-val" x="780" y="344">65 ms</text>
+      <text class="lat-name" x="306" y="369">Round trip, Europe ↔ US west</text>
+      <g class="sd-lb"><rect x="316" y="359" width="477" height="14" rx="2"/></g>
+      <text class="lat-val" x="799" y="370">150 ms</text>
+      <g class="sd-cache"><rect x="316" y="394" width="14" height="12" rx="2"/></g>
+      <text class="sd-ts sd-tl" x="336" y="404">CPU and memory</text>
+      <g class="sd-queue"><rect x="476" y="394" width="14" height="12" rx="2"/></g>
+      <text class="sd-ts sd-tl" x="496" y="404">storage</text>
+      <g class="sd-lb"><rect x="636" y="394" width="14" height="12" rx="2"/></g>
+      <text class="sd-ts sd-tl" x="656" y="404">network</text>
+    </svg>
+    </div>
+    <figcaption>Rough values for current servers; real numbers vary with hardware, payload and distance. Memory and NVMe bandwidth figures assume one thread reading at about 20 GB/s and 5 GB/s.</figcaption>
+  </figure>
+</section>
+
+<!-- ===================== 3. IN A DESIGN ===================== -->
+<section class="phase" id="p-use" aria-labelledby="h-use">
+  <div class="phase-head"><span class="phase-tag">3 · When I'd use it in a design</span><h2 id="h-use">Turning numbers into decisions</h2><span class="phase-time">≈ 1.5 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>In a real round I spend about five minutes here and use the numbers four ways:</p>
+      <ol>
+        <li><strong>Does it fit on one machine?</strong> 18 TB of metadata doesn't fit in RAM but fits a few database shards. 50 GB of hot keys fits in a Redis cluster.</li>
+        <li><strong>Does it fit in the latency budget?</strong> If the feed's p99 target is 200 ms, I can afford a few 0.5 ms hops and one database call, but not a cross-region call on the request path.</li>
+        <li><strong>How much concurrency?</strong> By <strong>Little's law</strong>, requests in flight = arrival rate × time in system. 35,000 calls a second × 50 ms = 1,750 in flight, so about 50 per server across 35 servers: async I/O or a modest thread pool is fine.</li>
+        <li><strong>What's the cost driver?</strong> Here it's egress and storage, not compute. That's where I'd spend design effort: CDN hit rate, image formats like AVIF or WebP, and cold-tier storage for old photos.</li>
+      </ol>
+      <p>And I sanity-check: "350,000 views a second is about what a large consumer app serves, so the assumptions are plausible."</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Little's law and "the cost driver" are what separate estimation from arithmetic.</li>
+        <li><b>Seniority signal</b>Naming the cost driver and designing for it (tiered storage, CDN hit rate).</li>
+        <li><b>If short on time</b>Do QPS and storage only, and say "bandwidth I'll check when we discuss the CDN".</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. COMPARE ===================== -->
+<section class="phase" id="p-compare" aria-labelledby="h-compare">
+  <div class="phase-head"><span class="phase-tag">4 · Compare</span><h2 id="h-compare">Reference numbers</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Units and time shortcuts. Say "roughly" and move on.</caption>
+      <thead><tr><th scope="col">Shortcut</th><th scope="col">Value</th><th scope="col">Use</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">2<sup>10</sup>, 2<sup>20</sup>, 2<sup>30</sup>, 2<sup>40</sup>, 2<sup>50</sup></th><td>≈ thousand, million, billion, trillion, quadrillion (KB, MB, GB, TB, PB)</td><td>Bytes and counts interchangeably</td></tr>
+        <tr><th scope="row">Seconds per day</th><td>86,400 ≈ 10<sup>5</sup></td><td>1 M/day ≈ 12/s; 1 B/day ≈ 11,600/s</td></tr>
+        <tr><th scope="row">Seconds per month, year</th><td>≈ 2.6 M, ≈ 31.5 M</td><td>Monthly totals to rates</td></tr>
+        <tr><th scope="row">Peak factor</th><td>2-5 × average</td><td>Bigger for consumer apps with evening peaks or events</td></tr>
+        <tr><th scope="row">Small record sizes</th><td>id 8 B, UUID 16 B, timestamp 8 B, short text ≈ 300 B</td><td>Row size ≈ sum + 2 × for index and overhead</td></tr>
+        <tr><th scope="row">Media sizes</th><td>photo 200 KB-2 MB; 1080p video ≈ 5 Mbit/s ≈ 37.5 MB/min</td><td>Storage and egress for media apps</td></tr>
+        <tr><th scope="row">Network</th><td>1 Gbit/s ≈ 125 MB/s; servers have 10-100 Gbit/s NICs</td><td>Always convert bytes × 8</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>What one box roughly does. Real numbers depend on hardware, payload and configuration; state them as assumptions.</caption>
+      <thead><tr><th scope="col">Component</th><th scope="col">Rough capacity</th><th scope="col">So</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Stateless app server</th><td>1,000-10,000 simple req/s</td><td>Tens of servers for 100k req/s</td></tr>
+        <tr><th scope="row">Redis node</th><td>≈ 100,000 simple ops/s, tens of GB of RAM</td><td>A small cluster serves a million ops/s</td></tr>
+        <tr><th scope="row">Relational primary</th><td>≈ 5,000-10,000 simple writes/s; reads scale with replicas</td><td>Shard when writes outgrow it</td></tr>
+        <tr><th scope="row">Kafka</th><td>≈ 10 MB/s per partition comfortably; hundreds of MB/s per broker</td><td>Partitions = throughput ÷ 10 MB/s, and ≥ consumers</td></tr>
+        <tr><th scope="row">NVMe SSD</th><td>3-7 GB/s sequential; hundreds of thousands of IOPS</td><td>Random reads are cheap; HDDs do only 100-200 IOPS</td></tr>
+        <tr><th scope="row">One TCP connection, cross-ocean</th><td>Throughput limited by window ÷ RTT</td><td>Use parallel streams or a CDN for big transfers</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="beat">
+    <div class="say">
+      <p>I don't recite these tables. I pick the two or three numbers my design depends on, state them as assumptions, and let the interviewer correct them.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Memorise the shortcuts (10<sup>5</sup> s a day, 12 a second per million a day) and the per-box rough capacities; derive the rest.</li>
+        <li><b>Seniority signal</b>Treating rough capacities as assumptions to confirm, not facts to defend.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. IN CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · In code</span><h2 id="h-code">A reusable estimator</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To practise, I keep the chains as code: change one assumption and every number updates. The asserts double as a check on the table above.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="40">
+        <figcaption>envelope.py · runnable: <code>python3 envelope.py</code></figcaption>
+        <pre><code>"""Back-of-envelope sizing for a photo-sharing app. Change the assumptions, rerun."""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+DAY = 86_400                      # seconds; say "about 10^5" out loud
+YEAR = 365 * DAY
+KB, MB, GB, TB, PB = 10**3, 10**6, 10**9, 10**12, 10**15
+
+
+@dataclass(frozen=True)
+class Assumptions:
+    dau: float = 100e6               # daily active users
+    uploads_per_user: float = 0.1    # 10 M photos a day
+    views_per_user: float = 100      # photos seen per user per day
+    photo_bytes: float = 2 * MB      # stored original after compression
+    variants_overhead: float = 0.25  # resized copies add 25%
+    view_bytes: float = 200 * KB     # size of the feed-sized variant actually served
+    meta_bytes: float = 1 * KB       # one metadata row, before indexes (~2x with them)
+    peak_factor: float = 3.0
+    replication: float = 3.0         # 3 copies; erasure coding would be ~1.5
+    years: int = 5
+    photos_per_page: int = 10        # one feed API call returns 10 photos
+    req_per_server: float = 1_000    # feed API, req/s per server at ~60% load (not at 100%)
+    zones: int = 3                   # survive losing one zone
+
+
+def human(n: float, unit: str = "") -&gt; str:
+    for size, suffix in ((PB, " P"), (TB, " T"), (GB, " G"), (MB, " M"), (KB, " k")):
+        if n &gt;= size:
+            return f"{n / size:,.1f}{suffix}{unit}"
+    return f"{n:,.0f} {unit}".rstrip()
+
+
+def size(a: Assumptions) -&gt; dict[str, float]:
+    uploads_day = a.dau * a.uploads_per_user
+    views_day = a.dau * a.views_per_user
+    r: dict[str, float] = {}
+    r["upload_qps"] = uploads_day / DAY
+    r["upload_qps_peak"] = r["upload_qps"] * a.peak_factor
+    r["view_qps"] = views_day / DAY
+    r["view_qps_peak"] = r["view_qps"] * a.peak_factor
+    r["ingress_peak_Bps"] = r["upload_qps_peak"] * a.photo_bytes
+    r["egress_peak_Bps"] = r["view_qps_peak"] * a.view_bytes
+    stored_per_photo = a.photo_bytes * (1 + a.variants_overhead)
+    r["blob_per_day"] = uploads_day * stored_per_photo
+    r["blob_total"] = r["blob_per_day"] * 365 * a.years * a.replication
+    r["meta_total"] = uploads_day * 365 * a.years * a.meta_bytes
+    r["feed_qps_peak"] = r["view_qps_peak"] / a.photos_per_page
+    r["servers"] = math.ceil(r["feed_qps_peak"] / a.req_per_server)
+    r["servers_zone_safe"] = math.ceil(r["servers"] * a.zones / (a.zones - 1))
+    return r
+
+
+if __name__ == "__main__":
+    a = Assumptions()
+    r = size(a)
+    print(f"uploads     {r['upload_qps']:,.0f}/s avg, {r['upload_qps_peak']:,.0f}/s peak")
+    print(f"views       {r['view_qps']:,.0f}/s avg, {r['view_qps_peak']:,.0f}/s peak")
+    print(f"ingress     {human(r['ingress_peak_Bps'], 'B/s')} peak = {r['ingress_peak_Bps'] * 8 / 1e9:,.1f} Gbit/s")
+    print(f"egress      {human(r['egress_peak_Bps'], 'B/s')} peak = {r['egress_peak_Bps'] * 8 / 1e9:,.0f} Gbit/s")
+    print(f"blobs       {human(r['blob_per_day'], 'B')}/day, {human(r['blob_total'], 'B')} over {a.years} y x{a.replication:g}")
+    print(f"metadata    {human(r['meta_total'], 'B')} over {a.years} y (before replicas)")
+    print(f"feed API    {r['feed_qps_peak']:,.0f}/s peak -&gt; {r['servers']} servers at {a.req_per_server:,.0f}/s each, "
+          f"{r['servers_zone_safe']} to survive a zone loss")
+
+    assert round(r["upload_qps"]) == 116 and round(r["upload_qps_peak"]) == 347
+    assert round(r["view_qps"]) == 115_741 and round(r["view_qps_peak"]) == 347_222
+    assert math.isclose(r["blob_per_day"], 25 * TB)
+    assert math.isclose(r["blob_total"], 136.875 * PB)
+    assert math.isclose(r["meta_total"], 18.25 * TB)
+    assert r["servers"] == 35 and r["servers_zone_safe"] == 53
+    # 1 M/day is about 12/s: the shortcut everyone should know.
+    assert round(1e6 / DAY, 1) == 11.6</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">practice only</span></p>
+      <ul>
+        <li><b>Why this exists</b>Practise each HLD question's numbers here first, then do them by hand in the round, rounding hard.</li>
+        <li><b>Common mistake</b>Mixing 10<sup>3</sup> and 2<sup>10</sup> mid-calculation. Pick decimal and stay with it.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why a peak factor of 3? Where does it come from?</summary><div class="ans"><p>From the daily curve: consumer traffic follows waking hours, so the busiest hour is often 2-3 times the daily average, and events or pushes spike higher. I'd use real dashboards if we had them. Without them I say 3 and note that a sale or a notification blast can be 10 times, which is a separate design point: queueing and load shedding.</p></div></details>
+    <details><summary>How do you estimate cache size?</summary><div class="ans"><p>From the working set, not the total data. If 20% of items get 80% of reads, I cache the hot 20% of what's read in a day. For our metadata, 10 million new rows a day at 1 KB is 10 GB a day; caching the last few days of hot rows is tens of GB, so a small Redis cluster. Then I check the hit rate I need: at 350,000 reads a second, every 1% of misses is 3,500 reads a second on the database.</p></div></details>
+    <details><summary>How many database shards would you need?</summary><div class="ans"><p>Two limits, take the bigger. By size: 18 TB of raw metadata becomes about 36 TB with indexes; at about 2 TB comfortable per node, that is about 18 shards (each with its own replicas). By writes: 350 uploads a second is trivial. So size drives it, and I'd round up to 32 logical shards so I can grow without resharding the scheme.</p></div></details>
+    <details><summary>What's the availability in minutes for 99.9% and 99.99%?</summary><div class="ans"><p>99.9% allows about 43 minutes of downtime in a 30-day month, or 8.8 hours a year. 99.99% allows about 4.3 minutes a month, or 53 minutes a year. And a chain of dependencies multiplies: three services each at 99.9% in series give about 99.7%.</p></div></details>
+    <details><summary>The interviewer says your numbers are off by 10 times. Now what?</summary><div class="ans"><p>I thank them, redo the one line that changed, and say what the new number changes in the design. Ten times more uploads is 3,500 a second: still one queue, but now I'd want more resize workers and multipart uploads straight to object storage with presigned URLs, so the bytes don't pass through our servers.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"It's a lot of traffic, so we need to scale."</p><p class="yes">"About 350,000 photo views a second at peak, so images come from a CDN and the API sees 35,000 calls a second."</p></li>
+    <li><p class="no">"Storage is about 45 petabytes."</p><p class="yes">"45.6 PB raw over 5 years, 137 PB with 3 replicas, or about 68 PB with erasure coding: object storage, with old photos on a cold tier."</p></li>
+    <li><p class="no">"The bandwidth is 69 GB a second, a few servers can handle it."</p><p class="yes">"69 GB/s is 556 Gbit/s; a server NIC is 10-100 Gbit/s, so that only works from a CDN with a 95% hit rate."</p></li>
+    <li><p class="no">"Let me calculate exactly: 115,740.74 per second…"</p><p class="yes">"10 billion a day over 10<sup>5</sup> seconds is about 100,000 a second; 116,000 exactly, 350,000 at peak."</p></li>
+    <li><p class="no">"Network calls are slow."</p><p class="yes">"A same-region hop is about 0.5 ms, so three hops fit our 200 ms budget; a cross-region call at 65-150 ms does not."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>A day is about 10<sup>5</sup> seconds, so 1 million a day is about 12 a second; multiply by 2-5 for peak.</li>
+      <li>Storage is items per day × size × retention × replicas; here 25 TB a day becomes about 137 PB over 5 years with 3 copies.</li>
+      <li>Bandwidth is QPS × size × 8 bits: 347,000 views × 200 KB is about 556 Gbit/s, so a CDN is not optional.</li>
+      <li>Memory is about 100 ns, NVMe about 20-100 µs, a data-centre round trip 0.5 ms, across an ocean 100-150 ms.</li>
+      <li>Every number must end in a decision: fits in RAM, needs a CDN, needs sharding, or is small enough to ignore.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="scaling-basics.html"><small>← Previous</small><span class="title">Scaling basics</span></a>
+  <a class="next" href="caching.html"><small>Next →</small><span class="title">Caching</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

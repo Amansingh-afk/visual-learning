@@ -1,0 +1,801 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ML platform · System design</title>
+<meta name="description" content="Design an ML training and deployment platform, answered as you would say it in a 45-minute interview: feature store with point-in-time joins, GPU training pipelines, experiment tracking, model registry, shadow and canary deploys, drift monitoring and retraining triggers.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+<style>
+.sd-spine{margin:1.6rem 0 .75rem;padding:14px 18px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--radius);background:var(--surface)}
+.sd-spine ol{margin:.5rem 0 .7rem;padding-left:1.5rem}
+.sd-spine li{margin:.25rem 0}
+.sd-spine .ph{font-size:.72rem;font-weight:600;color:var(--muted);margin-left:.35rem;white-space:nowrap}
+.sd-spine .depth-note{font-size:.9rem;color:var(--muted);margin:0}
+.sd-words{margin:.5rem 0 .6rem;padding:8px 12px;list-style:none;border:1px dashed var(--line-strong);border-radius:var(--radius-sm);font-size:.88rem;color:var(--ink-2)}
+.sd-words li{margin:.2rem 0}
+.sd-words b{color:var(--ink)}
+.sd-words-label{display:block;font-size:.72rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-top:.4rem}
+.depth-rule{display:flex;align-items:center;gap:12px;margin:1.25rem 0 1.5rem;font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.depth-rule::before,.depth-rule::after{content:"";flex:1;border-top:1px dashed var(--line-strong)}
+.nd{font-size:.72rem;font-weight:600;color:var(--gold);background:var(--gold-soft);border-radius:var(--radius-sm);padding:1px 6px}
+.sd-push{list-style:none;padding:0;margin:0;display:grid;gap:12px}
+.sd-push li{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);padding:12px 16px}
+.sd-push .pq{font-weight:650;margin:0 0 .35rem}
+.sd-push .pa{margin:0;color:var(--ink-2)}
+.wb-full{margin-top:1rem}
+</style>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">ML platform</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+<header class="hero">
+  <p class="kicker">System design · AI-era design 9 of 16</p>
+  <h1>Design an ML training and deployment platform</h1>
+  <p class="big-idea">An ML platform is a factory for models. The hard parts are <em>making training data match serving data, keeping expensive GPUs busy, and shipping a new model without breaking production</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: senior</span><span>Uses: <a href="messaging.html">streams</a>, <a href="caching.html">caching</a>, <a href="task-scheduler.html">job scheduling</a>, <a href="recommendation-system.html">recommendations</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design an internal ML platform. Data scientists should go from features to a trained model to a safe production deploy, and the platform should notice when a model goes stale.</p>
+    <p class="sd-q-meta">Common at companies with many models in production. Easy to turn into a list of tools; the strong answer is about skew, GPU cost and safe rollout.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know why models fail in production (train/serve skew, label leakage, drift), not just how to train them?</li>
+      <li>Can you schedule a shared GPU cluster fairly and cheaply, and survive hardware failures in long jobs?</li>
+      <li>Can you design a deploy path with gates, shadow, canary and rollback, like you would for normal code?</li>
+    </ul>
+  </div>
+</section>
+
+<section class="sd-sec" id="spine" aria-labelledby="h-spine">
+  <div class="sd-spine">
+    <span class="sd-label" id="h-spine">The spine: the 12 lines to actually say, in order</span>
+    <span class="sd-words-label">Words you need first</span>
+    <ul class="sd-words">
+      <li><b>Train/serve skew</b>: a feature computed one way in training and another way in serving, so the live model sees different inputs.</li>
+      <li><b>Point-in-time join</b>: join each label only to feature values that existed before the label's timestamp.</li>
+      <li><b>Gang scheduling</b>: start all GPUs of a job together, or none of them.</li>
+      <li><b>6ND and 16 bytes</b>: training costs about 6 FLOPs per parameter per token (2 forward, 4 backward). Mixed-precision Adam needs about 16 bytes per parameter: 2 weights, 2 gradients, 4 FP32 master copy, 8 for two moments.</li>
+    </ul>
+    <ol>
+      <li>I'll scope it to about 300 ML engineers and 500 models, with a focus on online models like ranking. <span class="ph">clarify</span></li>
+      <li>Three hard parts: train/serve skew, GPU utilisation, and deploying a new model safely. <span class="ph">clarify</span></li>
+      <li>The online feature store is about 240 GB raw, so it fits in a Redis cluster. <span class="ph">estimate</span></li>
+      <li>512 H100s cost roughly $0.7-1.5 M a month, so every 10% of idle GPU is real money. <span class="ph">estimate</span></li>
+      <li>One feature definition feeds two stores: offline Parquet for training, online Redis for serving. <span class="ph">data</span></li>
+      <li>Training rows use point-in-time joins, so a label only sees features from before its own timestamp. <span class="ph">data</span></li>
+      <li>Pipelines are DAGs of containers on Kubernetes, and steps are cached by a hash of their inputs. <span class="ph">design</span></li>
+      <li>GPU jobs are gang-scheduled with team quotas; idle quota can be borrowed and reclaimed by preemption. <span class="ph">deep dive</span></li>
+      <li>Long runs checkpoint every 30 minutes, because at 512 GPUs a hardware fault arrives every few days. <span class="ph">deep dive</span></li>
+      <li>Every run logs data snapshot, commit and metrics; registry versions are immutable and aliases move. <span class="ph">design</span></li>
+      <li>A deploy goes offline gate, then shadow, then canary at 1, 5, 25 and 100%, with automatic rollback. <span class="ph">deep dive</span></li>
+      <li>Monitors watch drift and live quality, and trigger retraining; the new model still passes every gate. <span class="ph">trade offs</span></li>
+    </ol>
+    <p class="depth-note">Everything below the spine is depth. Say the spine first, then open the part the interviewer digs into.</p>
+  </div>
+</section>
+
+<p class="depth-rule">Depth below</p>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Let me pin down who uses this and what "done" means. "ML platform" can mean ten products, so I'll pick a core.</p>
+      <ul class="req">
+        <li><b>F1</b> Define features once, and use them for both training and online serving.</li>
+        <li><b>F2</b> Run training pipelines on a shared GPU cluster: data prep, train, evaluate.</li>
+        <li><b>F3</b> Track experiments: parameters, metrics, data version, code version.</li>
+        <li><b>F4</b> A model registry with versions, plus a deploy path with shadow and canary.</li>
+        <li><b>F5</b> Monitor live models for drift and quality, and trigger retraining.</li>
+        <li class="out"><b>—</b> Out of scope: notebooks UI, labelling tools, LLM pretraining at frontier scale.</li>
+      </ul>
+      <p>Scale, so I can size things. Is this about right? <span class="stage">Pause for a nod.</span></p>
+      <ul class="req">
+        <li><b>N1</b> About <strong>300 ML engineers</strong> and <strong>500 models</strong> in production.</li>
+        <li><b>N2</b> Online inference: <strong>50,000 predictions a second</strong> at peak, feature reads <strong>p99 under 10 ms</strong>.</li>
+        <li><b>N3</b> A shared cluster of <strong>512 H100 GPUs</strong>, plus CPU for data jobs.</li>
+        <li><b>N4</b> A bad model must be rolled back in <strong>under 5 minutes</strong>.</li>
+        <li><b>N5</b> Any production model must be <strong>reproducible</strong>: same data snapshot, same code.</li>
+      </ul>
+      <p>The one correctness rule here is <span class="hl">training data must look exactly like serving data</span>. Most production ML bugs are skew, not bad models.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Cutting the scope to five features stops you from drawing 30 boxes.</li>
+        <li><b>Draw now</b>Two columns: F1-F5 and N1-N5.</li>
+        <li><b>Seniority signal</b>Naming skew as the main risk before anyone asks.</li>
+        <li><b>Common mistake</b>Listing tools (MLflow, Kubeflow, Feast) as the answer. Tools come after the problems.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Quick numbers. Two of them decide the design: the size of the online store, and the monthly GPU bill.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Assumptions: 100 M entities (users), 300 numeric features of 8 bytes each. 5 B events a day at 200 B each. Fine-tune cost uses FLOPs ≈ 6 × parameters × tokens and about 40% of the H100's 989 dense BF16 TFLOPS. GPU prices are rough 2026 cloud ranges.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Online store, raw</td><td>100 M × 300 × 8 B</td><td>240 GB</td></tr>
+            <tr><td>Online store, in Redis</td><td>× 2 overhead × 2 replicas</td><td>≈ 1 TB RAM</td></tr>
+            <tr><td>Event log per day</td><td>5 × 10<sup>9</sup> × 200 B</td><td>1 TB/day</td></tr>
+            <tr><td>Offline store per year</td><td>365 TB raw ÷ 5 (Parquet)</td><td>≈ 73 TB</td></tr>
+            <tr><td>Fine-tune 8 B model on 1 B tokens</td><td>6 × 8×10<sup>9</sup> × 10<sup>9</sup> = 4.8×10<sup>19</sup> FLOPs ÷ 400 TFLOPS</td><td>≈ 33 GPU-hours</td></tr>
+            <tr><td>Same job on one 8-GPU node</td><td>33 ÷ 8</td><td>≈ 4 hours, $67-133</td></tr>
+            <tr><td>Checkpoint of that model</td><td>8 B params × 16 B (weights, grads, Adam)</td><td>128 GB</td></tr>
+            <tr><td>Hardware interruptions</td><td>one per ≈ 3 h on 16,384 GPUs (published large run) × 32</td><td>one per ≈ 4 days at 512</td></tr>
+            <tr class="total"><td>Cluster cost per month</td><td>512 × 720 h × $2-4</td><td>≈ $0.7-1.5 M</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>So the online store fits in RAM on a modest Redis cluster. The offline store is cheap object storage. And the cluster costs about a million dollars a month. <strong>Each 10% of idle GPU wastes $70-150 k a month.</strong> That makes the scheduler a first-class component, not an afterthought.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>The GPU bill turns "scheduling" from a detail into a deep dive the interviewer will want.</li>
+        <li><b>Draw now</b>Three lines in a corner: 240 GB online, 73 TB/yr offline, $1 M/month GPUs.</li>
+        <li><b>Seniority signal</b>The 6ND rule (about 6 FLOPs per parameter per token: 2 forward, 4 backward) and about 16 bytes per parameter of training state (BF16 weights and gradients, an FP32 master copy, two Adam moments).</li>
+        <li><b>Common mistake</b>Estimating QPS for everything. Training platforms are sized by GPU-hours and bytes.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The platform's contract</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Users touch the platform in four places. I'll keep each one small and declarative.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>Platform API (SDK calls map to these)</figcaption>
+        <pre><code>POST /v1/features                    // declare a feature view: source, transform, entity, TTL
+{ "name": "user_spend_7d", "entity": "user_id", "source": "kafka://orders",
+  "transform": "sum(amount) over 7d", "online": true, "ttl_s": 86400 }
+
+POST /v1/pipelines/ranker/runs       // start a DAG run on the cluster
+{ "commit": "d4e5f6", "data_snapshot": "snap-42", "gpus": 8, "priority": "batch" }
+HTTP/1.1 202 Accepted
+{ "run_id": "run-8812", "status": "queued" }
+
+POST /v1/models/ranker/versions/42/deploy
+{ "strategy": "canary", "stages": [1, 5, 25, 100], "guardrails": { "p99_ms": 1.2, "ctr_drop": 0.01 } }
+
+GET  /v1/online-features?entity=user_id:u123&amp;features=user_spend_7d,user_country
+HTTP/1.1 200 OK
+{ "user_spend_7d": 81.5, "user_country": "IN", "as_of": "2026-11-27T10:02:11Z" }</code></pre>
+      </figure>
+      <p>Pipeline runs return <code>202</code> with a run id, because they can wait in a queue for minutes. The deploy call takes guardrails as data, so rollback rules live with the model, not in someone's head.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>Declarative feature definitions are what make "define once, use twice" possible.</li>
+        <li><b>Draw now</b>Four one-line endpoints. No JSON on the board.</li>
+        <li><b>Common mistake</b>Designing a REST API for training itself. Training is a job, so it is async.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">What we store, and where</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Four kinds of data, four stores. Each store matches its access pattern.</p>
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>Logical schema (metadata in Postgres; features in Redis and Iceberg)</figcaption>
+        <pre><code>-- Offline features: append-only, one row per write, queried "as of" a time
+-- Iceberg table on S3, partitioned by day; time travel gives reproducible snapshots
+CREATE TABLE feat_user_spend_7d (user_id TEXT, event_ts TIMESTAMP, value DOUBLE);
+
+-- Online features: only the latest value per entity
+-- Redis hash  key = "fv:user:u123"   field = "user_spend_7d"   value = 81.5
+
+-- Platform metadata (Postgres)
+CREATE TABLE runs (
+  run_id TEXT PRIMARY KEY, pipeline TEXT, commit_sha TEXT, data_snapshot TEXT,
+  params JSONB, metrics JSONB, status TEXT, gpu_hours REAL, created_at TIMESTAMP);
+
+CREATE TABLE model_versions (
+  model TEXT, version INT, run_id TEXT REFERENCES runs, artifact_uri TEXT,
+  PRIMARY KEY (model, version));                 -- immutable once written
+
+CREATE TABLE model_aliases (
+  model TEXT, alias TEXT, version INT,           -- 'champion', 'challenger'
+  updated_by TEXT, updated_at TIMESTAMP, PRIMARY KEY (model, alias));</code></pre>
+      </figure>
+      <p>The key choice: <strong>versions never change, aliases do</strong>. Serving loads <code>ranker@champion</code>. Rollback is one row update that points the alias back, so it takes seconds, not a rebuild.</p>
+      <p>Model weights live in object storage. The <code>data_snapshot</code> column is an Iceberg snapshot id, so I can rebuild the exact training set a year later.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>Immutable versions plus movable aliases is how you meet N4 (5-minute rollback) and N5 (reproducible).</li>
+        <li><b>Draw now</b>Four small boxes: Iceberg, Redis, Postgres, S3. One line each on what is inside.</li>
+        <li><b>Seniority signal</b>Saying the offline store is append-only with event time, which enables point-in-time joins.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>I'll draw it in the life order of a model: features, training, registry, serving, then the monitoring loop that closes the circle.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">ML platform: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 460" role="img" aria-label="A data lake and a Kafka event stream feed feature pipelines, which write an offline Parquet store and materialise the latest values into a Redis online store. An orchestrator launches GPU training jobs that read the offline store with point-in-time joins and log runs to MLflow, which also holds the model registry. The registry deploys a model alias to the serving tier. A product app calls serving, which reads online features and returns a score, and logs predictions to Kafka. A monitor computes drift and live quality from the log and triggers the orchestrator to retrain.">
+      <g data-step="1">
+        <g class="sd-store" transform="translate(16 24)"><path d="M0 12 V84 A70 12 0 0 0 140 84 V12"/><ellipse cx="70" cy="12" rx="70" ry="12"/><text class="sd-t" x="70" y="50">Data lake</text><text class="sd-ts" x="70" y="66">Iceberg · S3</text></g>
+        <g class="sd-queue" transform="translate(16 164)"><rect width="140" height="44" rx="6"/><line x1="112" y1="8" x2="112" y2="36"/><line x1="122" y1="8" x2="122" y2="36"/><line x1="132" y1="8" x2="132" y2="36"/><text class="sd-t" x="56" y="20">Event stream</text><text class="sd-ts" x="56" y="35">Kafka</text></g>
+        <g class="sd-svc" transform="translate(196 44)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Feature pipelines</text><text class="sd-ts" x="70" y="40">Spark batch · Flink</text></g>
+        <g class="sd-store" transform="translate(380 24)"><path d="M0 12 V84 A70 12 0 0 0 140 84 V12"/><ellipse cx="70" cy="12" rx="70" ry="12"/><text class="sd-t" x="70" y="50">Offline store</text><text class="sd-ts" x="70" y="66">Parquet · by event time</text></g>
+        <g class="sd-cache" transform="translate(380 266)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Online store</text><text class="sd-ts" x="70" y="40">Redis · p99 &lt; 10 ms</text></g>
+        <path class="sd-arrow" d="M156 70 H196"/>
+        <path class="sd-arrow" d="M156 186 H266 V96"/>
+        <path class="sd-arrow" d="M336 70 H380"/>
+        <path class="sd-arrow" d="M316 96 V292 H380"/>
+        <text class="sd-elabel start" x="322" y="240">materialise latest</text>
+      </g>
+      <g data-step="2">
+        <g class="sd-svc" transform="translate(560 160)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Orchestrator</text><text class="sd-ts" x="70" y="40">Argo / Flyte DAGs</text></g>
+        <g class="sd-svc" transform="translate(560 44)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">GPU training</text><text class="sd-ts" x="70" y="40">K8s + Kueue · 512 H100</text></g>
+        <path class="sd-arrow" d="M630 160 V96"/>
+        <text class="sd-elabel start" x="636" y="132">launch job</text>
+        <path class="sd-arrow" d="M520 70 H560"/>
+        <text class="sd-elabel mid" x="540" y="120">as-of join</text>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc" transform="translate(744 44)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">MLflow</text><text class="sd-ts" x="60" y="40">runs · registry</text></g>
+        <path class="sd-arrow" d="M700 70 H744"/>
+        <text class="sd-elabel mid" x="722" y="38">log, register</text>
+      </g>
+      <g data-step="4">
+        <g class="sd-client" transform="translate(744 266)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Product app</text><text class="sd-ts" x="60" y="40">ranking request</text></g>
+        <g class="sd-svc focal" transform="translate(560 266)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Model serving</text><text class="sd-ts" x="70" y="40">KServe · canary split</text></g>
+        <path class="sd-arrow focal" d="M744 284 H700"/>
+        <path class="sd-arrow focal" d="M560 292 H520"/>
+        <path class="sd-arrow reply" d="M700 304 H744"/>
+        <path class="sd-arrow async" d="M804 96 V236 H630 V266"/>
+        <text class="sd-elabel mid" x="740" y="230">deploy @champion</text>
+        <g class="sd-num" transform="translate(722 270)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(540 278)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(722 320)"><circle r="9"/><text>3</text></g>
+      </g>
+      <g data-step="5">
+        <g class="sd-queue" transform="translate(560 384)"><rect width="140" height="44" rx="6"/><line x1="112" y1="8" x2="112" y2="36"/><line x1="122" y1="8" x2="122" y2="36"/><line x1="132" y1="8" x2="132" y2="36"/><text class="sd-t" x="56" y="20">Prediction log</text><text class="sd-ts" x="56" y="35">Kafka</text></g>
+        <g class="sd-svc" transform="translate(744 380)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Monitor</text><text class="sd-ts" x="60" y="40">PSI · live AUC</text></g>
+        <path class="sd-arrow async" d="M630 318 V384"/>
+        <path class="sd-arrow async" d="M700 406 H744"/>
+        <path class="sd-arrow async" d="M804 432 V448 H540 V186 H560"/>
+        <text class="sd-elabel mid" x="672" y="444">retrain trigger</text>
+        <g class="sd-num" transform="translate(616 352)"><circle r="9"/><text>4</text></g>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Feature store"><b>Feature store.</b> Feature pipelines read the lake (batch, Spark) and Kafka (streaming, Flink). They append every value to the offline store with its event time, and materialise the latest value per entity into Redis.</li>
+      <li data-title="Training"><b>Training.</b> The orchestrator runs a DAG: build the training set with a point-in-time join, then launch a gang-scheduled GPU job through Kueue on Kubernetes.</li>
+      <li data-title="Tracking and registry"><b>Tracking and registry.</b> The job logs parameters, metrics, commit and data snapshot to MLflow. If the offline eval passes, it registers an immutable model version.</li>
+      <li data-title="Serving"><b>Serving.</b> (1) The app asks for a score. (2) Serving reads features from Redis with the same feature definitions. (3) It returns the score. The registry moves the <code>champion</code> alias, and serving loads the new version behind a canary split.</li>
+      <li data-title="Monitor and retrain"><b>Monitor and retrain.</b> (4) Serving logs every prediction with its features to Kafka. The monitor computes drift and, once labels arrive, live quality. A breach triggers the orchestrator to retrain.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / reply</li><li><i class="focal"></i>hot path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Let me walk one online prediction. The app sends a request with a user id and 200 candidate items. Serving fetches the user's features from Redis in one round trip, about 1-2 ms. Item features change slowly, so serving caches them in process.</p>
+      <p>Then the model scores all 200 items in one batch. At 50,000 requests a second, that's 10 million item scores a second. That is mostly CPU or a few small GPUs, depending on the model.</p>
+      <p class="stage">I point at the dashed arrows.</p>
+      <p>Everything dashed is asynchronous. If Kafka is slow, predictions still go out. If the monitor is down, we lose alerts for a while, but not traffic.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Walking one prediction proves the online path works before you go deep on training.</li>
+        <li><b>Draw now</b>Two halves of the board: offline world on top, online world below. The feature store bridges them.</li>
+        <li><b>Seniority signal</b>Logging features at prediction time. It gives you training data that matches serving exactly.</li>
+        <li><b>Common mistake</b>Leaving the loop open: no prediction log, no monitor, no way to know the model went stale.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>I see three deep dives: <strong>train/serve skew</strong>, <strong>GPU scheduling</strong>, and <strong>safe deploys with drift-driven retraining</strong>. Which first? <span class="stage">If no preference, start with skew.</span></p>
+      <h3>Deep dive A: no skew, no leakage</h3>
+      <p>Skew has two causes. First, two code paths: Spark computes a feature one way, and the serving team rewrites it in Java another way. Second, time travel: a training row sees a feature value from after the label happened.</p>
+      <p>The fix for the first is one declarative feature definition, compiled to both a batch job and a stream job. Tools like Feast work this way <span class="nd">only if you can explain it in 2 sentences</span>.</p>
+      <p>The fix for the second is a <strong>point-in-time join</strong>. For each label at time <i>t</i>, I take the last feature value written at or before <i>t</i>. Never the current value.</p>
+      <p>Example: a user clicked at 10:00. Their 7-day spend was $10 then, and $99 by evening. Training must see $10. If it sees $99, the model learns from the future and looks great offline, then fails live.</p>
+      <p>A third guard is cheap: <strong>log the features at serving time</strong> and train on those logs. Then serving and training see identical bytes. The cost is storage and a few weeks of waiting for new features to collect history.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-30</span></p>
+      <ul>
+        <li><b>Why say this</b>Label leakage is the classic ML production bug. A concrete $10 vs $99 example lands better than theory.</li>
+        <li><b>Draw now</b>A time line with label at t and three feature writes; circle the one before t.</li>
+        <li><b>Seniority signal</b>Adding a staleness limit: a feature older than its TTL counts as missing, in training and serving alike.</li>
+        <li><b>Common mistake</b>Joining labels to "the current feature table". That is exactly the leak.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: keeping 512 GPUs busy and fair</h3>
+      <p>Three job types share the cluster: big multi-node training, small experiments, and batch inference. They need different rules.</p>
+      <ol>
+        <li><strong>Gang scheduling.</strong> A 64-GPU job needs all 64 at once. If it gets 40 and waits, those 40 sit idle. Kueue or Volcano admit a job only when the whole gang fits.</li>
+        <li><strong>Quotas with borrowing.</strong> Each team gets a guaranteed share. Idle share can be borrowed by others. When the owner returns, borrowed jobs are preempted.</li>
+        <li><strong>Priority tiers.</strong> Production retraining beats experiments, and experiments beat backfills. Preemptible jobs must checkpoint, so preemption costs minutes, not days.</li>
+        <li><strong>Topology.</strong> Multi-node jobs are placed on nodes in the same network block, because all-reduce traffic over a slow hop can halve throughput.</li>
+      </ol>
+      <p>Failures are normal at this size. One published large run saw an interruption about every 3 hours on 16,000 GPUs. Scaled to 512, I expect one every few days. So long jobs checkpoint every 30 minutes, asynchronously: copy to local NVMe in seconds, then upload in the background.</p>
+      <p>I'll run this on Kubernetes, not Slurm. It costs some HPC polish. It buys one cluster for training, pipelines and serving, with one set of tools.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 30-34</span></p>
+      <ul>
+        <li><b>Why say this</b>The $1 M/month figure from the estimate pays off here: utilisation is the cost lever.</li>
+        <li><b>Draw now</b>A grid of 64 nodes, colour three team quotas, mark one borrowed block.</li>
+        <li><b>Seniority signal</b>Gang scheduling plus "preemptible means must checkpoint". These two together make borrowing safe.</li>
+        <li><b>Also mention</b>Sharded training (FSDP) <span class="nd">only if you can explain it in 2 sentences</span>: it splits weights, gradients and optimizer state across GPUs, so each GPU holds a slice.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: safe deploys, drift and retraining</h3>
+      <p>A new model passes four gates, in order:</p>
+      <ol>
+        <li><strong>Offline gate.</strong> It must beat the champion on a fixed holdout set, and on key slices like new users and each country.</li>
+        <li><strong>Shadow.</strong> It gets a copy of live traffic, but its answers are thrown away. This catches latency, errors and feature bugs with zero user risk.</li>
+        <li><strong>Canary.</strong> 1%, then 5, 25 and 100%, with a sticky hash on user id. At each stage I check guardrails: p99 latency, error rate, and a business metric like click-through.</li>
+        <li><strong>Rollback.</strong> Any breach moves the alias back. That's one row update, done in seconds.</li>
+      </ol>
+      <p>For drift I watch inputs and outputs. For each feature I compute <strong>PSI</strong>, the population stability index, comparing today's distribution with training. Rule of thumb: under 0.1 is stable, over 0.2 is a real shift.</p>
+      <p>Drift is an early warning, because labels can take days. Clicks arrive in minutes, but fraud labels can take 30 days. When labels arrive, I measure live quality directly.</p>
+      <p>Retraining triggers are a schedule, a drift breach, or a quality drop. Here is the core logic I'd write first.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard version: <code>drift_trigger.py</code> · write this first · runnable: <code>python3 drift_trigger.py</code></figcaption>
+        <pre><code>import math
+
+
+def psi(expected: list[float], actual: list[float], bins: int = 10) -&gt; float:
+    """Population stability index: how far today's feature values moved from training."""
+    lo, hi = min(expected), max(expected)
+    edges = [lo + (hi - lo) * i / bins for i in range(1, bins)]
+
+    def dist(xs: list[float]) -&gt; list[float]:
+        counts = [0] * bins
+        for x in xs:
+            counts[sum(x &gt; e for e in edges)] += 1
+        return [max(c / len(xs), 1e-4) for c in counts]   # floor avoids log(0)
+
+    e, a = dist(expected), dist(actual)
+    return sum((ai - ei) * math.log(ai / ei) for ei, ai in zip(e, a))
+
+
+def retrain_reason(psi_by_feature: dict[str, float], live_auc: float,
+                   base_auc: float, days_since_train: int) -&gt; str | None:
+    if base_auc - live_auc &gt; 0.02:
+        return "quality drop"                 # labels say the model got worse
+    if max(psi_by_feature.values(), default=0.0) &gt; 0.2:
+        return "drift"                        # inputs moved; labels may be late
+    if days_since_train &gt;= 7:
+        return "schedule"
+    return None
+
+
+if __name__ == "__main__":
+    train, shifted = [i / 100 for i in range(100)], [i / 100 + 0.3 for i in range(100)]
+    assert psi(train, train) &lt; 1e-9 and psi(train, shifted) &gt; 0.2
+    print(retrain_reason({"price": psi(train, shifted)}, 0.80, 0.81, 2))   # drift</code></pre>
+      </figure>
+      <details class="more wb-full">
+        <summary>Full runnable file: point-in-time join, PSI, registry with aliases, canary controller (206 lines)</summary>
+        <figure class="sd-code" data-lang="python" data-collapse="60">
+          <figcaption>ml_platform.py · runnable: <code>python3 ml_platform.py</code></figcaption>
+          <pre><code>"""ML platform core, standard library only: point-in-time feature joins, drift (PSI),
+a model registry with aliases and lineage, and a canary controller that promotes or
+rolls back on guardrail metrics. Run: python3 ml_platform.py"""
+from __future__ import annotations
+
+import bisect
+import hashlib
+import math
+import random
+import threading
+from dataclasses import dataclass, field
+from enum import Enum
+
+
+# ---------- 1. Feature store: point-in-time ("as of") join ----------
+class FeatureLog:
+    """Offline store for one feature: every (entity, timestamp, value) ever written.
+    Training must read the value as it was at the label's time, never a later one."""
+
+    def __init__(self) -&gt; None:
+        self._ts: dict[str, list[float]] = {}
+        self._vals: dict[str, list[float]] = {}
+
+    def write(self, entity: str, ts: float, value: float) -&gt; None:
+        ts_list = self._ts.setdefault(entity, [])
+        vals = self._vals.setdefault(entity, [])
+        i = bisect.bisect_right(ts_list, ts)
+        ts_list.insert(i, ts)
+        vals.insert(i, value)
+
+    def as_of(self, entity: str, ts: float, max_age: float | None = None) -&gt; float | None:
+        ts_list = self._ts.get(entity, [])
+        i = bisect.bisect_right(ts_list, ts) - 1          # last write at or before ts
+        if i &lt; 0:
+            return None
+        if max_age is not None and ts - ts_list[i] &gt; max_age:
+            return None                                   # too stale: treat as missing
+        return self._vals[entity][i]
+
+
+def build_training_rows(labels: list[tuple[str, float, int]],
+                        features: dict[str, FeatureLog]) -&gt; list[dict]:
+    rows = []
+    for entity, ts, label in labels:
+        row = {name: log.as_of(entity, ts) for name, log in features.items()}
+        row["label"] = label
+        rows.append(row)
+    return rows
+
+
+# ---------- 2. Drift: population stability index ----------
+def psi(expected: list[float], actual: list[float], bins: int = 10) -&gt; float:
+    lo, hi = min(expected), max(expected)
+    edges = [lo + (hi - lo) * i / bins for i in range(1, bins)]
+
+    def dist(xs: list[float]) -&gt; list[float]:
+        counts = [0] * bins
+        for x in xs:
+            counts[bisect.bisect_left(edges, x)] += 1
+        return [max(c / len(xs), 1e-4) for c in counts]
+
+    e, a = dist(expected), dist(actual)
+    return sum((ai - ei) * math.log(ai / ei) for ei, ai in zip(e, a))
+
+
+# ---------- 3. Model registry: immutable versions, movable aliases ----------
+@dataclass(frozen=True)
+class ModelVersion:
+    name: str
+    version: int
+    artifact_uri: str            # object store path of the weights
+    data_snapshot: str           # e.g. an Iceberg snapshot id: reproducible training data
+    code_commit: str
+    metrics: dict[str, float]
+
+
+class RegistryError(Exception):
+    pass
+
+
+class ModelRegistry:
+    def __init__(self) -&gt; None:
+        self._versions: dict[str, list[ModelVersion]] = {}
+        self._aliases: dict[tuple[str, str], int] = {}
+        self._lock = threading.Lock()
+        self.audit: list[str] = []
+
+    def register(self, name: str, **kw) -&gt; ModelVersion:
+        with self._lock:
+            versions = self._versions.setdefault(name, [])
+            mv = ModelVersion(name, len(versions) + 1, **kw)
+            versions.append(mv)
+            self.audit.append(f"register {name} v{mv.version}")
+            return mv
+
+    def get(self, name: str, alias: str) -&gt; ModelVersion:
+        with self._lock:
+            v = self._aliases.get((name, alias))
+            if v is None:
+                raise RegistryError(f"no alias {alias!r} for {name}")
+            return self._versions[name][v - 1]
+
+    def set_alias(self, name: str, alias: str, version: int, min_auc: float = 0.0) -&gt; None:
+        with self._lock:
+            mv = self._versions[name][version - 1]
+            if alias == "champion" and mv.metrics.get("auc", 0.0) &lt; min_auc:
+                raise RegistryError(f"v{version} auc below gate {min_auc}")
+            self._aliases[(name, alias)] = version
+            self.audit.append(f"alias {name}@{alias} -&gt; v{version}")
+
+
+# ---------- 4. Canary controller ----------
+class CanaryState(Enum):
+    RUNNING = "running"
+    PROMOTED = "promoted"
+    ROLLED_BACK = "rolled_back"
+
+
+@dataclass
+class Canary:
+    registry: ModelRegistry
+    name: str
+    stages: tuple[int, ...] = (1, 5, 25, 100)        # percent of traffic
+    max_latency_ratio: float = 1.2                    # p99 may grow at most 20%
+    max_ctr_drop: float = 0.01                        # business guardrail, absolute
+    stage: int = 0
+    state: CanaryState = CanaryState.RUNNING
+    log: list[str] = field(default_factory=list)
+
+    @property
+    def percent(self) -&gt; int:
+        return self.stages[self.stage]
+
+    def route(self, request_id: str) -&gt; str:
+        """Sticky split: the same request id always lands on the same side."""
+        bucket = hashlib.sha256(request_id.encode()).digest()[0] * 100 // 256
+        return "challenger" if bucket &lt; self.percent else "champion"
+
+    def evaluate(self, champ: dict[str, float], chall: dict[str, float]) -&gt; CanaryState:
+        if self.state is not CanaryState.RUNNING:
+            return self.state
+        bad_latency = chall["p99_ms"] &gt; champ["p99_ms"] * self.max_latency_ratio
+        bad_ctr = champ["ctr"] - chall["ctr"] &gt; self.max_ctr_drop
+        if bad_latency or bad_ctr or chall["error_rate"] &gt; 2 * champ["error_rate"] + 0.001:
+            self.state = CanaryState.ROLLED_BACK
+            self.log.append(f"rollback at {self.percent}%")
+            return self.state
+        if self.stage == len(self.stages) - 1:
+            v = self.registry.get(self.name, "challenger").version
+            self.registry.set_alias(self.name, "champion", v)
+            self.state = CanaryState.PROMOTED
+            self.log.append("promoted")
+        else:
+            self.stage += 1
+            self.log.append(f"advance to {self.percent}%")
+        return self.state
+
+
+if __name__ == "__main__":
+    # 1. point-in-time join: the label at t=150 must see the value written at t=100, not t=200
+    spend = FeatureLog()
+    spend.write("u1", 100.0, 10.0)
+    spend.write("u1", 200.0, 99.0)
+    rows = build_training_rows([("u1", 150.0, 1), ("u1", 250.0, 0)], {"spend_7d": spend})
+    assert rows[0]["spend_7d"] == 10.0 and rows[1]["spend_7d"] == 99.0
+    assert spend.as_of("u1", 50.0) is None and spend.as_of("u1", 400.0, max_age=60) is None
+
+    # 2. drift
+    rng = random.Random(7)
+    train = [rng.gauss(0, 1) for _ in range(5000)]
+    same = [rng.gauss(0, 1) for _ in range(5000)]
+    moved = [rng.gauss(0.5, 1) for _ in range(5000)]
+    assert psi(train, same) &lt; 0.1 &lt; 0.2 &lt; psi(train, moved)
+
+    # 3. registry
+    reg = ModelRegistry()
+    v1 = reg.register("ranker", artifact_uri="s3://models/ranker/1", data_snapshot="snap-41",
+                      code_commit="a1b2c3", metrics={"auc": 0.80})
+    v2 = reg.register("ranker", artifact_uri="s3://models/ranker/2", data_snapshot="snap-42",
+                      code_commit="d4e5f6", metrics={"auc": 0.81})
+    reg.set_alias("ranker", "champion", v1.version)
+    reg.set_alias("ranker", "challenger", v2.version)
+    try:
+        reg.set_alias("ranker", "champion", v1.version, min_auc=0.9)
+        raise AssertionError("gate should block")
+    except RegistryError:
+        pass
+
+    # 4. canary: healthy metrics walk 1 -&gt; 5 -&gt; 25 -&gt; 100 -&gt; promoted
+    c = Canary(reg, "ranker")
+    share = sum(c.route(f"req-{i}") == "challenger" for i in range(10_000)) / 10_000
+    assert 0.005 &lt; share &lt; 0.02
+    champ = {"p99_ms": 40.0, "ctr": 0.050, "error_rate": 0.001}
+    good = {"p99_ms": 42.0, "ctr": 0.052, "error_rate": 0.001}
+    while c.evaluate(champ, good) is CanaryState.RUNNING:
+        pass
+    assert c.state is CanaryState.PROMOTED and reg.get("ranker", "champion").version == 2
+
+    # a slow challenger is rolled back at the first stage
+    v3 = reg.register("ranker", artifact_uri="s3://models/ranker/3", data_snapshot="snap-43",
+                      code_commit="0a0b0c", metrics={"auc": 0.82})
+    reg.set_alias("ranker", "challenger", v3.version)
+    c2 = Canary(reg, "ranker")
+    assert c2.evaluate(champ, {"p99_ms": 60.0, "ctr": 0.05, "error_rate": 0.001}) is CanaryState.ROLLED_BACK
+    assert reg.get("ranker", "champion").version == 2
+    print("ok:", c.log, c2.log)</code></pre>
+        </figure>
+      </details>
+      <p>One rule I hold firm: a retrained model goes through the same gates as a human-made one. Auto-retrain is fine. Auto-promote without gates is how a poisoned data day reaches every user.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 34-38</span></p>
+      <ul>
+        <li><b>Why say this</b>Deploying a model is deploying code that you can't read. Gates, shadow and canary are the same ideas as normal CD.</li>
+        <li><b>Draw now</b>Four boxes in a row: offline gate, shadow, canary, 100%. A back arrow labelled "alias".</li>
+        <li><b>Seniority signal</b>Saying drift is a proxy and live labels are the truth, and naming the label delay.</li>
+        <li><b>Common mistake</b>Retraining every night with automatic promotion and no canary.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>What breaks, worst first.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Online store down</th><td>Serving has no features</td><td>Redis replicas with failover; serve with default feature values and a flag; fall back to a simpler model</td></tr>
+            <tr><th scope="row">Stream pipeline lags</th><td>Online features go stale; skew grows</td><td>Freshness SLO per feature, alert on lag, TTL makes very stale values count as missing</td></tr>
+            <tr><th scope="row">Node dies mid-training</th><td>Up to 30 min of work lost</td><td>Async checkpoints, automatic restart of the gang, a spare node pool</td></tr>
+            <tr><th scope="row">Bad data day</th><td>Retrained model learns garbage</td><td>Data validation before training (row counts, null rates, ranges); same promotion gates as always</td></tr>
+            <tr><th scope="row">Cluster fills with experiments</th><td>Production retrain waits</td><td>Priority tiers; production jobs preempt borrowed capacity</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs I made on purpose. <strong>Kubernetes over Slurm</strong>: one stack, less HPC tuning. <strong>Logging features at serve time</strong>: more storage, but zero skew. <strong>Slow canary</strong>: a full rollout takes hours, but a bad model reaches 1% of users, not all.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>Raising "bad data day" yourself shows you have run retraining in production.</li>
+        <li><b>Common mistake</b>Only infrastructure failures. In ML, data failures are more common.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up. One feature definition feeds an offline and an online store, and point-in-time joins stop leakage. Training runs as DAGs on a shared GPU cluster with gang scheduling, quotas and checkpoints. Every model version is immutable and reproducible. Deploys go through gates, shadow and canary, with alias rollback in seconds. Monitors close the loop and trigger retraining.</p>
+      <p>Next I'd add a cost dashboard per team, GPU-hours per run, and an LLM fine-tuning path that reuses the same registry and gates.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>The recap walks the same life cycle as the diagram, so it is easy to remember.</li>
+        <li><b>If short on time</b>Say the spine lines 5, 6, 11 and 12 only.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== PUSH BACK ===================== -->
+<section class="sd-sec" id="push-back" aria-labelledby="h-push">
+  <div class="sd-sec-head"><span class="sd-label">Defend the design</span><h2 id="h-push">They push back</h2><p>Three challenges to the main choices. Reply in two sentences, then stop.</p></div>
+  <ul class="sd-push">
+    <li><p class="pq">"Why not just compute features inside the serving service?"</p><p class="pa">Then training uses Spark code and serving uses different code, and they drift apart: that is train/serve skew. One definition compiled to both paths, plus point-in-time joins, removes the most common production ML bug.</p></li>
+    <li><p class="pq">"Why not just use Slurm for the GPUs? It is built for this."</p><p class="pa">Slurm is excellent for large training runs, and a pretraining team could use it. We also run pipelines and serving, so one Kubernetes cluster with Kueue for gang scheduling and quotas costs less to operate.</p></li>
+    <li><p class="pq">"Why not just auto-deploy every retrained model? Canaries are slow."</p><p class="pa">A retrained model is only as good as the data it saw, and a bad data day produces a confident bad model. Auto-retrain is fine, but promotion goes through the same gates and canary, which takes hours, not days.</p></li>
+  </ul>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How do you make a training run reproducible a year later?</summary><div class="ans"><p>I pin three things: the code commit, the container image digest, and the data snapshot id from Iceberg time travel. Random seeds go in the run parameters. GPU kernels are not always bit-exact, so I promise "same metrics within noise", not identical weights.</p></div></details>
+    <details><summary>Labels arrive 30 days late. How do you monitor quality?</summary><div class="ans"><p>I use proxies until labels arrive: input drift with PSI, prediction drift, and early signals like chargeback requests. When labels land, I compute the real metric per cohort by prediction date. Retraining waits for enough labelled data, otherwise it trains on a biased slice.</p></div></details>
+    <details><summary>How do you serve 500 models without 500 clusters?</summary><div class="ans"><p>Most models are small, so I pack many per pod with a multi-model server like Triton, and load them on demand with an LRU. Only the few big or hot models get dedicated replicas. Autoscaling is per model on request rate, with scale to zero for rarely used ones.</p></div></details>
+    <details><summary>How does an LLM fine-tune fit this platform?</summary><div class="ans"><p>Same path, different job. A LoRA fine-tune of an 8 B model is a few GPU-hours, registered as an adapter version on top of a base model version. Evaluation uses an eval set and an LLM judge instead of AUC, and serving loads adapters into a shared engine like vLLM.</p></div></details>
+    <details><summary>What is shadow traffic, and what can it not catch?</summary><div class="ans"><p>Shadow sends a copy of real requests to the new model and drops its answers. It catches latency, crashes and feature bugs with no user risk. It cannot measure user behaviour, like clicks, because users never see its output; that needs the canary.</p></div></details>
+    <details><summary>How do you stop one team from taking the whole cluster?</summary><div class="ans"><p>Each team has a guaranteed quota in Kueue. Anything above it is borrowed, marked preemptible, and taken back when the owner needs it. A monthly GPU-hours report per team makes the cost visible, which changes behaviour more than rules.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We'll use MLflow, Kubeflow and Feast."</p><p class="yes">"One feature definition for both stores, point-in-time joins for training, and an immutable registry with movable aliases. Then I pick tools for each."</p></li>
+    <li><p class="no">"We retrain the model every night automatically."</p><p class="yes">"We retrain on a schedule or on drift, and every new version passes an offline gate, shadow and a 1-5-25-100% canary."</p></li>
+    <li><p class="no">"Kubernetes will schedule the GPUs."</p><p class="yes">"Kueue gang-schedules multi-GPU jobs, with team quotas and borrowing; preemptible jobs checkpoint every 30 minutes."</p></li>
+    <li><p class="no">"We'll monitor the model for accuracy."</p><p class="yes">"PSI on inputs as an early warning, because labels lag; live AUC per cohort once labels arrive."</p></li>
+    <li><p class="no">"Rollback means redeploying the old model."</p><p class="yes">"Rollback moves the champion alias back to the previous version: one row update, done in seconds."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>The main risk is train/serve skew, so one feature definition feeds both an offline and a 240 GB online store.</li>
+      <li>Training rows use point-in-time joins, so no label ever sees a feature from its future.</li>
+      <li>512 H100s cost about $1 M a month, so Kueue gang-schedules jobs with quotas, borrowing and preemption.</li>
+      <li>Model versions are immutable with data snapshot and commit; aliases move, so rollback takes seconds.</li>
+      <li>Deploys go offline gate, shadow, then canary 1-5-25-100%; PSI and live metrics trigger retraining through the same gates.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="recommendation-system.html"><small>← Previous</small><span class="title">Design a recommendation system</span></a>
+  <a class="next" href="llm-evals-observability.html"><small>Next →</small><span class="title">Design LLM evaluation and observability</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

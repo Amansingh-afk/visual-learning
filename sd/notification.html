@@ -1,0 +1,732 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notification system · System design</title>
+<meta name="description" content="Design a notification system for push, SMS and email, answered as you would say it in a 45-minute system design interview: requirements, estimates, API, schema, queues, retries, deduplication, preferences and trade-offs.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Notification system</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · HLD question 5 of 16</p>
+  <h1>Design a notification system</h1>
+  <p class="big-idea">The sending is easy; the system is everything around it: <em>queues that keep one-time codes ahead of marketing blasts, retries that never send a message twice, and respect for each user's preferences</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: mid to senior</span><span>Uses: <a href="messaging.html">message queues</a>, <a href="reliability.html">retries and backoff</a>, <a href="distributed-transactions.html">idempotency</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a notification service that other teams use to send push notifications, SMS and email to our users. It should handle both one-off messages, like login codes, and campaigns to millions of users.</p>
+    <p class="sd-q-meta">Very common. The trap is drawing "service → queue → APNs" and stopping there.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you design for at-least-once delivery with deduplication, so retries never spam a user with the same code twice?</li>
+      <li>Can you isolate priorities, so a 10-million-user campaign can't delay a password-reset code?</li>
+      <li>Do you handle the real-world edges: third-party rate limits and outages, invalid device tokens, opt-outs, quiet hours, delivery tracking?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before I draw anything, let me separate the kinds of notifications, because they have very different needs.</p>
+      <ul class="req">
+        <li><b>F1</b> Internal services send a notification to a user by <strong>template and parameters</strong>, on one or more channels: push (iOS and Android), SMS, email.</li>
+        <li><b>F2</b> Two priorities: <strong>transactional</strong> (login codes, receipts, "your driver is here") and <strong>marketing</strong> (campaigns to a user segment).</li>
+        <li><b>F3</b> Users control preferences per channel and category, with quiet hours in their own time zone.</li>
+        <li><b>F4</b> Scheduled sends, and delivery tracking: queued, sent, delivered, opened.</li>
+        <li class="out"><b>—</b> Out of scope: the in-app notification inbox UI and the campaign authoring tool. I'll treat a campaign as "this template to this segment at this time".</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> Scale: <strong>500 million notifications a day</strong>: about 400 M push, 80 M email, 20 M SMS. Campaigns make peaks about 5 times the average.</li>
+        <li><b>N2</b> Transactional latency: <strong>under 5 seconds</strong> from API call to the provider at p99. Marketing can take minutes.</li>
+        <li><b>N3</b> <span class="hl">No lost transactional messages and no duplicates</span>: a user must not get the same login code three times.</li>
+        <li><b>N4</b> Survive provider outages and respect provider rate limits.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Transactional vs marketing is the split the whole design rests on. Get the interviewer to confirm it.</li>
+        <li><b>Draw now</b>Two columns, plus a small 2 × 3 grid: priorities × channels.</li>
+        <li><b>Seniority signal</b>Naming duplicates as a correctness problem, not just lost messages.</li>
+        <li><b>Common mistake</b>Designing the sending pipeline but forgetting preferences and opt-out, which are legal requirements for marketing.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Quick numbers to size the queues and the store.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>One day = 86,400 s. Peak = 5 × average (campaigns). Log record ≈ 1 KB. 300 M users with 2 devices each, ≈ 200 B per device token row.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Notifications, average</td><td>500 M ÷ 86,400</td><td>≈ 5,800 /s</td></tr>
+            <tr><td>Notifications, peak</td><td>5,787 × 5</td><td>≈ 29,000 /s</td></tr>
+            <tr><td>By channel, average</td><td>400 M, 80 M, 20 M ÷ 86,400</td><td>4,630 · 926 · 231 /s</td></tr>
+            <tr><td>One campaign, unshaped</td><td>10 M users in 10 min</td><td>≈ 16,700 /s</td></tr>
+            <tr><td>One campaign, shaped</td><td>10 M ÷ 5,000 /s</td><td>≈ 33 min</td></tr>
+            <tr><td>Kafka throughput, peak</td><td>28,935 × 1 KB</td><td>≈ 29 MB/s</td></tr>
+            <tr><td>Notification log per day</td><td>500 M × 1 KB</td><td>500 GB</td></tr>
+            <tr class="total"><td>Log, 90 days × 3 replicas</td><td>500 GB × 90 × 3</td><td>135 TB</td></tr>
+            <tr><td>Device tokens</td><td>300 M × 2 × 200 B</td><td>120 GB</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>What this tells me: 29,000 a second and 29 MB/s is modest for Kafka, so the pipeline itself isn't the hard part. A single campaign sent as fast as possible would be more than half of peak load, so <strong>campaigns must be isolated</strong> from transactional traffic and rate-shaped: at 5,000 a second, 10 million users take about 33 minutes. The log is 135 TB over 90 days, write-heavy and read by id, which suits Cassandra with a TTL. And SMS is the smallest channel but costs real money per message, so a duplicate SMS is a cost bug, not just an annoyance.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>"An unshaped campaign is half the peak" justifies separate topics and a campaign rate limit with one number.</li>
+        <li><b>Draw now</b>The table; circle 29,000/s and "campaign: 16,700/s unshaped, shaped to 5,000/s".</li>
+        <li><b>Seniority signal</b>Mentioning cost per SMS as a design input.</li>
+        <li><b>Common mistake</b>Using 1 billion users × 10 a day without checking it against the stated scale.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The API contract</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>One send endpoint that's <strong>asynchronous</strong>: it validates, records and enqueues, then returns <code>202 Accepted</code>. Callers never wait for Apple or an SMS gateway. The caller must send an idempotency key.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>Notification API</figcaption>
+        <pre><code>POST /v1/notifications
+Authorization: Bearer &lt;service token&gt;
+Idempotency-Key: order-81723-shipped
+{ "user_id": "u_42", "template": "order_shipped", "params": { "order": "81723" },
+  "channels": ["push", "email"], "priority": "transactional", "send_at": null }
+
+HTTP/1.1 202 Accepted
+{ "notification_id": "ntf_7Hq2", "status": "queued" }
+
+POST /v1/campaigns                         // marketing: a template to a segment
+{ "segment_id": "lapsed_30d_in", "template": "winback_nov", "channels": ["push"],
+  "send_at": "2026-11-28T10:00:00", "local_time": true, "rate_limit_per_s": 5000 }
+
+GET  /v1/notifications/ntf_7Hq2            // per-channel status: sent, delivered, opened
+PUT  /v1/users/u_42/preferences            // { "marketing": {"push": false}, "quiet_hours": ["22:00","08:00"] }</code></pre>
+      </figure>
+      <p>Errors: <code>400</code> for an unknown template or missing parameter, <code>409</code> with the original id when an idempotency key is reused with a different body, <code>429</code> if a calling service exceeds its own quota. The <code>local_time</code> flag means "10:00 in each user's time zone", which turns one campaign into 24 or more waves.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>202 + idempotency key is the contract that makes everything downstream retry-safe.</li>
+        <li><b>Seniority signal</b>Templates owned by the platform, not free text from callers: consistent branding, localisation, and no injection.</li>
+        <li><b>Common mistake</b>A synchronous API that waits for the provider: one slow provider stalls every caller.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Schema and the choice of store</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Three kinds of data. <strong>Preferences, device tokens and templates</strong> are small and relational: Postgres, cached in Redis. <strong>The notification log</strong> is huge, append-heavy and read by id or by user: Cassandra with a 90-day TTL.</p>
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>Schema (Postgres for config, Cassandra-style table for the log)</figcaption>
+        <pre><code>CREATE TABLE device_tokens (
+  user_id     BIGINT NOT NULL,
+  token       TEXT   NOT NULL,             -- APNs / FCM registration token
+  platform    TEXT   NOT NULL,             -- ios | android | web
+  app_version TEXT,
+  last_seen   TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (user_id, token)
+);
+
+CREATE TABLE preferences (
+  user_id     BIGINT NOT NULL,
+  category    TEXT   NOT NULL,             -- transactional | marketing | social
+  channel     TEXT   NOT NULL,             -- push | sms | email
+  enabled     BOOLEAN NOT NULL,
+  PRIMARY KEY (user_id, category, channel)
+);  -- plus users.timezone and quiet hours
+
+-- Cassandra: partition by notification id; a second table by (user_id, day) for history
+CREATE TABLE notifications (
+  notification_id TEXT PRIMARY KEY,
+  user_id         BIGINT,
+  template        TEXT,
+  channel_status  TEXT,                    -- JSON: {"push":"delivered","email":"sent"}
+  created_at      TIMESTAMP
+);  -- WITH default_time_to_live = 7776000 (90 days)</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>Two stores for two access patterns, each justified in one line.</li>
+        <li><b>Draw now</b>Three small tables: tokens, prefs, log.</li>
+        <li><b>Seniority signal</b><code>last_seen</code> on tokens: you plan to clean up stale devices.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>I'll draw it as a pipeline of stages joined by Kafka topics, so each stage scales and fails on its own.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Notification system: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 450" role="img" aria-label="Product services call the notification API, which records the request in the notification log and publishes it to a Kafka requests topic. A router reads preferences and device tokens, renders templates and publishes to per-channel, per-priority topics. Push, email and SMS workers consume those topics and call APNs and FCM, an email provider and an SMS gateway. A scheduler handles delayed sends, failures go to retry topics and a dead-letter queue, and a status service records delivery webhooks.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 150)"><rect width="128" height="52" rx="6"/><text class="sd-t" x="64" y="23">Product services</text><text class="sd-ts" x="64" y="40">orders · auth · growth</text></g>
+        <g class="sd-svc" transform="translate(184 150)"><rect width="136" height="52" rx="6"/><text class="sd-t" x="68" y="23">Notification API</text><text class="sd-ts" x="68" y="40">validate · idempotency</text></g>
+        <g class="sd-store" transform="translate(184 262)"><path d="M0 10 V60 A68 10 0 0 0 136 60 V10"/><ellipse cx="68" cy="10" rx="68" ry="10"/><text class="sd-t" x="68" y="40">Notification log</text><text class="sd-ts" x="68" y="56">Cassandra · 90 d</text></g>
+        <g class="sd-queue" transform="translate(360 154)"><rect width="128" height="44" rx="6"/><line x1="100" y1="8" x2="100" y2="36"/><line x1="110" y1="8" x2="110" y2="36"/><line x1="120" y1="8" x2="120" y2="36"/><text class="sd-t" x="50" y="20">Kafka</text><text class="sd-ts" x="50" y="35">requests</text></g>
+        <path class="sd-arrow focal" d="M144 176 H184"/>
+        <path class="sd-arrow" d="M252 202 V262"/>
+        <text class="sd-elabel start" x="260" y="236">queued</text>
+        <path class="sd-arrow focal" d="M320 176 H360"/>
+        <g class="sd-num" transform="translate(164 176)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(340 176)"><circle r="9"/><text>2</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-svc" transform="translate(528 150)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Router</text><text class="sd-ts" x="70" y="40">prefs · tokens · render</text></g>
+        <g class="sd-cache" transform="translate(528 40)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Prefs + tokens</text><text class="sd-ts" x="70" y="40">Redis ← Postgres</text></g>
+        <g class="sd-queue" transform="translate(712 150)"><rect width="152" height="52" rx="6"/><line x1="124" y1="10" x2="124" y2="42"/><line x1="134" y1="10" x2="134" y2="42"/><line x1="144" y1="10" x2="144" y2="42"/><text class="sd-t" x="60" y="23">Channel topics</text><text class="sd-ts" x="60" y="40">3 channels × tx / bulk</text></g>
+        <path class="sd-arrow focal" d="M488 176 H528"/>
+        <path class="sd-arrow both" d="M598 150 V92"/>
+        <path class="sd-arrow focal" d="M668 176 H712"/>
+        <g class="sd-num" transform="translate(508 176)"><circle r="9"/><text>3</text></g>
+        <g class="sd-num" transform="translate(690 176)"><circle r="9"/><text>4</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc" transform="translate(400 270)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Push workers</text><text class="sd-ts" x="70" y="40">HTTP/2 · ×12</text></g>
+        <g class="sd-svc" transform="translate(560 270)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Email workers</text><text class="sd-ts" x="70" y="40">×4</text></g>
+        <g class="sd-svc" transform="translate(716 270)"><rect width="144" height="52" rx="6"/><text class="sd-t" x="72" y="23">SMS workers</text><text class="sd-ts" x="72" y="40">×2 · cost guard</text></g>
+        <g class="sd-ext" transform="translate(400 390)"><rect width="140" height="44" rx="6"/><text class="sd-t" x="70" y="20">APNs · FCM</text><text class="sd-ts" x="70" y="35">push providers</text></g>
+        <g class="sd-ext" transform="translate(560 390)"><rect width="140" height="44" rx="6"/><text class="sd-t" x="70" y="20">Email provider</text><text class="sd-ts" x="70" y="35">SES / SMTP relay</text></g>
+        <g class="sd-ext" transform="translate(716 390)"><rect width="144" height="44" rx="6"/><text class="sd-t" x="72" y="20">SMS gateways</text><text class="sd-ts" x="72" y="35">2 vendors</text></g>
+        <path class="sd-arrow focal" d="M788 202 V236 H470 V270"/>
+        <path class="sd-arrow" d="M788 236 H630 V270"/>
+        <path class="sd-arrow" d="M788 202 V270"/>
+        <path class="sd-arrow focal" d="M470 322 V390"/>
+        <path class="sd-arrow" d="M630 322 V390"/>
+        <path class="sd-arrow" d="M788 322 V390"/>
+        <g class="sd-num" transform="translate(470 356)"><circle r="9"/><text>5</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-svc" transform="translate(360 40)"><rect width="128" height="52" rx="6"/><text class="sd-t" x="64" y="23">Scheduler</text><text class="sd-ts" x="64" y="40">delayed · quiet hours</text></g>
+        <path class="sd-arrow async" d="M424 92 V154"/>
+        <g class="sd-note" transform="translate(184 350)"><rect width="204" height="40" rx="3"/><text x="8" y="16">5xx / timeout → retry 5 s, 1 m, 10 m</text><text x="8" y="31">after 5 tries → DLQ + alert</text></g>
+      </g>
+      <g data-step="5">
+        <g class="sd-svc" transform="translate(16 390)"><rect width="140" height="44" rx="6"/><text class="sd-t" x="70" y="20">Status service</text><text class="sd-ts" x="70" y="35">webhooks · opens</text></g>
+        <path class="sd-arrow async" d="M400 420 H156"/>
+        <text class="sd-elabel mid" x="278" y="414">delivery receipts</text>
+        <path class="sd-arrow async" d="M86 390 V302 H184"/>
+        <text class="sd-elabel start" x="94" y="350">update status</text>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Accept and record"><b>Accept and record.</b> (1) A service calls the API with an idempotency key. The API checks auth, template and parameters, writes the request to the log as <em>queued</em>, and (2) publishes it to the <code>requests</code> topic. It returns 202 within a few milliseconds.</li>
+      <li data-title="Route and render"><b>Route and render.</b> (3) The router looks up the user's preferences, quiet hours and device tokens in Redis, drops channels the user has turned off, renders the template in the user's language, and (4) publishes one message per channel and device to a topic per channel and priority.</li>
+      <li data-title="Send through providers"><b>Send.</b> (5) Channel workers consume their topics and call the providers: APNs and FCM over HTTP/2, an email provider, and two SMS gateways for failover. Each worker enforces the provider's rate limit with a token bucket.</li>
+      <li data-title="Schedule and retry"><b>Schedule and retry.</b> The scheduler releases delayed and quiet-hours messages when they're due. Retryable failures go to delay topics with exponential backoff and jitter; after 5 attempts a message goes to the dead-letter queue.</li>
+      <li data-title="Track delivery"><b>Track delivery.</b> Providers call back with delivery receipts, and apps report opens. The status service updates the log, which powers the status API and campaign dashboards.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async</li><li><i class="focal"></i>transactional push path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Transactional and bulk messages never share a topic or a consumer group. Push workers read <code>push.tx</code> with priority: separate consumers, more partitions, and they're scaled to keep its lag near zero. <code>push.bulk</code> can build a backlog during a campaign without touching login codes. Sizing: about 23,000 pushes a second at peak, at roughly 2,000 a second per worker node with HTTP/2 multiplexing, is 12 nodes.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>A stage-per-topic pipeline is easy to reason about: each arrow is a durable hand-off.</li>
+        <li><b>Draw now</b>Left to right: API, requests topic, router, channel topics; then workers and providers underneath.</li>
+        <li><b>Seniority signal</b>Two SMS vendors for failover, and per-provider token buckets.</li>
+        <li><b>Common mistake</b>One queue for everything. A campaign then sits in front of every login code.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The hard parts are <strong>reliable delivery without duplicates</strong>, <strong>priorities and campaigns under provider limits</strong>, and <strong>respecting the user</strong>. Reliability first?</p>
+      <h3>Deep dive A: no loss, no duplicates</h3>
+      <p>There are three places a message can be lost or doubled, and each gets its own fix:</p>
+      <ol>
+        <li><strong>Between the caller and us.</strong> The caller's own transaction ("order shipped") and the call to us can disagree. Callers use the <strong>transactional outbox</strong>: write the notification request in the same database transaction as the business change, and a relay publishes it. Our API deduplicates on the idempotency key for 24 hours.</li>
+        <li><strong>Inside the pipeline.</strong> Kafka gives at-least-once: a worker that crashes after sending but before committing its offset will see the message again. So the worker <strong>claims a dedupe key</strong> <code>notification_id:channel:device</code> with Redis <code>SET key NX EX 86400</code> before sending. A second copy finds the key and is dropped.</li>
+        <li><strong>At the provider.</strong> On a timeout we don't know if the message went out. For push and email I retry: a rare duplicate is better than a lost receipt. For SMS I pass our id as the provider's idempotency reference where supported.</li>
+      </ol>
+      <p>There's a gap I should name: if a worker claims the key and then crashes <em>before</em> sending, the retry finds the key and drops the message. To close it, the claim stores state <code>sending</code> with a short TTL, about 5 minutes, and is updated to <code>sent</code> afterwards. A retry that finds <code>sending</code> after the TTL sends again. That's <strong>effectively-once</strong>: duplicates only when a crash and a provider timeout coincide.</p>
+      <p class="stage">The whiteboard core of the dispatcher; the full file below adds retries with jitter, the DLQ and the crash test. (17 lines: claim, check preferences, send, record.)</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard: <code>send_once.py</code> · runnable</figcaption>
+        <pre><code>class TransientError(Exception):
+    pass
+
+
+def send_once(r, msg, prefs, provider):
+    """r is Redis. Claim, check, send, record: a redelivered message is sent at most once."""
+    key = f"sent:{msg['id']}:{msg['channel']}:{msg['device']}"
+    if not r.set(key, "sending", nx=True, ex=300):   # claim; expires in 5 min if I crash
+        return "duplicate"
+    if not prefs(msg):                                # opt-out, quiet hours, daily cap
+        r.delete(key)
+        return "skipped"
+    try:
+        provider(msg)
+    except TransientError:
+        r.delete(key)                                 # let the retry claim it again
+        raise
+    r.set(key, "sent", ex=86_400)                     # duplicates dropped for a day
+    return "sent"
+
+
+if __name__ == "__main__":
+    class FakeRedis(dict):
+        def set(self, k, v, nx=False, ex=None):
+            if nx and k in self:
+                return False
+            self[k] = v
+            return True
+        def delete(self, k):
+            self.pop(k, None)
+    r, sent = FakeRedis(), []
+    m = {"id": "n-1", "channel": "push", "device": "d0"}
+    assert send_once(r, m, lambda m: True, sent.append) == "sent"
+    assert send_once(r, m, lambda m: True, sent.append) == "duplicate" and len(sent) == 1</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>dispatcher.py · runnable: <code>python3 dispatcher.py</code></figcaption>
+        <pre><code>"""Channel worker: dedupe, preferences, quiet hours, retry with full jitter, DLQ."""
+from __future__ import annotations
+
+import random
+import threading
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from enum import Enum
+
+
+class Channel(Enum):
+    PUSH = "push"
+    SMS = "sms"
+    EMAIL = "email"
+
+
+class Priority(Enum):
+    TRANSACTIONAL = "transactional"   # OTP, receipts: never delayed by quiet hours
+    MARKETING = "marketing"
+
+
+class Outcome(Enum):
+    SENT = "sent"
+    DUPLICATE = "duplicate"
+    OPTED_OUT = "opted_out"
+    DEFERRED = "deferred"             # quiet hours: re-queued for later
+    RETRY = "retry"
+    DEAD = "dead"                     # moved to the dead-letter queue
+
+
+class TransientError(Exception):      # 429 / 5xx / timeout from the provider
+    pass
+
+
+class PermanentError(Exception):      # invalid token, unsubscribed number: do not retry
+    pass
+
+
+@dataclass(frozen=True)
+class Message:
+    notification_id: str              # idempotency key from the producer
+    user_id: str
+    channel: Channel
+    priority: Priority
+    body: str
+    device: str = "d0"                # one message per device token
+    attempt: int = 0
+
+
+@dataclass
+class Prefs:
+    opted_out: set[Channel] = field(default_factory=set)
+    quiet_start_h: int = 22           # local time
+    quiet_end_h: int = 8
+
+    def in_quiet_hours(self, local_hour: int) -&gt; bool:
+        if self.quiet_start_h &lt;= self.quiet_end_h:
+            return self.quiet_start_h &lt;= local_hour &lt; self.quiet_end_h
+        return local_hour &gt;= self.quiet_start_h or local_hour &lt; self.quiet_end_h
+
+
+class Provider(ABC):
+    @abstractmethod
+    def send(self, msg: Message) -&gt; str:
+        """Return the provider's message id, or raise TransientError / PermanentError."""
+
+
+class DedupeStore:
+    """Stands in for Redis. claim = `SET key sending NX EX 300`; after the provider accepts,
+    mark_sent = `SET key sent EX 86400`. A worker that crashes after claiming leaves a
+    'sending' entry that expires in 5 minutes, so the redelivered message is sent then,
+    instead of being dropped for 24 hours."""
+
+    SENDING_TTL_S = 300.0
+    SENT_TTL_S = 86_400.0
+
+    def __init__(self) -&gt; None:
+        self._entries: dict[str, tuple[str, float]] = {}   # key -&gt; (state, expires_at)
+        self._lock = threading.Lock()
+
+    def claim(self, key: str, now: float) -&gt; bool:
+        with self._lock:
+            e = self._entries.get(key)
+            if e is not None and e[1] &gt; now:
+                return False                      # 'sent', or 'sending' by a live worker
+            self._entries[key] = ("sending", now + self.SENDING_TTL_S)
+            return True
+
+    def mark_sent(self, key: str, now: float) -&gt; None:
+        with self._lock:
+            self._entries[key] = ("sent", now + self.SENT_TTL_S)
+
+    def release(self, key: str) -&gt; None:          # on retryable failure, let the retry claim again
+        with self._lock:
+            self._entries.pop(key, None)
+
+
+def backoff_s(attempt: int, base: float = 1.0, cap: float = 300.0, rng: random.Random | None = None) -&gt; float:
+    """Full jitter: uniform(0, min(cap, base * 2^attempt))."""
+    return (rng or random).uniform(0, min(cap, base * 2 ** attempt))
+
+
+@dataclass
+class Worker:
+    provider: Provider
+    prefs: dict[str, Prefs]
+    dedupe: DedupeStore
+    max_attempts: int = 5
+    retry_queue: list[tuple[float, Message]] = field(default_factory=list)
+    dlq: list[Message] = field(default_factory=list)
+    deferred: list[Message] = field(default_factory=list)
+    rng: random.Random = field(default_factory=lambda: random.Random(7))
+
+    def handle(self, msg: Message, local_hour: int, now: float = 0.0) -&gt; Outcome:
+        p = self.prefs.get(msg.user_id, Prefs())
+        if msg.channel in p.opted_out:
+            return Outcome.OPTED_OUT
+        if msg.priority is Priority.MARKETING and p.in_quiet_hours(local_hour):
+            self.deferred.append(msg)
+            return Outcome.DEFERRED
+        key = f"{msg.notification_id}:{msg.channel.value}:{msg.device}"
+        if not self.dedupe.claim(key, now):
+            return Outcome.DUPLICATE
+        try:
+            self.provider.send(msg)
+            self.dedupe.mark_sent(key, now)
+            return Outcome.SENT
+        except PermanentError:
+            self.dlq.append(msg)
+            return Outcome.DEAD
+        except TransientError:
+            self.dedupe.release(key)
+            nxt = Message(**{**msg.__dict__, "attempt": msg.attempt + 1})
+            if nxt.attempt &gt;= self.max_attempts:
+                self.dlq.append(nxt)
+                return Outcome.DEAD
+            self.retry_queue.append((backoff_s(nxt.attempt, rng=self.rng), nxt))
+            return Outcome.RETRY
+
+
+class FlakyProvider(Provider):
+    def __init__(self, fail_first: int = 0, permanent_for: set[str] | None = None) -&gt; None:
+        self.fail_first, self.permanent_for = fail_first, permanent_for or set()
+        self.sent: list[str] = []
+
+    def send(self, msg: Message) -&gt; str:
+        if msg.user_id in self.permanent_for:
+            raise PermanentError("invalid device token")
+        if self.fail_first &gt; 0:
+            self.fail_first -= 1
+            raise TransientError("503 from provider")
+        self.sent.append(msg.notification_id)
+        return f"prov-{len(self.sent)}"
+
+
+if __name__ == "__main__":
+    prov = FlakyProvider(fail_first=2, permanent_for={"u-bad"})
+    w = Worker(prov, prefs={"u2": Prefs(opted_out={Channel.SMS})}, dedupe=DedupeStore())
+    otp = Message("n-1", "u1", Channel.SMS, Priority.TRANSACTIONAL, "Your code is 482913")
+
+    assert w.handle(otp, local_hour=23) is Outcome.RETRY          # 503, quiet hours ignored for OTP
+    _, again = w.retry_queue.pop()
+    assert w.handle(again, local_hour=23) is Outcome.RETRY
+    _, again = w.retry_queue.pop()
+    assert w.handle(again, local_hour=23) is Outcome.SENT
+    assert w.handle(otp, local_hour=23) is Outcome.DUPLICATE      # redelivered by Kafka: not sent twice
+    assert prov.sent == ["n-1"]
+
+    promo = Message("n-2", "u1", Channel.PUSH, Priority.MARKETING, "Sale starts now")
+    assert w.handle(promo, local_hour=23) is Outcome.DEFERRED
+    assert w.handle(promo, local_hour=10) is Outcome.SENT
+    assert w.handle(Message("n-3", "u2", Channel.SMS, Priority.MARKETING, "x"), 10) is Outcome.OPTED_OUT
+    assert w.handle(Message("n-4", "u-bad", Channel.PUSH, Priority.TRANSACTIONAL, "x"), 10) is Outcome.DEAD
+
+    # Always failing provider: 5 attempts then the DLQ.
+    w2 = Worker(FlakyProvider(fail_first=99), prefs={}, dedupe=DedupeStore())
+    m = Message("n-5", "u3", Channel.EMAIL, Priority.TRANSACTIONAL, "Receipt")
+    outcomes = [w2.handle(m, 12)]
+    while w2.retry_queue:
+        _, m = w2.retry_queue.pop()
+        outcomes.append(w2.handle(m, 12))
+    assert outcomes == [Outcome.RETRY] * 4 + [Outcome.DEAD] and len(w2.dlq) == 1
+
+    # Backoff stays inside [0, cap] and grows on average.
+    rng = random.Random(1)
+    assert all(0 &lt;= backoff_s(a, rng=rng) &lt;= 300 for a in range(20))
+
+    # Dedupe under a race: 8 workers get the same message, exactly one sends.
+    p3, d3 = FlakyProvider(), DedupeStore()
+    msg = Message("n-6", "u4", Channel.PUSH, Priority.TRANSACTIONAL, "Order shipped")
+    workers = [Worker(p3, {}, d3) for _ in range(8)]
+    ts = [threading.Thread(target=wk.handle, args=(msg, 12)) for wk in workers]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert p3.sent == ["n-6"]
+
+    # Crash after claim, before send: the 'sending' claim expires and the redelivery sends.
+    p4, d4 = FlakyProvider(), DedupeStore()
+    w4 = Worker(p4, {}, d4)
+    lost = Message("n-7", "u5", Channel.PUSH, Priority.TRANSACTIONAL, "Your ride is here")
+    assert d4.claim("n-7:push:d0", now=1_000.0)                  # worker claims, then dies
+    assert w4.handle(lost, 12, now=1_100.0) is Outcome.DUPLICATE  # still inside 5 min
+    assert w4.handle(lost, 12, now=1_301.0) is Outcome.SENT       # claim expired: sent once
+    assert w4.handle(lost, 12, now=50_000.0) is Outcome.DUPLICATE # 'sent' lasts 24 h
+    # Two devices of one user are two keys: each gets exactly one copy.
+    other = Message("n-7", "u5", Channel.PUSH, Priority.TRANSACTIONAL, "Your ride is here", device="d1")
+    assert w4.handle(other, 12, now=1_302.0) is Outcome.SENT and p4.sent == ["n-7", "n-7"]
+    print("ok: dedupe, preferences, quiet hours, retries and DLQ behave as specified")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-31</span></p>
+      <ul>
+        <li><b>Why say this</b>Walking the three hand-offs (caller, pipeline, provider) is a complete answer to "exactly once?".</li>
+        <li><b>Draw now</b>Three hand-off points marked with an X, each labelled with its fix.</li>
+        <li><b>Seniority signal</b>Naming the claim-before-send gap yourself, and choosing a side per channel.</li>
+        <li><b>Common mistake</b>Saying "Kafka gives exactly-once". Kafka transactions cover Kafka-to-Kafka, not a call to Apple.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: priorities, campaigns and provider limits</h3>
+      <p>A campaign to 10 million users doesn't enter the pipeline as 10 million API calls. The campaign service <strong>snapshots the segment</strong> and a fan-out job reads it in pages of 1,000 users, publishing to the bulk topics at the campaign's rate limit, say 5,000 a second, so 10 million users take about 33 minutes. With <code>local_time</code>, the job runs one wave per time zone.</p>
+      <p>Providers set the real ceiling. Each worker pool holds a <strong>token bucket per provider</strong>, shared through Redis, so 12 push nodes together stay under the agreed rate. When a provider returns 429 or 503, the circuit breaker opens, workers pause that provider, and the topic absorbs the backlog: Kafka keeps days of data, so a provider outage becomes a delay, not a loss. SMS fails over to the second gateway.</p>
+      <p>Expired and stale messages are dropped on purpose: a login code older than 10 minutes or a "your driver is here" older than 2 minutes is worse than nothing, so each message carries an expiry and workers skip it.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 31-35</span></p>
+      <ul>
+        <li><b>Why say this</b>Rate-shaped fan-out plus "a provider outage becomes a delay" shows you designed for the third party failing.</li>
+        <li><b>Seniority signal</b>Message expiry. Senior engineers know a late notification can be a bug.</li>
+        <li><b>Common mistake</b>Retrying a provider 429 immediately and making the throttling worse.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: respecting the user</h3>
+      <ul>
+        <li><strong>Preferences and opt-out</strong> are checked in the router, and again in the worker for marketing, since a user may opt out while the campaign is in the queue. Opt-out is a legal requirement for marketing email and SMS.</li>
+        <li><strong>Quiet hours</strong> use the user's time zone. Marketing messages in quiet hours go to the scheduler for the morning; transactional ones go through.</li>
+        <li><strong>Frequency caps</strong>: at most 3 marketing pushes per user per day, a Redis counter per user per day with a 24-hour TTL.</li>
+        <li><strong>Collapsing</strong>: ten "new like" events in a minute become one "Ana and 9 others liked your post", using the push collapse id plus a short aggregation window in the router.</li>
+        <li><strong>Token hygiene</strong>: APNs answers 410 Unregistered and FCM answers UNREGISTERED for uninstalled apps. Workers delete those tokens, otherwise we waste a growing share of sends.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+      <ul>
+        <li><b>Why say this</b>These are product details that separate someone who has run a notification system from someone who has read about one.</li>
+        <li><b>If short on time</b>Say only frequency caps and token cleanup.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Provider outage</th><td>Sends to that channel fail</td><td>Circuit breaker, backlog in Kafka, second SMS vendor; transactional email can fall back to push</td></tr>
+            <tr><th scope="row">Campaign floods the system</th><td>Bulk lag grows</td><td>Separate topics and consumers; rate-shaped fan-out; transactional lag alarm at 5 s</td></tr>
+            <tr><th scope="row">Redis (dedupe) down</th><td>Can't check duplicates</td><td>Transactional: send anyway (at-least-once); marketing: pause, since a duplicate campaign is worse than a delay</td></tr>
+            <tr><th scope="row">Poison message</th><td>A worker crashes on it forever</td><td>Bounded retries, then the DLQ with the error; replay tool after the fix</td></tr>
+            <tr><th scope="row">Bad template deployed</th><td>Broken text to millions</td><td>Template versioning, preview and a canary send to 1% of the segment first</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The trade-offs I chose: <strong>asynchronous over synchronous</strong>, so callers never wait on providers but can't get an immediate "delivered"; <strong>at-least-once with dedupe</strong> over attempting exactly-once, because the providers can't take part in a transaction; and <strong>different failure policies per priority</strong>, failing open for transactional and closed for marketing.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>"Fail open for transactional, closed for marketing" is one sentence that shows judgement.</li>
+        <li><b>Seniority signal</b>Canary sends for templates: an operational safety net for a mistake that reaches millions.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up: an asynchronous pipeline. The API takes an idempotency key, logs the request and publishes to Kafka. A router applies preferences, quiet hours and templates and splits traffic into per-channel, per-priority topics. Channel workers send through providers under token-bucket limits, dedupe with a Redis claim, retry with backoff into delay topics, and dead-letter after five attempts. Delivery receipts update a Cassandra log.</p>
+      <p>Next I'd add send-time optimisation (deliver marketing when each user usually opens the app) and an in-app inbox as a fourth channel that never fails.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>The recap follows the message from left to right, one decision per stage.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How do you guarantee a login code arrives within 5 seconds?</summary><div class="ans"><p>It never shares a queue with bulk traffic: its own topic, its own consumers, scaled on lag with an alert at 5 seconds. If push isn't delivered, the client can ask for SMS after 30 seconds. And the code expires in 10 minutes, so workers drop stale ones instead of delivering them late.</p></div></details>
+    <details><summary>Why Kafka and not SQS or RabbitMQ?</summary><div class="ans"><p>Kafka keeps days of backlog cheaply, which turns a provider outage into a delay, and it lets the status pipeline and analytics read the same streams. Per-message delays and visibility timeouts are easier in SQS or RabbitMQ, so I model retries as a few fixed delay topics. On a cloud where we'd rather not run Kafka, SQS with a FIFO queue for transactional traffic works too.</p></div></details>
+    <details><summary>How do you know a push was actually delivered?</summary><div class="ans"><p>APNs and FCM only confirm they accepted the message, not that the phone showed it. For real delivery the app reports a receipt when the notification arrives and when it's opened. Email providers send delivered, bounced and complaint webhooks; SMS gateways send delivery reports.</p></div></details>
+    <details><summary>What if a user has five devices?</summary><div class="ans"><p>The router fans out one message per device token, each with its own dedupe key. If the user reads it on one device, a silent push with the same collapse id clears it from the others.</p></div></details>
+    <details><summary>How would you make it multi-region?</summary><div class="ans"><p>Run the pipeline in each region and route users to their home region, so preferences and the log stay local. Providers are global endpoints, so each region sends directly. The idempotency key store must be per home region so a retry from another region still finds it.</p></div></details>
+    <details><summary>How do you stop a buggy service from spamming users?</summary><div class="ans"><p>Per-calling-service quotas at the API, per-user frequency caps, and an anomaly alarm when a template's send rate jumps. There's also a kill switch per template and per campaign that the router checks on every message.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We put messages in a queue and workers send them."</p><p class="yes">"Separate topics per channel and priority, so a campaign, shaped to 5,000 a second, can't delay a login code."</p></li>
+    <li><p class="no">"Kafka gives us exactly-once delivery."</p><p class="yes">"At-least-once from Kafka, plus a Redis claim per notification, channel and device: effectively once."</p></li>
+    <li><p class="no">"If the provider fails, we retry."</p><p class="yes">"Retry with exponential backoff and full jitter through delay topics, circuit-break on 429 and 503, dead-letter after five attempts."</p></li>
+    <li><p class="no">"Users can unsubscribe."</p><p class="yes">"Preferences per category and channel, checked at routing and again before sending, with quiet hours in the user's time zone and a daily cap."</p></li>
+    <li><p class="no">"The API sends the notification."</p><p class="yes">"The API validates, logs and returns 202; nothing on the caller's path waits for a third party."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>500 million notifications a day, about 29,000 a second at campaign peaks, split into transactional and marketing.</li>
+      <li>The API takes an idempotency key, logs to Cassandra, publishes to Kafka and returns 202.</li>
+      <li>A router applies preferences, quiet hours, frequency caps and templates, then splits into per-channel, per-priority topics.</li>
+      <li>Workers send through APNs, FCM, email and two SMS vendors under token-bucket limits, with backoff retries and a dead-letter queue.</li>
+      <li>A Redis claim per notification, channel and device makes delivery effectively once; receipts update the log.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="kv-store.html"><small>← Previous</small><span class="title">Design a distributed key-value store</span></a>
+  <a class="next" href="news-feed.html"><small>Next →</small><span class="title">Design a social news feed</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

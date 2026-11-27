@@ -1,0 +1,779 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video streaming · System design</title>
+<meta name="description" content="Design a video streaming platform, answered as you would say it in a 45-minute system design interview: resumable upload, chunked parallel transcoding, HLS/DASH adaptive streaming, CDN delivery and the trade-offs.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Video streaming</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · HLD question 9 of 16</p>
+  <h1>Design a video streaming platform</h1>
+  <p class="big-idea">Two pipelines with nothing in common: a write path that is <em>a batch compute problem (transcode every upload into a ladder of segments)</em>, and a read path that is <em>a bandwidth problem solved almost entirely by CDNs</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: senior</span><span>Uses: <a href="caching.html">caching / CDN</a>, <a href="messaging.html">queues</a>, <a href="back-of-envelope.html">estimation</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a video platform where creators upload videos and viewers watch them on phones, laptops and TVs, with smooth playback on bad networks.</p>
+    <p class="sd-q-meta">Comes up as "design YouTube" or "design Netflix". The trap is spending the round on likes and comments.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know how video really ships: transcoding ladders, segments, HLS/DASH manifests and client-side adaptive bitrate?</li>
+      <li>Can you size egress (hundreds of Tbps) and see that the CDN, not your servers, is the read path?</li>
+      <li>Can you build a fault-tolerant, parallel batch pipeline: chunking, idempotent tasks, retries on cheap preemptible machines?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before I draw anything, let me pin down scope. "Video platform" can mean on-demand like a video site, or live streaming. Those are different systems, so I'll ask.</p>
+      <p class="stage">Interviewer: "On-demand. Live is out of scope."</p>
+      <p>Good. Functional requirements, as I see them:</p>
+      <ul class="req">
+        <li><b>F1</b> Creators upload videos up to a few GB, from flaky mobile connections, and can resume.</li>
+        <li><b>F2</b> The platform processes each upload into formats every device can play.</li>
+        <li><b>F3</b> Viewers watch with adaptive quality: it drops instead of stalling when the network gets worse.</li>
+        <li><b>F4</b> Basic metadata: title, owner, status, view count, resume position.</li>
+        <li class="out"><b>—</b> Out of scope: live streaming, comments, recommendations, monetisation, search.</li>
+      </ul>
+      <p>Non-functional, which is where the design comes from:</p>
+      <ul class="req">
+        <li><b>N1</b> Scale: <strong>500 hours of video uploaded every minute</strong> and <strong>1 billion hours watched a day</strong>. Shall I use those?</li>
+        <li><b>N2</b> Playback: start in <strong>under 2 seconds</strong> and rebuffer less than <strong>0.5%</strong> of watch time. Those two numbers are what viewers feel.</li>
+        <li><b>N3</b> Availability of playback <strong>99.99%</strong>. Upload and processing can be less available; nobody notices a 10-minute delay.</li>
+        <li><b>N4</b> Processing latency: a typical 7-minute video is watchable within <strong>about 5 minutes</strong> of upload finishing.</li>
+        <li><b>N5</b> Durability: never lose an uploaded source file. We keep it so we can re-encode with better codecs later.</li>
+      </ul>
+      <p>So: an <strong>asynchronous, compute-heavy write path</strong> and a <strong>bandwidth-heavy read path</strong>. Metadata is a small problem next to those two.</p>
+          <p class="stage">Six terms, one plain line each, in case video is new to you:</p>
+      <dl class="sd-kv">
+        <dt>Rendition (rung)</dt><dd>One copy of the video at one resolution and bitrate; the set of them is the "ladder".</dd>
+        <dt>Segment</dt><dd>A 2-6 second chunk of one rendition; the player downloads segments one after another.</dd>
+        <dt>Manifest</dt><dd>A small text file (HLS .m3u8 or DASH .mpd) listing the renditions and their segment URLs.</dd>
+        <dt>ABR</dt><dd>Adaptive bitrate: the player picks the rendition for the next segment from measured throughput and buffer.</dd>
+        <dt>Keyframe</dt><dd>A frame that decodes on its own; segments must start on one, so the player can switch renditions there.</dd>
+        <dt>CMAF</dt><dd>One fragmented-MP4 segment format that both HLS and DASH can use, so we store each segment once.</dd>
+      </dl>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+  <ul>
+    <li><b>Why say this</b>Asking VOD vs live first shows you know they are different architectures (live needs low-latency ingest and segmenting in seconds).</li>
+    <li><b>Draw now</b>Functional and non-functional columns. Circle N2: start time and rebuffer ratio.</li>
+    <li><b>Seniority signal</b>Naming the real playback metrics (startup time, rebuffer ratio) instead of "low latency".</li>
+    <li><b>Common mistake</b>Designing likes, comments and subscriptions. Name them out of scope in one line.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Three numbers matter here: ingest and storage, transcode compute, and egress. Egress will dominate everything.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Assumptions: source averages 8 Mbps (≈ 3.6 GB per hour). H.264 ladder 240p-1080p at 0.4 + 0.8 + 1.4 + 2.8 + 5.0 = 10.4 Mbps (≈ 4.68 GB per hour). Average delivered bitrate 3 Mbps across devices. Peak = 2 × average. Ladder costs ≈ 4 CPU-hours per video hour. Average video 7 minutes.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Video uploaded per day</td><td>500 h × 60 × 24</td><td>720,000 h (≈ 6.2 M videos)</td></tr>
+            <tr><td>Ingest bandwidth</td><td>720,000 h × 3.6 GB ÷ 86,400 s</td><td>30 GB/s ≈ 240 Gbps</td></tr>
+            <tr><td>New storage per day</td><td>720,000 × (3.6 + 4.68) GB</td><td>≈ 6 PB/day</td></tr>
+            <tr><td>New storage per year</td><td>5.96 PB × 365</td><td>≈ 2.2 EB/year</td></tr>
+            <tr class="total"><td>… on disk, with erasure coding</td><td>2.2 EB × ≈ 1.4 EC overhead</td><td>≈ 3 EB/year</td></tr>
+            <tr><td>Transcode compute</td><td>720,000 h × 4 CPU-h ÷ 24 h</td><td>≈ 120,000 cores busy</td></tr>
+            <tr><td>Concurrent viewers, average</td><td>10<sup>9</sup> h ÷ 24 h</td><td>≈ 42 M streams</td></tr>
+            <tr><td>Egress, average</td><td>42 M × 3 Mbps</td><td>125 Tbps</td></tr>
+            <tr class="total"><td>Egress, peak</td><td>125 Tbps × 2</td><td>250 Tbps</td></tr>
+            <tr><td>Segment requests, peak</td><td>83 M streams ÷ 4 s per segment</td><td>≈ 21 M req/s</td></tr>
+            <tr><td>Origin egress if CDN hits 95%</td><td>250 Tbps × 5%</td><td>12.5 Tbps</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>What this tells me. <strong>One</strong>: 250 Tbps cannot come from our data centres; it has to come from CDN and ISP-embedded caches, and <span class="hl">the cache hit ratio is the most important number in the design</span>. <strong>Two</strong>: 120,000 busy cores is a large, interruptible batch workload, so it should run on spot or preemptible capacity, which forces the pipeline to tolerate workers vanishing. <strong>Three</strong>: 2.2 EB a year, about 3 EB on disk after erasure coding, means storage tiering matters: most videos are watched rarely, so the long tail should not keep every rendition in hot storage.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+  <ul>
+    <li><b>Why say this</b>Each line ends in a decision: CDN-first, spot instances, storage tiering.</li>
+    <li><b>Draw now</b>The table in a corner. Underline 250 Tbps and 120k cores.</li>
+    <li><b>Seniority signal</b>Separating storage of the source (kept for re-encodes) from the ladder, and noticing egress, not QPS, is the scaling axis.</li>
+    <li><b>Common mistake</b>Estimating "videos per second" and stopping. Bandwidth and compute are the real limits here.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The API contract</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Video bytes never pass through my API servers. The upload API hands out <strong>presigned URLs for a multipart upload</strong>, and the client sends 16 MB parts straight to object storage, in parallel and resumable per part. Playback works the same way: the API returns a signed manifest URL on the CDN.</p>
+<figure class="sd-code" data-lang="http">
+  <figcaption>REST API: upload session, direct-to-storage parts, commit, playback session</figcaption>
+  <pre><code>POST /v1/uploads                                  // 1. open a resumable session
+Authorization: Bearer &lt;token&gt;
+Idempotency-Key: 3b1f0c2a-9d4e-4f6a-8c71-2e5d9a0b7c13
+{ "filename": "trip.mov", "size_bytes": 2147483648, "sha256": "9f2c…", "title": "Trip" }
+
+HTTP/1.1 201 Created
+{ "upload_id": "up_8KQ2", "video_id": "v_7Hd93kQ", "part_size": 16777216,
+  "parts": [ { "n": 1, "url": "https://raw.example/up_8KQ2/1?X-Sig=…" }, … ] }
+
+PUT https://raw.example/up_8KQ2/17?X-Sig=…         // 2. straight to object storage, any order, retry per part
+HTTP/1.1 200 OK
+ETag: "a41f…"
+
+POST /v1/uploads/up_8KQ2/complete                  // 3. commit; returns at once, transcoding is async
+{ "parts": [ { "n": 1, "etag": "…" }, … ] }
+HTTP/1.1 202 Accepted
+{ "video_id": "v_7Hd93kQ", "status": "PROCESSING" }
+
+GET /v1/videos/v_7Hd93kQ/play?device=tv&amp;codecs=avc1,av01   // 4. playback session
+HTTP/1.1 200 OK
+{ "manifest": "https://cdn-a.example/v_7Hd93kQ/master.m3u8?token=…&amp;exp=1764300000",
+  "drm": { "license_url": "https://drm.example/license", "system": "widevine" },
+  "resume_at_s": 312 }</code></pre>
+</figure>
+      <p>The commit returns <code>202 Accepted</code> because processing takes minutes. The client learns the result by polling <code>GET /v1/videos/{id}</code> or from a webhook or push notification. The playback token is short-lived (a few hours) and is checked at the CDN edge, so links can't be shared forever.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+  <ul>
+    <li><b>Why say this</b>"Bytes never touch my servers" removes 240 Gbps from your fleet in one sentence.</li>
+    <li><b>Draw now</b>Four lines: create session, PUT parts, complete, play.</li>
+    <li><b>Seniority signal</b>Multipart with per-part retry, the content hash for integrity, 202 for async work, edge-validated tokens.</li>
+    <li><b>Common mistake</b>One giant POST of a 2 GB body to an app server. It fails at 90% on mobile and restarts from zero.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Schema and the choice of store</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Two kinds of data with very different shapes. <strong>Blobs</strong> (source files and segments, exabytes) go to object storage such as S3 or GCS: eleven nines of durability, cheap, and it serves byte ranges. <strong>Metadata</strong> (a few KB per video, 6 million new rows a day) goes to a relational store: Postgres or MySQL, sharded by <code>video_id</code> with Vitess when one primary is not enough, plus a read cache.</p>
+<figure class="sd-code" data-lang="sql">
+  <figcaption>Metadata schema (blobs live in object storage, referenced by key)</figcaption>
+  <pre><code>CREATE TABLE videos (
+  video_id      VARCHAR(16) PRIMARY KEY,           -- random, not sequential
+  owner_id      BIGINT      NOT NULL,
+  title         TEXT        NOT NULL,
+  status        VARCHAR(12) NOT NULL,              -- UPLOADING | PROCESSING | READY | FAILED | BLOCKED
+  duration_s    NUMERIC(10,3),
+  source_key    TEXT,                              -- raw object, kept for re-encodes
+  visibility    VARCHAR(8)  NOT NULL DEFAULT 'public',
+  created_at    TIMESTAMP   NOT NULL,
+  published_at  TIMESTAMP
+);
+CREATE INDEX videos_by_owner ON videos (owner_id, created_at DESC);
+
+CREATE TABLE renditions (
+  video_id      VARCHAR(16) REFERENCES videos,
+  codec         VARCHAR(8)  NOT NULL,              -- avc1 | vp09 | av01
+  height        SMALLINT    NOT NULL,              -- 240 .. 2160
+  kbps          INT         NOT NULL,
+  playlist_key  TEXT        NOT NULL,              -- e.g. v_7Hd93kQ/av01_1080/index.m3u8
+  PRIMARY KEY (video_id, codec, height)
+);
+
+CREATE TABLE transcode_tasks (                     -- one row per (chunk, rendition)
+  task_id       CHAR(12)    PRIMARY KEY,           -- hash(video, chunk, rendition): idempotent
+  video_id      VARCHAR(16) NOT NULL,
+  chunk_no      INT         NOT NULL,
+  rendition     VARCHAR(16) NOT NULL,
+  state         VARCHAR(8)  NOT NULL,              -- PENDING | RUNNING | DONE | FAILED
+  attempts      SMALLINT    NOT NULL DEFAULT 0,
+  lease_until   TIMESTAMP                          -- worker heartbeat; expired lease = re-run
+);
+
+-- View counts and watch progress do NOT live here: they go through Kafka into
+-- a counter store (sharded counters) and a per-user KV (user_id, video_id) -&gt; position.</code></pre>
+</figure>
+      <p>In the bucket, each rendition is a folder, <code>{video_id}/{codec}_{height}/</code>, holding one <code>seg_00042.m4s</code> file per 4 seconds. I use <strong>CMAF</strong> fragmented MP4 segments so the same files serve both HLS and DASH; only the small manifests differ. That halves segment storage compared with keeping separate TS and MP4 copies.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+  <ul>
+    <li><b>Why say this</b>Splitting blobs from metadata is the first decision; CMAF is the detail that shows you've shipped video.</li>
+    <li><b>Draw now</b>Two boxes: "object store: bytes", "SQL: metadata". The renditions table with its key.</li>
+    <li><b>Seniority signal</b>Not storing view counts on the video row: hot rows under millions of increments a second.</li>
+    <li><b>Common mistake</b>Storing video in the database or on the app servers' disks.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>I'll draw the upload path along the top and the playback path along the bottom. They share only the metadata store and the bucket of segments.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Video platform: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 456" role="img" aria-label="Creators open an upload session with the upload API, which records the video in the metadata database, then upload parts directly to the raw object store. Upload completion publishes an event to Kafka; a transcode orchestrator splits the job into chunk tasks for a fleet of encoder workers, which read the source and write segments to the segment store, and the orchestrator marks the video ready in the metadata database. Viewers ask the playback API for a manifest, then fetch segments from a CDN edge, which misses to an origin shield and then to the segment store. Popular videos are pre-filled into edge caches off-peak.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 40)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Creator</text><text class="sd-ts" x="52" y="40">web · mobile</text></g>
+        <g class="sd-svc" transform="translate(16 168)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Upload API</text><text class="sd-ts" x="52" y="40">sessions · auth</text></g>
+        <g class="sd-store" transform="translate(176 164)"><path d="M0 12 V84 A64 12 0 0 0 128 84 V12"/><ellipse cx="64" cy="12" rx="64" ry="12"/><text class="sd-t" x="64" y="50">Metadata DB</text><text class="sd-ts" x="64" y="66">Postgres · Vitess</text></g>
+        <path class="sd-arrow" d="M68 92 V168"/>
+        <text class="sd-elabel start" x="76" y="134">open session</text>
+        <path class="sd-arrow" d="M120 194 H176"/>
+      </g>
+      <g data-step="2">
+        <g class="sd-store" transform="translate(176 22)"><path d="M0 12 V84 A64 12 0 0 0 128 84 V12"/><ellipse cx="64" cy="12" rx="64" ry="12"/><text class="sd-t" x="64" y="50">Raw store</text><text class="sd-ts" x="64" y="66">S3 multipart</text><text class="sd-ts" x="64" y="80">source kept</text></g>
+        <path class="sd-arrow" d="M120 66 H176"/>
+        <text class="sd-elabel mid" x="148" y="58">parts</text>
+      </g>
+      <g data-step="3">
+        <g class="sd-queue" transform="translate(352 44)"><rect width="140" height="44" rx="6"/><line x1="112" y1="8" x2="112" y2="36"/><line x1="122" y1="8" x2="122" y2="36"/><line x1="132" y1="8" x2="132" y2="36"/><text class="sd-t" x="56" y="20">Kafka</text><text class="sd-ts" x="56" y="35">upload.done</text></g>
+        <g class="sd-svc" transform="translate(536 40)"><rect width="136" height="52" rx="6"/><text class="sd-t" x="68" y="23">Transcode DAG</text><text class="sd-ts" x="68" y="40">orchestrator</text></g>
+        <g class="sd-svc" transform="translate(720 40)"><rect width="144" height="52" rx="6"/><text class="sd-t" x="72" y="23">Encoder workers</text><text class="sd-ts" x="72" y="40">spot · thousands</text></g>
+        <g class="sd-store" transform="translate(720 164)"><path d="M0 12 V84 A72 12 0 0 0 144 84 V12"/><ellipse cx="72" cy="12" rx="72" ry="12"/><text class="sd-t" x="72" y="50">Segment store</text><text class="sd-ts" x="72" y="66">CMAF · HLS/DASH</text></g>
+        <path class="sd-arrow async" d="M304 66 H352"/>
+        <path class="sd-arrow" d="M492 66 H536"/>
+        <path class="sd-arrow" d="M672 66 H720"/>
+        <text class="sd-elabel mid" x="696" y="58">tasks</text>
+        <path class="sd-arrow" d="M792 40 V12 H240 V22"/>
+        <text class="sd-elabel mid" x="516" y="16">read source chunk</text>
+        <path class="sd-arrow" d="M792 92 V164"/>
+        <text class="sd-elabel start" x="800" y="132">segments</text>
+        <path class="sd-arrow" d="M568 92 V212 H304"/>
+        <text class="sd-elabel mid" x="436" y="206">mark READY</text>
+      </g>
+      <g data-step="4">
+        <g class="sd-client" transform="translate(16 316)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Viewer</text><text class="sd-ts" x="52" y="40">player · ABR</text></g>
+        <g class="sd-svc" transform="translate(176 316)"><rect width="128" height="52" rx="6"/><text class="sd-t" x="64" y="23">Playback API</text><text class="sd-ts" x="64" y="40">manifest · token</text></g>
+        <g class="sd-svc focal" transform="translate(352 392)"><rect width="140" height="48" rx="6"/><text class="sd-t" x="70" y="21">CDN edge</text><text class="sd-ts" x="70" y="37">≈ 95% hit</text></g>
+        <g class="sd-svc" transform="translate(552 392)"><rect width="136" height="48" rx="6"/><text class="sd-t" x="68" y="21">Origin shield</text><text class="sd-ts" x="68" y="37">regional · collapse</text></g>
+        <path class="sd-arrow" d="M120 342 H176"/>
+        <path class="sd-arrow" d="M240 316 V260"/>
+        <path class="sd-arrow focal" d="M68 368 V416 H352"/>
+        <text class="sd-elabel mid" x="210" y="410">GET segments</text>
+        <path class="sd-arrow" d="M492 416 H552"/>
+        <path class="sd-arrow" d="M688 416 H792 V260"/>
+        <text class="sd-elabel start" x="800" y="340">miss</text>
+        <g class="sd-num" transform="translate(148 330)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(252 288)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(68 392)"><circle r="9"/><text>3</text></g>
+        <g class="sd-num" transform="translate(522 404)"><circle r="9"/><text>4</text></g>
+        <g class="sd-num" transform="translate(780 300)"><circle r="9"/><text>5</text></g>
+      </g>
+      <g data-step="5">
+        <path class="sd-arrow async" d="M720 236 H420 V392"/>
+        <text class="sd-elabel mid" x="570" y="230">pre-fill popular, off-peak</text>
+        <g class="sd-note" transform="translate(436 300)"><rect width="176" height="22" rx="3"/><text x="8" y="15">steer each session to a CDN</text></g>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Upload session"><b>Upload session.</b> The creator opens a session. The upload API checks auth and quota, creates the video row as <code>UPLOADING</code> and returns presigned part URLs.</li>
+      <li data-title="Direct upload"><b>Direct upload.</b> Parts go straight to the raw bucket, several in parallel. A lost connection costs one 16 MB part, not the file. The source is kept forever (N5).</li>
+      <li data-title="Transcode pipeline"><b>Transcode pipeline.</b> Upload completion lands on Kafka. The orchestrator splits the video into 4-second chunks on keyframes and fans out one task per chunk and rendition to spot workers. Segments land in the segment store; the orchestrator writes manifests and flips the row to <code>READY</code>.</li>
+      <li data-title="Playback (hot path)"><b>Playback, the hot path.</b> (1) The player asks the playback API for a session. (2) The API reads metadata (cached) and returns a signed manifest URL. (3) The player fetches the manifest and segments from the nearest CDN edge. (4) On a miss the edge asks a regional origin shield, which collapses duplicate misses. (5) Only the shield reads the segment store.</li>
+      <li data-title="Scale: pre-fill and steering"><b>Scale: pre-fill and steering.</b> Popular titles are pushed into edge and ISP-embedded caches during off-peak hours, so peak-hour misses are rare. The playback API picks a CDN per session from live health and cost data (multi-CDN steering).</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async</li><li><i class="focal"></i>hot path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>With numbers: 21 million segment requests a second at peak, all on the CDN. If the edge hits 95%, the shields see about 1 million misses a second, and because a shield <strong>collapses concurrent misses for the same segment into one origin fetch</strong>, the segment store sees far fewer. The playback API sees one call per play, not per segment: at roughly 1.5 billion plays a day that's about 17,000 a second on average, a modest stateless fleet behind a cache.</p>
+      <p class="stage">I point at the dashed arrows.</p>
+      <p>The upload path is entirely asynchronous after the bytes land. If the transcode fleet falls behind, videos take longer to appear; playback is not affected at all. That isolation is deliberate.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+  <ul>
+    <li><b>Why say this</b>Walking one play request with numbers shows the API fleet is small and the CDN carries the load.</li>
+    <li><b>Draw now</b>Top lane upload, bottom lane playback, exactly as the stepper does. Number 1-5 on playback.</li>
+    <li><b>Seniority signal</b>Origin shield plus request collapsing, ISP-embedded caches, multi-CDN steering.</li>
+    <li><b>Common mistake</b>Drawing "video service → database → user" with segments served from app servers.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Three parts deserve depth: the <strong>transcoding pipeline</strong>, <strong>adaptive playback</strong> on the client, and <strong>CDN and storage economics</strong>. Which first? <span class="stage">If no preference, start with transcoding.</span></p>
+      <h3>Deep dive A: transcoding at 120,000 cores</h3>
+      <p>Encoding a 2-hour film as one job on one machine takes hours and loses everything when a spot instance is reclaimed. So I split it:</p>
+      <ol>
+        <li><strong>Probe and split.</strong> Read the container, then cut the source into chunks on <strong>closed-GOP keyframe boundaries</strong>, 4 seconds each, so every chunk encodes independently.</li>
+        <li><strong>Fan out a DAG.</strong> One task per chunk per rendition. A 7-minute video is 105 chunks × 5 renditions = 525 tasks; it finishes in roughly the time of the slowest chunk, well inside N4.</li>
+        <li><strong>Idempotent tasks.</strong> The task id is a hash of (video, chunk, rendition) and the output key is deterministic, so a retry or a duplicate overwrites the same object. Workers hold a lease with a heartbeat; an expired lease means re-run.</li>
+        <li><strong>Package and publish.</strong> When all tasks of a rendition are done, write its media playlist; when all renditions are done, write the master playlist, then flip the status. Publishing is the last step, so a viewer never sees a half-built ladder.</li>
+      </ol>
+<figure class="sd-code" data-lang="python" data-collapse="40">
+  <figcaption>transcode_dag.py · runnable: <code>python3 transcode_dag.py</code></figcaption>
+  <pre><code>"""Chunked parallel transcoding: split on keyframes -&gt; encode (chunk x rendition) -&gt; package HLS."""
+from __future__ import annotations
+
+import hashlib
+import math
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from enum import Enum
+
+
+@dataclass(frozen=True)
+class Rendition:
+    name: str
+    width: int
+    height: int
+    kbps: int
+
+
+LADDER = (
+    Rendition("240p", 426, 240, 400),
+    Rendition("360p", 640, 360, 800),
+    Rendition("480p", 854, 480, 1400),
+    Rendition("720p", 1280, 720, 2800),
+    Rendition("1080p", 1920, 1080, 5000),
+)
+SEGMENT_S = 4.0          # one HLS/DASH segment; a multiple of the 2 s keyframe interval
+AUDIO_BPS = 128_000
+
+
+def plan_chunks(duration_s: float, gop_s: float = 2.0, chunk_s: float = SEGMENT_S) -&gt; list[tuple[float, float]]:
+    """Cut points must sit on keyframes (closed GOPs) so chunks encode independently."""
+    if chunk_s % gop_s:
+        raise ValueError("chunk length must be a whole number of GOPs")
+    n = math.ceil(duration_s / chunk_s)
+    return [(i * chunk_s, min((i + 1) * chunk_s, duration_s)) for i in range(n)]
+
+
+class State(Enum):
+    PENDING = "pending"
+    DONE = "done"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class Task:
+    video_id: str
+    chunk: int
+    rendition: Rendition
+
+    @property
+    def task_id(self) -&gt; str:
+        """Deterministic id: a retried or duplicated task overwrites the same output object."""
+        raw = f"{self.video_id}:{self.chunk}:{self.rendition.name}"
+        return hashlib.sha1(raw.encode()).hexdigest()[:12]
+
+    @property
+    def output_key(self) -&gt; str:
+        return f"{self.video_id}/{self.rendition.name}/seg_{self.chunk:05d}.m4s"
+
+
+class Orchestrator:
+    MAX_ATTEMPTS = 3
+
+    def __init__(self, video_id: str, duration_s: float, flaky: set[str] | None = None) -&gt; None:
+        self.video_id = video_id
+        self.chunks = plan_chunks(duration_s)
+        self.tasks = [Task(video_id, i, r) for i in range(len(self.chunks)) for r in LADDER]
+        self.state = {t.task_id: State.PENDING for t in self.tasks}
+        self.attempts = {t.task_id: 0 for t in self.tasks}
+        self.store: dict[str, int] = {}           # stand-in for the segment bucket
+        self._flaky = set(flaky or ())            # task ids that fail on their first attempt
+        self._lock = threading.Lock()
+
+    def _encode(self, task: Task) -&gt; None:
+        with self._lock:
+            self.attempts[task.task_id] += 1
+            first = self.attempts[task.task_id] == 1
+        if first and task.task_id in self._flaky:
+            raise RuntimeError("spot instance reclaimed")
+        start, end = self.chunks[task.chunk]
+        size = int(task.rendition.kbps * 1000 / 8 * (end - start))
+        with self._lock:
+            self.store[task.output_key] = size     # PUT is idempotent: same key, same bytes
+
+    def _run_one(self, task: Task) -&gt; None:
+        for _ in range(self.MAX_ATTEMPTS):
+            try:
+                self._encode(task)
+                with self._lock:
+                    self.state[task.task_id] = State.DONE
+                return
+            except RuntimeError:
+                continue                           # real system: re-enqueue with backoff
+        with self._lock:
+            self.state[task.task_id] = State.FAILED
+
+    def run(self, workers: int = 8) -&gt; dict[str, str]:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(self._run_one, self.tasks))
+        if any(s is not State.DONE for s in self.state.values()):
+            raise RuntimeError("some tasks failed: do not publish")
+        playlists = {f"{r.name}.m3u8": self.media_playlist(r) for r in LADDER}
+        playlists["master.m3u8"] = master_playlist(LADDER)
+        return playlists
+
+    def media_playlist(self, r: Rendition) -&gt; str:
+        lines = ["#EXTM3U", "#EXT-X-VERSION:7", f"#EXT-X-TARGETDURATION:{math.ceil(SEGMENT_S)}",
+                 "#EXT-X-PLAYLIST-TYPE:VOD", f'#EXT-X-MAP:URI="{r.name}/init.mp4"']
+        for i, (start, end) in enumerate(self.chunks):
+            lines += [f"#EXTINF:{end - start:.3f},", f"{r.name}/seg_{i:05d}.m4s"]
+        return "\n".join(lines + ["#EXT-X-ENDLIST"])
+
+
+def master_playlist(ladder: tuple[Rendition, ...]) -&gt; str:
+    lines = ["#EXTM3U", "#EXT-X-VERSION:7"]
+    for r in ladder:
+        peak = int(r.kbps * 1000 * 1.1) + AUDIO_BPS   # BANDWIDTH is the peak rate in bit/s
+        lines.append(f'#EXT-X-STREAM-INF:BANDWIDTH={peak},RESOLUTION={r.width}x{r.height},'
+                     f'CODECS="avc1.640028,mp4a.40.2"')
+        lines.append(f"{r.name}.m3u8")
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    probe = Orchestrator("v42", 130.5)
+    flaky = {t.task_id for t in probe.tasks if t.chunk == 3 and t.rendition.name == "720p"}
+    orch = Orchestrator("v42", 130.5, flaky=flaky)
+    out = orch.run()
+    assert len(orch.chunks) == 33 and len(orch.tasks) == 33 * 5
+    assert orch.attempts[next(iter(flaky))] == 2, "flaky task retried once"
+    assert len(orch.store) == 165, "one object per (chunk, rendition)"
+    assert out["master.m3u8"].count("#EXT-X-STREAM-INF") == 5
+    media = out["720p.m3u8"]
+    assert media.count("#EXTINF") == 33 and "#EXTINF:2.500," in media
+    print(out["master.m3u8"])
+    print("ok:", len(orch.tasks), "tasks,", sum(orch.store.values()) // 1_000_000, "MB of segments")</code></pre>
+</figure>
+      <p>Two refinements a real platform makes. <strong>Per-title encoding</strong>: a cartoon needs far fewer bits than a football match at the same quality, so we analyse complexity and pick the ladder per video, which saves 20-30% of bytes. <strong>Codec by popularity</strong>: every video gets H.264 because everything plays it. Only videos that cross a view threshold get VP9 or AV1, which cut bitrate another 30-50% but cost 5-10 times more to encode. The source is kept, so this is a background re-encode, not a re-upload.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 25-31</span></p>
+  <ul>
+    <li><b>Why say this</b>Chunking on keyframes plus idempotent tasks is the core answer; per-title and codec-by-popularity show cost judgement.</li>
+    <li><b>Draw now</b>Source → [c1][c2]…[cN] → × 5 renditions → playlists → READY.</li>
+    <li><b>Seniority signal</b>Saying why chunks must start on closed GOPs, and that publish is the final atomic step.</li>
+    <li><b>Common mistake</b>"A worker picks up the video and runs FFmpeg." No parallelism, no failure story.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>The default H.264 ladder. Bitrates are typical for this content mix; per-title encoding adjusts them per video.</caption>
+      <thead><tr><th scope="col">Rung</th><th scope="col">Resolution</th><th scope="col">Video bitrate</th><th scope="col">Who gets it</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">240p</th><td>426 × 240</td><td>0.4 Mbps</td><td>Startup, bad mobile</td></tr>
+        <tr><th scope="row">360p</th><td>640 × 360</td><td>0.8 Mbps</td><td>3G, congested cells</td></tr>
+        <tr><th scope="row">480p</th><td>854 × 480</td><td>1.4 Mbps</td><td>Typical phone</td></tr>
+        <tr><th scope="row">720p</th><td>1280 × 720</td><td>2.8 Mbps</td><td>Laptop, good phone</td></tr>
+        <tr class="pick"><th scope="row">1080p</th><td>1920 × 1080</td><td>5.0 Mbps</td><td>TVs, desktop on Wi-Fi</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: adaptive playback</h3>
+      <p>The server doesn't stream; the <strong>client pulls</strong>. The player downloads the master playlist, which lists the rungs, then fetches 4-second segments over plain HTTPS, picking a rung before each one. That's HLS or MPEG-DASH; with CMAF segments both work from the same files.</p>
+      <p>The choice is the <strong>adaptive bitrate (ABR)</strong> algorithm. I'd combine two signals. <strong>Throughput</strong>: a harmonic mean of the last five downloads, used at 80%. <strong>Buffer</strong>: below 8 seconds, drop hard to stop a stall; above 20 seconds, it can afford one rung higher. Then <strong>hysteresis</strong>: step up one rung at a time, step down at once. Start on a low rung so the first frame shows fast (N2), then climb.</p>
+      <p class="stage">ABR on a whiteboard: the best rung under 80% of measured throughput, and step down when the buffer is low. (7 lines.)</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard: <code>abr_core.py</code> · runnable</figcaption>
+        <pre><code>LADDER_KBPS = [235, 750, 1_750, 3_000, 5_800, 16_000]   # 240p ... 4K renditions
+
+
+def next_rung(throughput_kbps: float, buffer_s: float, current: int) -&gt; int:
+    """Pick the best rendition the network can carry with 20% headroom."""
+    best = max([i for i, r in enumerate(LADDER_KBPS) if r &lt;= 0.8 * throughput_kbps], default=0)
+    if buffer_s &lt; 10:
+        return min(best, max(current - 1, 0))            # buffer low: step down, never up
+    return best
+
+
+if __name__ == "__main__":
+    assert next_rung(10_000, 30, 2) == 4                 # 8 Mbit/s usable -&gt; 1080p
+    assert next_rung(10_000, 5, 2) == 1                  # same network, buffer draining
+    assert next_rung(100, 30, 3) == 0</code></pre>
+      </figure>
+<figure class="sd-code" data-lang="python" data-collapse="30">
+  <figcaption>abr.py · runnable: <code>python3 abr.py</code> (simulates good Wi-Fi, a tunnel, then 4G)</figcaption>
+  <pre><code>"""Client-side adaptive bitrate (ABR): throughput estimate + buffer rules + hysteresis."""
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+
+LADDER_KBPS = [400, 800, 1400, 2800, 5000]
+SEGMENT_S = 4.0
+
+
+@dataclass
+class AbrController:
+    ladder: list[int] = field(default_factory=lambda: list(LADDER_KBPS))
+    safety: float = 0.8          # use 80% of measured throughput
+    low_buffer_s: float = 8.0    # below this: protect against a stall
+    high_buffer_s: float = 20.0  # above this: we can afford to probe one rung up
+    window: int = 5
+    _samples: deque = field(default_factory=lambda: deque(maxlen=5))
+
+    def on_segment(self, kbits: float, seconds: float) -&gt; None:
+        self._samples.append(kbits / seconds)
+
+    def estimate_kbps(self) -&gt; float | None:
+        if not self._samples:
+            return None
+        # harmonic mean: one slow download pulls it down hard, which is what we want
+        return len(self._samples) / sum(1 / s for s in self._samples)
+
+    def _highest_under(self, kbps: float) -&gt; int:
+        idx = 0
+        for i, rate in enumerate(self.ladder):
+            if rate &lt;= kbps:
+                idx = i
+        return idx
+
+    def choose(self, buffer_s: float, current: int) -&gt; int:
+        est = self.estimate_kbps()
+        if est is None:
+            return 0                                   # fast start on the lowest rung
+        if buffer_s &lt; self.low_buffer_s:
+            return min(current, self._highest_under(0.5 * est))   # panic: drop at once
+        target = self._highest_under(self.safety * est)
+        if buffer_s &gt; self.high_buffer_s and target + 1 &lt; len(self.ladder) \
+                and self.ladder[target + 1] &lt;= est:
+            target += 1                                # big buffer: spend some of it
+        if target &gt; current:
+            target = current + 1                       # step up one rung at a time
+        return target
+
+
+def simulate(trace_kbps: list[float], max_buffer_s: float = 30.0) -&gt; tuple[list[int], float]:
+    abr, buffer_s, rebuffer_s, idx, picks = AbrController(), 0.0, 0.0, 0, []
+    for bw in trace_kbps:
+        idx = abr.choose(buffer_s, idx)
+        picks.append(abr.ladder[idx])
+        kbits = abr.ladder[idx] * SEGMENT_S
+        dl_s = kbits / bw
+        buffer_s -= dl_s
+        if buffer_s &lt; 0:
+            rebuffer_s += -buffer_s if picks[1:] else 0.0   # startup delay is not a stall
+            buffer_s = 0.0
+        buffer_s = min(buffer_s + SEGMENT_S, max_buffer_s)
+        abr.on_segment(kbits, dl_s)
+    return picks, rebuffer_s
+
+
+if __name__ == "__main__":
+    trace = [9000] * 15 + [1500] * 10 + [6000] * 10      # good wifi, a tunnel, then 4G
+    picks, stalls = simulate(trace)
+    print(picks)
+    assert picks[0] == 400, "start low for a fast first frame"
+    assert 5000 in picks[:15], "climbs to 1080p on good bandwidth"
+    assert max(picks[17:25]) &lt;= 1400, "backs off while bandwidth is 1.5 Mbps"
+    assert stalls == 0.0, "no rebuffering on this trace"
+    print("ok: no stalls; rungs used:", sorted(set(picks)))</code></pre>
+</figure>
+      <p>Startup time is a sum of round trips: DNS, TLS, playback API, manifest, first segment, DRM licence. I cut it by returning the manifest URL with the page, prefetching the first segment of the next video, and running TLS 1.3 or QUIC at the edge.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 31-35</span></p>
+  <ul>
+    <li><b>Why say this</b>Most candidates think the server "adapts". Saying "the client pulls and chooses" is the key insight.</li>
+    <li><b>Draw now</b>A buffer bar with two marks, 8 s and 20 s, and three arrows: panic down, steady, probe up.</li>
+    <li><b>Seniority signal</b>Harmonic mean (punishes outliers), buffer-based logic in the style of BOLA, and the startup round-trip budget.</li>
+    <li><b>Common mistake</b>Choosing quality on the server or by device type only.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: CDN and storage economics</h3>
+      <p>Popularity is extremely skewed: a small fraction of videos takes most of the watch time. I use that twice.</p>
+      <ul>
+        <li><strong>Caching tiers.</strong> Edge (inside ISPs and at internet exchanges) → regional shield → origin bucket. The shield makes the origin see one fetch per segment per region, not one per edge. For the predictable head (new episodes, trending), I <strong>pre-fill</strong> edges off-peak, so peak traffic is mostly hits.</li>
+        <li><strong>Storage tiers.</strong> A video with no views in 90 days keeps only a few rungs in standard storage; the source moves to an archive class at a fraction of the cost. If an old video suddenly trends, I re-encode the missing rungs from the source.</li>
+        <li><strong>Access control at the edge.</strong> Segment URLs carry a signed token (video, expiry, maybe IP prefix) checked by the CDN, so origin never runs auth per segment. Paid content adds DRM: Widevine, FairPlay and PlayReady through one licence service.</li>
+      </ul>
+      <p>View counts come from player heartbeats into Kafka, aggregated by a stream job into sharded counters; the number on the page can lag by a few seconds, and bot filtering runs before a view is counted.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+  <ul>
+    <li><b>Why say this</b>Egress is the biggest bill. Showing you can cut it with tiers and pre-fill is a staff-level instinct.</li>
+    <li><b>Seniority signal</b>Origin shield, ISP-embedded caches, signed URLs at the edge, storage lifecycle tied to popularity.</li>
+    <li><b>Common mistake</b>Treating the CDN as a black box that "just caches", with no plan for the long tail or cache misses.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Here is what breaks and what we do about it, worst first.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">A CDN degrades in a region</th><td>Rebuffering for millions of sessions</td><td>Multi-CDN: the playback API steers new sessions away; players fail over to a second host listed in the manifest</td></tr>
+            <tr><th scope="row">Viral video, cold cache</th><td>Miss storm at the origin</td><td>Shield collapses concurrent misses; pre-fill trending titles; the first segments of every new popular video are pushed early</td></tr>
+            <tr><th scope="row">Spot capacity reclaimed</th><td>Thousands of encodes lost mid-way</td><td>Small chunks, leases, idempotent retries; priority queue so short and popular uploads go first; on-demand fallback for the backlog</td></tr>
+            <tr><th scope="row">Corrupt or hostile upload</th><td>Encoder crash or exploit</td><td>Probe in a sandbox, cap retries and move to a dead-letter queue, mark the video <code>FAILED</code> with a reason</td></tr>
+            <tr><th scope="row">Metadata DB primary lost</th><td>New plays can't start</td><td>Playback reads from replicas and a cache; failover to a synchronous standby in under a minute</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The trade-offs I chose: <strong>4-second segments</strong>, a middle point between adaptation speed and request overhead (2 s adapts faster but doubles requests; 10 s is cheaper but adapts slowly and starts slower). <strong>Storage over compute</strong> for the head (pre-encode every rung) but <strong>compute over storage</strong> for the tail (re-encode on demand). <strong>H.264 everywhere, AV1 only where it pays</strong>.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+  <ul>
+    <li><b>Why say this</b>The CDN failure is the one that hurts users most, so lead with it.</li>
+    <li><b>Seniority signal</b>Quantified segment-length trade-off and a cost-aware codec policy.</li>
+    <li><b>Common mistake</b>Listing failures without a mitigation, or only database failures.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up: uploads go directly to object storage in resumable parts. A Kafka event starts a transcoding DAG that splits each video on keyframes and encodes chunks in parallel on spot workers, idempotently, into a CMAF ladder. Playback is a signed manifest from a small API, then segments from CDN edges and shields, with the client choosing the bitrate. Egress, at 250 Tbps peak, is carried by caches, pre-fill and multi-CDN steering.</p>
+      <p>Next I'd look at live streaming (low-latency HLS with partial segments), a QoE pipeline that feeds rebuffer data back into CDN steering, and per-title encoding with a perceptual quality metric such as VMAF.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+  <ul>
+    <li><b>Why say this</b>Recap the two pipelines and the one number that drives each (120k cores, 250 Tbps).</li>
+    <li><b>Common mistake</b>Ending in the middle of the ABR discussion. Start the wrap-up at minute 42.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How would you change this for live streaming?</summary><div class="ans"><p>Ingest over RTMP or SRT to a regional ingest node, transcode in real time on dedicated (not spot) machines, and package as it goes. For low latency I'd use LL-HLS or low-latency DASH with 1-second partial segments, which gets glass-to-glass delay to about 3-5 seconds. Manifests change every second, so they get a very short CDN TTL while segments stay immutable.</p></div></details>
+    <details><summary>How do you count views at this scale?</summary><div class="ans"><p>Players send a heartbeat every 30 seconds or so into Kafka. A stream job deduplicates by session, filters bots, and counts a view after a minimum watch time. Counts go into sharded counters (say 64 shards per hot video, summed on read) and are cached, so the number on the page is seconds behind, which is fine.</p></div></details>
+    <details><summary>Why not serve video with progressive download of one MP4?</summary><div class="ans"><p>One file can't adapt: on a bad network it stalls, on a good one it wastes nothing but can't improve. Seeking also needs range requests on a huge file. Segments let the player switch rungs every 4 seconds and let the CDN cache small, immutable objects.</p></div></details>
+    <details><summary>How do you resume a half-finished upload?</summary><div class="ans"><p>The session stores which parts arrived with their ETags. The client calls GET on the session, gets the list of missing part numbers, and uploads only those. Sessions expire after about a week and a lifecycle rule aborts unfinished multipart uploads so we don't pay for orphan parts.</p></div></details>
+    <details><summary>How do you keep the encoding cost under control?</summary><div class="ans"><p>Encode only H.264 for everything, add VP9/AV1 when a video crosses a view threshold, use per-title ladders, and run on spot capacity with a priority queue. The source is kept, so better codecs can be applied later only where they save more egress than they cost in compute.</p></div></details>
+    <details><summary>How would you protect paid content?</summary><div class="ans"><p>Short-lived signed URLs checked at the edge stop link sharing. Real protection is DRM: segments encrypted with CENC (one encryption, common to all DRM systems), and the player gets a key from a licence service after an entitlement check, using Widevine, FairPlay or PlayReady depending on the device.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"The video service streams the file to the user."</p><p class="yes">"The client pulls 4-second CMAF segments from the CDN and picks a bitrate per segment; our servers only hand out a signed manifest URL."</p></li>
+    <li><p class="no">"We'll use a queue and workers to transcode."</p><p class="yes">"I split on keyframes into 4-second chunks and fan out chunk × rendition tasks with deterministic ids, so spot interruptions only cost a retry of one chunk."</p></li>
+    <li><p class="no">"Use a CDN for performance."</p><p class="yes">"Peak egress is 250 Tbps, so the CDN is the read path: edge, origin shield with miss collapsing, and off-peak pre-fill of the popular head."</p></li>
+    <li><p class="no">"We'll support all formats."</p><p class="yes">"H.264 for every video so every device plays it; VP9 or AV1 only once a video is popular enough that the egress savings beat the 5-10× encode cost."</p></li>
+    <li><p class="no">"Upload to our server, then copy to S3."</p><p class="yes">"Presigned multipart upload straight to object storage: 16 MB parts, retried individually, so the bytes never touch our fleet."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Two pipelines: 720,000 hours uploaded a day need about 120,000 cores of transcoding; a billion hours watched a day need 250 Tbps of peak egress.</li>
+      <li>Uploads go straight to object storage as resumable 16 MB multipart parts; the source is kept for later re-encodes.</li>
+      <li>A Kafka event starts a DAG: split on keyframes into 4-second chunks, encode chunk × rendition in parallel on spot workers with idempotent task ids, then publish manifests.</li>
+      <li>Playback is a signed manifest from a small API, then CMAF segments from CDN edge and origin shield; the client's ABR picks the rung from throughput and buffer.</li>
+      <li>Cost levers: CDN hit ratio and pre-fill, H.264 for all and AV1 only for popular videos, and storage tiers for the long tail.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="autocomplete.html"><small>← Previous</small><span class="title">Design search autocomplete</span></a>
+  <a class="next" href="file-sync.html"><small>Next →</small><span class="title">Design cloud file storage and sync</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

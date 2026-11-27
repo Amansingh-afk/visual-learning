@@ -1,0 +1,928 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Regularization &amp; normalization · Visual DL notes</title>
+<meta name="description" content="Overfitting and how to fight it: L2 and L1 penalties, dropout, early stopping, augmentation, label smoothing, then BatchNorm and LayerNorm and which values each one averages.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+  .formula-map > li { min-width: 0; }   /* long formulas scroll inside their card on phones */
+  .dt td, .dt th { text-align: right; font-family: var(--mono); font-size: 0.85rem; }
+  .dt th:first-child, .dt td:first-child { text-align: left; font-family: var(--sans); }
+  .dt td.off { color: var(--muted); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="index.html" aria-current="page">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Deep learning &amp; generative AI</a></li>
+    <li aria-current="page">Regularization &amp; normalization</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Deep learning · Topic 6 of 17 · Neural network basics</p>
+  <h1>Regularization, dropout &amp; normalization</h1>
+  <p class="big-idea">Big networks love to memorise. Regularization <em>makes memorising harder</em>, so the network learns the general rule instead. Normalization keeps the numbers inside the network in a healthy range, so training stays fast and stable.</p>
+  <div class="hero-meta"><span>About 25 minutes</span><span>Needs: training loop and optimizers (topics 1 to 5); mean and variance</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>A student who memorises last year's answers word for word aces the practice sheet and fails when the questions are reworded. A team where anyone might be off sick on a given day makes sure several people know each job. Both pictures are about the same problem: relying too much on the details of what you have already seen.</p>
+  </div>
+  <p><span class="t">Overfitting</span> means the model memorises the training data, noise and all, and does badly on new data. It happens when there is little data and many parameters. The sign: training accuracy keeps rising while validation accuracy stalls or falls, so the gap between them grows. <span class="t">Regularization</span> is any technique that makes the model simpler or more robust so it <span class="t">generalizes</span> better.</p>
+  <ul>
+    <li>The <strong>memorising student</strong> is an overfit model. A classic example: a degree-9 polynomial through 10 points hits every point but has huge coefficients (hundreds of thousands) and wiggles wildly. <strong>Overfitting tends to come with large weights</strong>.</li>
+    <li>Charging a fee for large weights is a <span class="t">weight penalty</span> (L2 or L1).</li>
+    <li>The <strong>team with absent members</strong> is <span class="t">dropout</span>: random neurons are switched off during training.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1: dropout ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Switch neurons off at random, every step</h3>
+    <p>In training mode, each hidden neuron is dropped with probability <i>p</i>. Press "Next training step" to draw a new random mask. The table follows the first hidden layer's four outputs.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="A small network. Dropped hidden neurons are crossed out and their connections removed."></svg>
+  </div>
+  <div class="table-wrap">
+    <table class="dt" aria-live="polite">
+      <thead><tr><th>first hidden layer</th><th>neuron 1</th><th>neuron 2</th><th>neuron 3</th><th>neuron 4</th></tr></thead>
+      <tbody id="v1-table"></tbody>
+    </table>
+  </div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v1-mode-label">Mode</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-mode-label">
+        <input type="radio" name="v1-mode" id="v1-mode-train" value="train" checked><label for="v1-mode-train">Training</label>
+        <input type="radio" name="v1-mode" id="v1-mode-test" value="test"><label for="v1-mode-test">Test</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v1-p">Drop probability <span class="m"><i>p</i></span></label>
+      <input type="range" id="v1-p" min="0" max="0.9" step="0.1" value="0.5">
+      <output id="v1-p-out" for="v1-p"></output>
+    </div>
+    <div class="btn-row">
+      <button class="btn primary" type="button" id="v1-next">Next training step</button>
+      <button class="btn" type="button" id="v1-auto">Auto</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Keep probability q = 1 − p</span><span class="v" id="v1-q">0</span></div>
+    <div class="readout accent"><span class="k">Hidden neurons on this step</span><span class="v" id="v1-on">0</span></div>
+    <div class="readout"><span class="k">Inverted scale 1/q</span><span class="v" id="v1-scale">0</span></div>
+    <div class="readout"><span class="k">Possible thinned networks</span><span class="v" id="v1-ens">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Worked example.</strong> <span class="m"><i>p</i> = 0.5</span>, mask [1, 0, 1, 0] on <span class="m"><i>h</i> = [0.2, 0.8, −0.5, 1.0]</span>. Classic: [0.2, 0, −0.5, 0]. Inverted scales survivors by 2: [0.4, 0, −1.0, 0].</span><button class="btn small" type="button" data-try="note">Set it up</button></li>
+    <li><span><strong>Switch to test.</strong> Every neuron is on. Classic dropout must now multiply outputs by <i>q</i> = 0.5, giving [0.1, 0.4, −0.25, 0.5]. Inverted dropout does nothing at test time.</span><button class="btn small" type="button" data-try="test">Set it up</button></li>
+    <li><span><strong>Many networks in one.</strong> Press Auto. Each step trains a different thinned network. With 8 hidden neurons there are 2<sup>8</sup> = 256 possible ones, all sharing the same weights: an <span class="t">ensemble</span> for free.</span><button class="btn small" type="button" data-try="auto">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Why scale?</strong> If half the neurons are off in training, the next layer gets about half the usual total. Doubling the survivors keeps the total the same as at test time, when all are on. In general a fraction <i>q</i> of the neurons are on in training. Scaling by <i>q</i> at test (classic) or by 1/<i>q</i> in training (inverted, used by PyTorch) makes the expected values match.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>A different random set each pass.</strong> Every forward pass in training zeroes a fraction <i>p</i> of the neurons. The next pass picks a new random set.</li>
+    <li><strong>No neuron can be relied on.</strong> So the network learns redundant, robust features. Neurons cannot form fragile partnerships that only work together. Such partnerships are called <span class="t">co-adaptation</span>.</li>
+    <li><strong>An ensemble that shares weights.</strong> It is like training many thinned networks at once and averaging them at test time.</li>
+    <li><strong>Training only, no parameters.</strong> Dropout adds no weights. A typical setting is <i>p</i> = 0.5 on the fully connected layers before the classifier (AlexNet, VGG).</li>
+    <li><strong>Fix the scale.</strong> At test time all neurons are on. Classic dropout multiplies by <i>q</i> at test; <span class="t">inverted dropout</span> divides survivors by <i>q</i> during training and does nothing at test.</li>
+  </ol>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>In PyTorch's <code>nn.Dropout(p)</code>, <i>p</i> is the probability of <strong>dropping</strong>, not keeping. Dropout is active only in <code>model.train()</code>; <code>model.eval()</code> turns it off. Dropout alone does not limit how large weights get, so it is usually combined with L2.</p>
+  </div>
+  <p>Variants: <span class="t">DropConnect</span> drops single weights instead of whole neurons. <span class="t">DropBlock</span> drops whole patches of a feature map: neighbouring pixels are so alike that dropping single ones removes little, but dropping a block (say, a dog's head) forces the network to use other parts. <span class="t">Stochastic depth</span> skips whole residual blocks at random during training.</p>
+</section>
+
+<!-- ============ VIZ 2: L1 vs L2 ============ -->
+<section class="story" aria-labelledby="s-pen">
+  <h2 id="s-pen"><span class="num">03</span>Weight penalties: L2 shrinks, L1 zeroes</h2>
+  <p>Add a fee for large weights to the loss. <span class="t">L2</span> (ridge, or <span class="t">weight decay</span>) charges the square of each weight. <span class="t">L1</span> (lasso) charges its absolute size. The strength of the fee is <i>λ</i>. They sound alike but behave very differently near zero.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Pull eight weights toward zero</h3>
+    <p>The faint outlines are the weights the data alone would like. The solid bars are where each weight settles once the penalty also pulls. Press Run to watch the training steps, or move <i>λ</i>.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Bar chart of eight weights. Outlines show the data's preferred values, solid bars the penalised weights."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-muted"><span class="swatch dash"></span><span class="c-muted">what the data wants (w*)</span></li>
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">weight with the penalty</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">exactly zero</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-pen-label">Penalty</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-pen-label">
+        <input type="radio" name="v2-pen" id="v2-pen-l2" value="l2" checked><label for="v2-pen-l2">L2</label>
+        <input type="radio" name="v2-pen" id="v2-pen-l1" value="l1"><label for="v2-pen-l1">L1</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v2-lam">Strength <span class="m"><i>λ</i></span></label>
+      <input type="range" id="v2-lam" min="0" max="1.5" step="0.05" value="0.5">
+      <output id="v2-lam-out" for="v2-lam"></output>
+    </div>
+    <div class="btn-row">
+      <button class="btn primary" type="button" id="v2-run">Run</button>
+      <button class="btn" type="button" id="v2-reset">Reset to w*</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Step</span><span class="v" id="v2-t">0</span></div>
+    <div class="readout accent"><span class="k">Weights exactly 0</span><span class="v" id="v2-zero">0</span></div>
+    <div class="readout"><span class="k">Sum of |w|</span><span class="v" id="v2-sum">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>L2 at λ = 0.5.</strong> Every weight shrinks to w*/(1 + λ) = two thirds of its size. None becomes exactly zero.</span><button class="btn small" type="button" data-try2="l2">Set it up</button></li>
+    <li><span><strong>L1 at λ = 0.5.</strong> Every weight is pulled toward 0 by the same amount, 0.5. The three small ones (0.3, −0.2 and −0.45) land on exactly zero: a <span class="t">sparse</span> model.</span><button class="btn small" type="button" data-try2="l1">Set it up</button></li>
+    <li><span><strong>Strong L1.</strong> λ = 1.5 leaves only the two biggest weights alive.</span><button class="btn small" type="button" data-try2="l1big">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> each weight has its own data loss ½(<i>w</i> − <i>w</i>*)<sup>2</sup>. L2 adds (<i>λ</i>/2)<i>w</i><sup>2</sup>; L1 adds <i>λ</i>|<i>w</i>|. Steps use <i>η</i> = 0.1; for L1, any weight that would cross zero stops at zero (the usual "soft-threshold" step: shrink toward zero by a fixed amount, and stop at zero instead of crossing it).</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-other">
+  <h2 id="s-other"><span class="num">04</span>Other cheap regularizers</h2>
+  <ul>
+    <li><span class="t">Early stopping</span>: watch the validation loss and stop when it has not improved for <span class="t">patience</span> epochs (for example 5). Keep the best checkpoint.</li>
+    <li><span class="t">Data augmentation</span>: make new training examples by random crops, flips and colour jitter. AlexNet also used <span class="t">"Fancy PCA"</span>: add random multiples of the main colour directions of the RGB pixels, so the lighting changes but the object stays the same.</li>
+    <li><span class="t">Label smoothing</span>: replace the one-hot target by mixing in a little of the uniform distribution. The true class gets 1 − <i>ε</i> + <i>ε</i>/<i>K</i> and every other class <i>ε</i>/<i>K</i>. With hard 0/1 targets, softmax can never reach them, so the network keeps growing its logits and becomes over-confident. With <i>ε</i> = 0.1 and <i>K</i> = 4, [0, 1, 0, 0] becomes [0.025, 0.925, 0.025, 0.025].</li>
+    <li><strong>Ensembles</strong> (averaging several separately trained models) and BatchNorm's mild noise also regularize.</li>
+  </ul>
+</section>
+
+<!-- ============ 05 NORMALIZATION ============ -->
+<section class="story" aria-labelledby="s-norm">
+  <p class="kicker">Part 2 of this page: keeping numbers in a sane range (normalization)</p>
+  <h2 id="s-norm"><span class="num">05</span>Normalization: same recipe, different slices</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Two teachers mark the same class. One marks out of 10, the other out of 100. To compare students fairly you rescale: subtract each teacher's average and divide by how spread out their marks are. Now every set of marks has average 0 and spread 1.</p>
+  </div>
+  <p>A <span class="t">normalization layer</span> does that to the numbers flowing through a network: subtract the mean, divide by the standard deviation, then let the network rescale with two learned numbers, <i>γ</i> (scale) and <i>β</i> (shift). The variants differ only in <strong>which values they average over</strong>.</p>
+  <p>Why bother? Each layer's input keeps changing during training because the layers before it are changing. A layer is always chasing a moving target. This is called <span class="t">internal covariate shift</span>. (Later work suggests BatchNorm helps mainly by making the loss surface smoother, but the practical benefits are the same.)</p>
+</section>
+
+<figure class="viz" id="viz3" aria-labelledby="viz3-title">
+  <div class="viz-head">
+    <h3 id="viz3-title">Pick a cell and see which values it is averaged with</h3>
+    <p>Rows are 4 examples in a mini-batch, columns are 4 features. BatchNorm averages <strong>down a column</strong> (one feature across the batch). LayerNorm averages <strong>along a row</strong> (all features of one example). Click a cell, or use Tab and Enter.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v3-svg" role="img" aria-label="Two 4 by 4 grids: the raw values and the normalised values. The highlighted group shows which values were averaged together."></svg>
+  </div>
+  <div class="viz-stage">
+    <svg id="v3-hist" role="img" aria-label="Dot plots of all 16 values before and after normalization."></svg>
+  </div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v3-mode-label">Method</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v3-mode-label">
+        <input type="radio" name="v3-mode" id="v3-mode-bn" value="bn" checked><label for="v3-mode-bn">BatchNorm</label>
+        <input type="radio" name="v3-mode" id="v3-mode-ln" value="ln"><label for="v3-mode-ln">LayerNorm</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v3-g">Scale <span class="m"><i>γ</i></span></label>
+      <input type="range" id="v3-g" min="0.5" max="3" step="0.1" value="1">
+      <output id="v3-g-out" for="v3-g"></output>
+    </div>
+    <div class="control grow">
+      <label for="v3-b">Shift <span class="m"><i>β</i></span></label>
+      <input type="range" id="v3-b" min="-2" max="2" step="0.1" value="0">
+      <output id="v3-b-out" for="v3-b"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Group</span><span class="v" id="v3-grp">0</span></div>
+    <div class="readout"><span class="k">Mean μ</span><span class="v" id="v3-mu">0</span></div>
+    <div class="readout"><span class="k">Variance σ²</span><span class="v" id="v3-var">0</span></div>
+    <div class="readout accent"><span class="k">Group after (γx̂ + β)</span><span class="v" id="v3-out">0</span></div>
+  </div>
+  <p class="verdict" id="v3-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>BatchNorm, worked example.</strong> Column 1 is [1, 2, 3, 6]: <i>μ</i> = 3, <i>σ</i><sup>2</sup> = 3.5. With <i>γ</i> = 2, <i>β</i> = 1 the outputs are [−1.138, −0.069, 1, 4.207].</span><button class="btn small" type="button" data-try3="bn">Set it up</button></li>
+    <li><span><strong>LayerNorm, worked example.</strong> Row 2 is [2, 4, 6, 8]: <i>μ</i> = 5, <i>σ</i><sup>2</sup> = 5, giving about [−1.342, −0.447, 0.447, 1.342].</span><button class="btn small" type="button" data-try3="ln">Set it up</button></li>
+    <li><span><strong>Same cell, different neighbours.</strong> Keep the cell "2" (row 2, column 1) and flip between the methods. Its normalised value changes because it is compared with a different group.</span><button class="btn small" type="button" data-try3="flip">Set it up</button></li>
+  </ul>
+  <figcaption>Variance here divides by the group size (4); the small constant <i>ε</i> is left out.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-bn">
+  <h2 id="s-bn"><span class="num">06</span>BatchNorm, LayerNorm and friends</h2>
+  <ol class="steps">
+    <li><strong><span class="t">Batch Normalization (BN)</span>.</strong> For each feature (or each <strong>channel</strong> in a CNN), compute the mean and variance across the mini-batch, and also across all pixel positions for images. Standardise, then apply <i>γ</i> and <i>β</i>. That is <strong>2 learnable parameters per channel</strong>.</li>
+    <li><strong>γ and β can undo it.</strong> Setting <i>γ</i> = <i>σ</i> and <i>β</i> = <i>μ</i> gives back the input, so BN never reduces what a layer can represent.</li>
+    <li><strong>Train vs test.</strong> At test time you may predict one example at a time, so there is no batch to average. BN keeps a <span class="t">running mean and variance</span> during training and uses those at test time. It is an <span class="t">exponential moving average</span>: a running average where each new batch counts for, say, 10% and the old average for 90%. In PyTorch, <code>model.eval()</code> makes this switch. BN remembers this average mean and spread from training; they are not learned by gradient descent.</li>
+    <li><strong>Usual order:</strong> Conv → BN → ReLU → Pool. The conv can use <code>bias=False</code>, because BN subtracts the mean anyway and <i>β</i> supplies the shift.</li>
+    <li><strong><span class="t">Layer Normalization (LN)</span>.</strong> Average across all features of a single example. It does not depend on batch size at all (works with batch 1) and behaves the same in training and test. It is the standard choice in RNNs and Transformers.</li>
+  </ol>
+  <p><strong>Benefits of BN:</strong> faster convergence, safe higher learning rates, less sensitivity to initialization, help against vanishing and exploding gradients, and mild regularization (each example's result depends on the random batch it lands in). <strong>Where BN struggles:</strong> small batches (below about 8 to 16) give noisy statistics; RNNs and variable-length sequences would need separate statistics per time step; and the running statistics can go stale when the data shifts.</p>
+  <figure class="fig">
+    <svg id="fam-svg" viewBox="0 0 640 210" role="img" aria-label="Four grids of batch by channel. BatchNorm shades one channel across the batch, LayerNorm one example across all channels, InstanceNorm one example and one channel, GroupNorm one example and a group of channels."></svg>
+    <figcaption>A CNN activation has shape (<i>N</i>, <i>C</i>, <i>H</i>, <i>W</i>) = (batch, channels, height, width). Each square here stands for all <i>H</i> × <i>W</i> pixels of one example and one channel. The shaded squares are averaged together.</figcaption>
+  </figure>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Method</th><th>Averages over</th><th>Best for</th></tr></thead>
+      <tbody>
+        <tr><td>BatchNorm</td><td>batch + spatial (<i>N</i>, <i>H</i>, <i>W</i>), per channel</td><td>CNNs with decent batch sizes</td></tr>
+        <tr><td>LayerNorm</td><td>all features of one example (<i>C</i>, <i>H</i>, <i>W</i>)</td><td>RNNs, Transformers, batch size 1</td></tr>
+        <tr><td><span class="t">InstanceNorm</span></td><td><i>H</i>, <i>W</i> for one example and one channel</td><td>style transfer</td></tr>
+        <tr><td><span class="t">GroupNorm</span></td><td>groups of channels within one example</td><td>small batches (much better than BN there)</td></tr>
+      </tbody>
+      <caption>Older: AlexNet used Local Response Normalization (LRN), a competition between neighbouring channels. It is no longer used.</caption>
+    </table>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">07</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Overfitting</dt><dd>Training accuracy up, validation down: the model memorised.</dd></div>
+    <div><dt>Regularization</dt><dd>Anything that makes a model simpler or more robust so it generalizes.</dd></div>
+    <div><dt>L2 / ridge / weight decay</dt><dd>Add (<i>λ</i>/2)Σ<i>w</i><sup>2</sup>; gradient adds <i>λw</i>; shrinks weights, rarely to zero.</dd></div>
+    <div><dt>L1 / lasso</dt><dd>Add <i>λ</i>Σ|<i>w</i>|; gradient adds <i>λ</i>·sign(<i>w</i>); sets many weights exactly to zero.</dd></div>
+    <div><dt>Sparse model</dt><dd>Most weights are exactly zero (useful for pruning).</dd></div>
+    <div><dt>λ (lambda)</dt><dd>The penalty strength.</dd></div>
+    <div><dt>Dropout (p)</dt><dd>Randomly switch off a fraction <i>p</i> of neurons in each training pass.</dd></div>
+    <div><dt>Co-adaptation</dt><dd>Neurons relying on each other in fragile ways; dropout prevents it.</dd></div>
+    <div><dt>Classic vs inverted dropout</dt><dd>Scale by <i>q</i> at test / scale survivors by 1/<i>q</i> in training (PyTorch).</dd></div>
+    <div><dt>DropConnect / DropBlock</dt><dd>Drop single weights / drop whole patches of a feature map.</dd></div>
+    <div><dt>Stochastic depth</dt><dd>Randomly skip whole residual blocks in training.</dd></div>
+    <div><dt>Early stopping, patience</dt><dd>Stop when validation loss has not improved for <i>patience</i> epochs; keep the best checkpoint.</dd></div>
+    <div><dt>Data augmentation</dt><dd>New examples from crops, flips, colour jitter, Fancy PCA.</dd></div>
+    <div><dt>Label smoothing (ε)</dt><dd>Soft targets: 1 − <i>ε</i> + <i>ε</i>/<i>K</i> for the true class, <i>ε</i>/<i>K</i> elsewhere.</dd></div>
+    <div><dt>Internal covariate shift</dt><dd>A layer's input distribution keeps changing as earlier layers train.</dd></div>
+    <div><dt>Batch Normalization</dt><dd>Standardise each channel over the batch (and pixels), then γ, β.</dd></div>
+    <div><dt>γ, β</dt><dd>Learned scale and shift, one pair per channel (2 parameters per channel).</dd></div>
+    <div><dt>Running statistics</dt><dd>Moving averages of μ and σ² that BN uses at test time.</dd></div>
+    <div><dt>Layer Normalization</dt><dd>Standardise over all features of one example; same in train and test.</dd></div>
+    <div><dt>InstanceNorm / GroupNorm</dt><dd>One example and one channel / one example and a group of channels.</dd></div>
+    <div><dt>Local Response Normalization</dt><dd>AlexNet's old channel-competition normalization; obsolete.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">08</span>The maths, gently</h2>
+  <h3>Penalties</h3>
+  <div class="math left">L2:&nbsp; L<sub>total</sub> = L + (<i>λ</i>/2) · Σ <i>w</i><sup>2</sup>&nbsp;&nbsp; → gradient adds <i>λw</i><br>L1:&nbsp; L<sub>total</sub> = L + <i>λ</i> · Σ |<i>w</i>|&nbsp;&nbsp; → gradient adds <i>λ</i> · sign(<i>w</i>)</div>
+  <dl class="where">
+    <div><dt>L</dt><dd>the data loss</dd></div>
+    <div><dt><i>λ</i></dt><dd>the penalty strength</dd></div>
+    <div><dt>sign(<i>w</i>)</dt><dd>+1 for a positive weight, −1 for a negative one</dd></div>
+  </dl>
+  <p>L2's push is proportional to the weight, so it weakens near 0 and the weight never quite gets there. L1 pushes every weight with the same force <i>λ</i>, so small weights are pushed all the way to exactly 0.</p>
+
+  <h3>Dropout</h3>
+  <div class="math left">classic, training:&nbsp; <i>h</i>′ = mask ⊙ <i>h</i>;&nbsp;&nbsp; test:&nbsp; <i>q</i> · <i>h</i><br>inverted, training:&nbsp; <i>h</i>′ = mask ⊙ <i>h</i> / <i>q</i>;&nbsp;&nbsp; test:&nbsp; <i>h</i></div>
+  <dl class="where">
+    <div><dt>mask</dt><dd>a list of random 0s and 1s; each entry is 1 with probability <i>q</i></dd></div>
+    <div><dt><i>q</i></dt><dd>the keep probability, 1 − <i>p</i></dd></div>
+    <div><dt>⊙</dt><dd>multiply entry by entry</dd></div>
+  </dl>
+
+  <h3>Batch Normalization</h3>
+  <div class="math left"><i>μ</i><sub>B</sub> = (1/<i>m</i>) Σ<sub><i>i</i></sub> <i>x</i><sub><i>i</i></sub><br><i>σ</i><sub>B</sub><sup>2</sup> = (1/<i>m</i>) Σ<sub><i>i</i></sub> (<i>x</i><sub><i>i</i></sub> − <i>μ</i><sub>B</sub>)<sup>2</sup><br><i>x̂</i><sub><i>i</i></sub> = (<i>x</i><sub><i>i</i></sub> − <i>μ</i><sub>B</sub>) / √(<i>σ</i><sub>B</sub><sup>2</sup> + <i>ε</i>)<br><i>y</i><sub><i>i</i></sub> = <i>γ</i> · <i>x̂</i><sub><i>i</i></sub> + <i>β</i></div>
+  <dl class="where">
+    <div><dt><i>m</i></dt><dd>how many values are averaged: the batch size <i>N</i> for a dense layer, <i>N</i> · <i>H</i> · <i>W</i> per channel for a conv layer</dd></div>
+    <div><dt><i>μ</i><sub>B</sub>, <i>σ</i><sub>B</sub><sup>2</sup></dt><dd>the batch mean and variance</dd></div>
+    <div><dt><i>ε</i></dt><dd>a small constant for safety (no dividing by zero)</dd></div>
+    <div><dt><i>x̂</i></dt><dd>the standardised value: mean 0, variance 1</dd></div>
+    <div><dt><i>γ</i>, <i>β</i></dt><dd>learned scale and shift, one pair per channel</dd></div>
+  </dl>
+  <p>Worked: <i>x</i> = [1, 2, 3, 6], <i>γ</i> = 2, <i>β</i> = 1. <i>μ</i> = 12/4 = 3. <i>σ</i><sup>2</sup> = (4 + 1 + 0 + 9)/4 = 3.5, so <i>σ</i> = 1.871. <i>x̂</i> = [−1.069, −0.535, 0, 1.604]. <i>y</i> = 2<i>x̂</i> + 1 = [−1.138, −0.069, 1, 4.207].</p>
+  <p>LayerNorm uses the same formulas over one example's features. <i>x</i> = [2, 4, 6, 8]: <i>μ</i> = 5, <i>σ</i><sup>2</sup> = (9 + 1 + 1 + 9)/4 = 5, <i>σ</i> ≈ 2.236, <i>x̂</i> ≈ [−1.342, −0.447, 0.447, 1.342]. Output <i>y</i><sub><i>d</i></sub> = <i>γ</i><sub><i>d</i></sub><i>x̂</i><sub><i>d</i></sub> + <i>β</i><sub><i>d</i></sub> for each feature <i>d</i>.</p>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">09</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>Overfitting = training accuracy up, validation down. Regularization fights it.</li>
+      <li>L2 shrinks weights toward 0; L1 sets many exactly to 0.</li>
+      <li>Dropout zeroes random neurons only in training. Inverted dropout scales survivors by 1/(1 − <i>p</i>), so nothing changes at test. PyTorch's <i>p</i> is the drop probability.</li>
+      <li>Early stopping, augmentation and label smoothing are cheap extra regularizers.</li>
+      <li>Normalize = subtract mean, divide by std, then γ, β (2 parameters per channel).</li>
+      <li>BN averages over the batch and uses running statistics at test; LN averages over one example's features and is the same in train and test, which is why Transformers use LN.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ 10 GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">10</span>Go deeper</h2>
+  <p>BatchNorm and dropout worked through by hand, every formula in one place, and the traps people fall into.</p>
+
+  <!-- 1. Worked examples -->
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" id="ws1" role="group" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: BatchNorm on one channel</h4>
+      <p>A batch of 4 values for one channel, <span class="m"><i>x</i> = [1, 2, 3, 6]</span>, learned scale <span class="m"><i>γ</i> = 2</span> and shift <span class="m"><i>β</i> = 1</span>. We ignore the tiny <i>ε</i>. Here <i>σ</i> means standard deviation (spread), not the sigmoid.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="Three number lines: the raw values, the standardised values centred on 0, and the final rescaled values. Dots fill in as the steps reach each line; the mean is marked on each line."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Mean: <i>μ</i> = (1 + 2 + 3 + 6) / 4 = 12 / 4 = 3.</div>
+          <p class="step-why">The centre of this channel's values in the batch.</p></li>
+        <li><div class="step-work">Variance: <i>σ</i><sup>2</sup> = ((−2)<sup>2</sup> + (−1)<sup>2</sup> + 0<sup>2</sup> + 3<sup>2</sup>) / 4 = 14 / 4 = 3.5, so <i>σ</i> ≈ 1.871.</div>
+          <p class="step-why">The typical distance from the centre. BatchNorm divides by <i>m</i> = 4, not by <i>m</i> − 1.</p></li>
+        <li><div class="step-work"><i>x̂</i> = (<i>x</i> − 3) / 1.871 ≈ [−1.069, −0.535, 0, 1.604].</div>
+          <p class="step-why">Subtract the mean, divide by the spread. The values keep their order and relative gaps.</p></li>
+        <li><div class="step-work">Check: mean of <i>x̂</i> = 0, variance of <i>x̂</i> = 1.</div>
+          <p class="step-why">Whatever scale the layer before produced, the next layer now sees a standard spread.</p></li>
+        <li><div class="step-work"><i>y</i> = 2<i>x̂</i> + 1 ≈ [−1.138, −0.069, 1, 4.207].</div>
+          <p class="step-why">The learned <i>γ</i> and <i>β</i> stretch and move the values to whatever spread suits the network. With <i>γ</i> = <i>σ</i> and <i>β</i> = <i>μ</i> it could even undo the normalisation.</p></li>
+        <li><div class="step-work">At test time: use the running averages of <i>μ</i> and <i>σ</i><sup>2</sup> saved during training, not this batch's.</div>
+          <p class="step-why">At test time there may be just one image, so there is no batch to average over. BatchNorm switches to the averages it collected while training, so the same input always gives the same output.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" id="ws2" role="group" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: classic vs inverted dropout</h4>
+      <p>Four neuron outputs <span class="m"><i>h</i> = [0.2, 0.8, −0.5, 1.0]</span>, drop probability <span class="m"><i>p</i> = 0.5</span>, so keep probability <span class="m"><i>q</i> = 0.5</span>. This pass the random mask is [1, 0, 1, 0].</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="Four bars, one per neuron, showing the values passed on at the current step: the original outputs, then the dropped outputs, then the classic and inverted versions at training and test time."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Without dropout: <i>h</i> = [0.2, 0.8, −0.5, 1.0].</div>
+          <p class="step-why">What the next layer would see from these four neurons.</p></li>
+        <li><div class="step-work">Classic, training: mask ⊙ <i>h</i> = [0.2, 0, −0.5, 0].</div>
+          <p class="step-why">Neurons 2 and 4 were switched off for this pass. Next pass a different random half will be off.</p></li>
+        <li><div class="step-work">Classic, test: <i>q</i> · <i>h</i> = 0.5 × <i>h</i> = [0.1, 0.4, −0.25, 0.5].</div>
+          <p class="step-why">At test time every neuron is on. Halving the outputs makes them match the average seen in training.</p></li>
+        <li><div class="step-work">Inverted, training: mask ⊙ <i>h</i> / <i>q</i> = [0.4, 0, −1.0, 0].</div>
+          <p class="step-why">Survivors are scaled up by 1/<i>q</i> = 2 during training instead, so nothing needs changing later.</p></li>
+        <li><div class="step-work">Inverted, test: <i>h</i> unchanged = [0.2, 0.8, −0.5, 1.0].</div>
+          <p class="step-why">That is why PyTorch uses the inverted form: <code>model.eval()</code> just switches dropout off.</p></li>
+        <li><div class="step-work">Check neuron 2 (0.8), inverted: average in training = 0.5 × 1.6 + 0.5 × 0 = 0.8 = test value.</div>
+          <p class="step-why">Averaged over many random masks, the training output equals the test output. Classic dropout matches too: 0.5 × 0.8 = 0.4 in both.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws3-title">
+    <div class="stepper-head">
+      <h4 id="ws3-title">Example 3: L2 vs L1 push, and label smoothing</h4>
+      <p>Penalty strength <span class="m"><i>λ</i> = 0.1</span>. Then soft targets with <span class="m"><i>ε</i> = 0.1</span> and <span class="m"><i>K</i> = 4</span> classes.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">Weight <i>w</i> = 0.5: L2 adds <i>λw</i> = 0.05 to its gradient; L1 adds <i>λ</i> · sign(<i>w</i>) = 0.1.</div>
+          <p class="step-why">Both penalties pull a large weight toward 0.</p></li>
+        <li><div class="step-work">Weight <i>w</i> = 0.01: L2 adds 0.001; L1 still adds 0.1.</div>
+          <p class="step-why">L2's pull fades as the weight shrinks, so the weight never quite reaches 0. L1's pull stays the same size and drives small weights to exactly 0: sparse models.</p></li>
+        <li><div class="step-work">Label smoothing: other classes get <i>ε</i>/<i>K</i> = 0.1/4 = 0.025.</div>
+          <p class="step-why">A little of the target is spread evenly over all classes.</p></li>
+        <li><div class="step-work">True class: 1 − 0.1 + 0.025 = 0.925, so [0, 1, 0, 0] → [0.025, 0.925, 0.025, 0.025]. Sum = 1.</div>
+          <p class="step-why">Softmax reaches exactly 1 only when one logit is infinitely bigger than the rest, so with a target of 1 the model keeps pushing that logit up forever. Softmax can actually reach 0.925, so the logits stop growing and the model is less over-confident.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <!-- 2. Formula map -->
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>L2 penalty (weight decay)</h4>
+      <div class="math">L<sub>total</sub> = L + (<i>λ</i>/2) Σ <i>w</i><sup>2</sup>&nbsp; → gradient adds <i>λw</i></div>
+      <dl class="where">
+        <div><dt>L</dt><dd>data loss</dd></div>
+        <div><dt><i>λ</i></dt><dd>penalty strength</dd></div>
+      </dl>
+      <p class="use-when">you want all weights small and spread out; the default penalty.</p>
+    </li>
+    <li class="formula-card">
+      <h4>L1 penalty</h4>
+      <div class="math">L<sub>total</sub> = L + <i>λ</i> Σ |<i>w</i>|&nbsp; → gradient adds <i>λ</i> · sign(<i>w</i>)</div>
+      <dl class="where">
+        <div><dt>sign(<i>w</i>)</dt><dd>+1 for positive, −1 for negative weights</dd></div>
+      </dl>
+      <p class="use-when">you want many weights to become exactly 0 (a sparse, prunable model).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Dropout, classic and inverted</h4>
+      <div class="math left">classic: train mask ⊙ <i>h</i>, test <i>q</i> · <i>h</i><br>inverted: train mask ⊙ <i>h</i> / <i>q</i>, test <i>h</i></div>
+      <dl class="where">
+        <div><dt>mask</dt><dd>random 0s and 1s; 1 with probability <i>q</i></dd></div>
+        <div><dt><i>q</i></dt><dd>keep probability 1 − <i>p</i>; <i>p</i> is the drop probability</dd></div>
+        <div><dt>⊙</dt><dd>multiply entry by entry</dd></div>
+      </dl>
+      <p class="use-when">a large dense layer overfits; typical <i>p</i> = 0.5 before the classifier.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Label smoothing</h4>
+      <div class="math">true class 1 − <i>ε</i> + <i>ε</i>/<i>K</i>,&nbsp; others <i>ε</i>/<i>K</i><span class="eq-note"><i>ε</i> = 0.1, <i>K</i> = 4: [0.025, 0.925, 0.025, 0.025]</span></div>
+      <dl class="where">
+        <div><dt><i>ε</i></dt><dd>how much of the target to spread out</dd></div>
+        <div><dt><i>K</i></dt><dd>number of classes</dd></div>
+      </dl>
+      <p class="use-when">a classifier becomes over-confident with hard 0/1 targets.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Batch Normalization</h4>
+      <div class="math left"><i>μ</i><sub>B</sub> = (1/<i>m</i>) Σ<sub><i>i</i></sub> <i>x</i><sub><i>i</i></sub><br><i>σ</i><sub>B</sub><sup>2</sup> = (1/<i>m</i>) Σ<sub><i>i</i></sub> (<i>x</i><sub><i>i</i></sub> − <i>μ</i><sub>B</sub>)<sup>2</sup><br><i>x̂</i><sub><i>i</i></sub> = (<i>x</i><sub><i>i</i></sub> − <i>μ</i><sub>B</sub>) / √(<i>σ</i><sub>B</sub><sup>2</sup> + <i>ε</i>)<br><i>y</i><sub><i>i</i></sub> = <i>γx̂</i><sub><i>i</i></sub> + <i>β</i></div>
+      <dl class="where">
+        <div><dt><i>m</i></dt><dd>values averaged: <i>N</i> (dense) or <i>N</i> · <i>H</i> · <i>W</i> per channel (conv)</dd></div>
+        <div><dt><i>ε</i></dt><dd>small constant, no dividing by 0</dd></div>
+        <div><dt><i>γ</i>, <i>β</i></dt><dd>learned scale and shift, one pair per channel</dd></div>
+      </dl>
+      <p class="use-when">a CNN with a decent batch size trains slowly or needs a small learning rate.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Layer Normalization</h4>
+      <div class="math">same <i>μ</i>, <i>σ</i><sup>2</sup>, <i>x̂</i> over one example's features;&nbsp; <i>y</i><sub><i>d</i></sub> = <i>γ</i><sub><i>d</i></sub><i>x̂</i><sub><i>d</i></sub> + <i>β</i><sub><i>d</i></sub><span class="eq-note">[2, 4, 6, 8]: <i>μ</i> = 5, <i>σ</i><sup>2</sup> = 5, <i>x̂</i> ≈ [−1.342, −0.447, 0.447, 1.342]</span></div>
+      <dl class="where">
+        <div><dt><i>d</i></dt><dd>which feature</dd></div>
+        <div><dt><i>γ</i><sub><i>d</i></sub>, <i>β</i><sub><i>d</i></sub></dt><dd>learned per feature</dd></div>
+      </dl>
+      <p class="use-when">the batch is tiny or sequences vary in length: RNNs and Transformers.</p>
+    </li>
+  </ul>
+
+  <!-- 3. Common mistakes -->
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"nn.Dropout(0.2) keeps 20% of the neurons"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>The number is the fraction kept.</p></div>
+        <div class="mistake-right"><p>In PyTorch, <i>p</i> is the probability of <em>dropping</em>. <code>nn.Dropout(0.2)</code> keeps 80% and scales them by 1/0.8 = 1.25.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Leave dropout and BatchNorm in training mode when testing"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Prediction works the same way as training.</p></div>
+        <div class="mistake-right"><p>Call <code>model.eval()</code>. It turns dropout off and makes BatchNorm use its running mean and variance. Otherwise predictions are random and depend on what else is in the batch.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"BatchNorm and LayerNorm average the same numbers"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Both just normalise the layer's output.</p></div>
+        <div class="mistake-right"><p>BN averages one feature across the batch (down a column); LN averages all features of one example (along a row). That is why LN works with batch size 1.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk3-svg" role="img" aria-label="Two 4 by 4 grids with rows as examples and columns as features. In the left grid, BatchNorm, one column is shaded. In the right grid, LayerNorm, one row is shaded."></svg>
+        <figcaption>Rows are examples, columns are features. BN shades a column, LN a row.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"L2 makes weights exactly zero"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Any penalty will prune unneeded weights to 0.</p></div>
+        <div class="mistake-right"><p>L2's pull is <i>λw</i>, so it fades as <i>w</i> → 0 and weights only get small. L1's pull is a constant <i>λ</i>, which is what drives weights to exactly 0.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"BatchNorm's γ and β undo the point of normalising"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>If the network can rescale, normalising was pointless.</p></div>
+        <div class="mistake-right"><p>The spread is now set by two learned numbers per channel instead of by every weight before it. Training is steadier, and BN never reduces what the layer can represent.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <!-- 4. Where this leads -->
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="convolution.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Convolution, padding, stride &amp; pooling</span><span class="lead-why">Where BatchNorm usually sits: Conv → BN → ReLU → Pool.</span></a></li>
+    <li><a class="lead-card" href="transformer.html"><span class="lead-kicker">Uses this</span><span class="lead-title">The Transformer</span><span class="lead-why">Built from LayerNorm, dropout and residual connections at every block.</span></a></li>
+    <li><a class="lead-card" href="../ml/ridge-lasso.html"><span class="lead-kicker">Machine learning</span><span class="lead-title">Ridge &amp; LASSO regularization</span><span class="lead-why">L2 and L1 penalties drawn as shapes, and why L1 lands on exact zeros.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="optimizers.html"><small>← Previous</small><span class="title">Optimizers: SGD, momentum, RMSProp, Adam</span></a>
+  <a class="next" href="convolution.html"><small>Next →</small><span class="title">Convolution, padding, stride &amp; pooling</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ================= VIZ 1: dropout ================= */
+  var LAYERS = [3, 4, 4, 1], H = [0.2, 0.8, -0.5, 1.0];
+  var s1 = { mode: 'train', p: 0.5, masks: [null, [1, 1, 1, 1], [1, 1, 1, 1], null], rng: V.rng(5) };
+  var svg1 = V.$('#v1-svg');
+  V.attr(svg1, { viewBox: '0 0 640 260' });
+  var XS = [90, 250, 410, 560];
+  var pos = LAYERS.map(function (n, l) { return V.range(n).map(function (i) { return [XS[l], 125 + (i - (n - 1) / 2) * 52]; }); });
+  var eG = V.svg('g', {}, svg1), nG = V.svg('g', {}, svg1);
+  ['input', 'hidden 1', 'hidden 2', 'output'].forEach(function (t, l) { V.svg('text', { x: XS[l], y: 250, 'text-anchor': 'middle', 'class': 'lbl-muted', text: t }, svg1); });
+  function alive(l, i) { return !s1.masks[l] || s1.mode === 'test' || s1.masks[l][i] === 1; }
+  function draw1() {
+    V.clear(eG); V.clear(nG);
+    for (var l = 0; l + 1 < LAYERS.length; l++) {
+      pos[l].forEach(function (a, i) {
+        pos[l + 1].forEach(function (b, j) {
+          var on = alive(l, i) && alive(l + 1, j);
+          if (on) V.svg('line', { x1: a[0] + 16, y1: a[1], x2: b[0] - 16, y2: b[1], 'class': 'edge', 'stroke-opacity': 0.55 }, eG);
+        });
+      });
+    }
+    pos.forEach(function (col, l) {
+      col.forEach(function (p, i) {
+        var on = alive(l, i);
+        V.svg('circle', { cx: p[0], cy: p[1], r: 16, 'class': on ? (l === 1 || l === 2 ? 'node focal' : 'node') : 'node soft', 'stroke-dasharray': on ? null : '3 3' }, nG);
+        if (!on) {
+          V.svg('path', { d: 'M' + (p[0] - 7) + ',' + (p[1] - 7) + 'L' + (p[0] + 7) + ',' + (p[1] + 7) + 'M' + (p[0] + 7) + ',' + (p[1] - 7) + 'L' + (p[0] - 7) + ',' + (p[1] + 7), 'class': 'curve thin s-muted' }, nG);
+        }
+        if (l === 1) V.svg('text', { x: p[0] + 24, y: p[1] + 4, 'class': 'lbl-mono', text: 'h=' + V.fmt(H[i], 1) }, nG);
+      });
+    });
+    var q = 1 - s1.p, m = s1.masks[1];
+    var rows = [
+      ['h (before dropout)', H.map(function (v) { return V.fmt(v, 2); })],
+      ['mask', s1.mode === 'test' ? ['1', '1', '1', '1'] : m.map(String)],
+      ['classic', s1.mode === 'test' ? H.map(function (v) { return V.fmt(q * v, 3); }) : H.map(function (v, i) { return V.fmt(m[i] * v, 2); })],
+      ['inverted', s1.mode === 'test' ? H.map(function (v) { return V.fmt(v, 2); }) : H.map(function (v, i) { return q > 0 ? V.fmt(m[i] * v / q, 3) : '—'; })]
+    ];
+    var tb = V.$('#v1-table'); V.clear(tb);
+    rows.forEach(function (r, ri) {
+      var tr = V.el('tr', {}, tb);
+      V.el('td', { text: r[0] + (ri >= 2 ? (s1.mode === 'test' ? ' (test)' : ' (training)') : '') }, tr);
+      r[1].forEach(function (v, i) { V.el('td', { 'class': s1.mode === 'train' && m[i] === 0 && ri > 0 ? 'off' : null, text: v }, tr); });
+    });
+    var onCount = s1.mode === 'test' ? 8 : V.sum(s1.masks[1]) + V.sum(s1.masks[2]);
+    V.text('#v1-q', V.fmt(q, 1));
+    V.text('#v1-on', onCount + ' of 8');
+    V.text('#v1-scale', q > 0 ? V.num(1 / q, 3) : '—');
+    V.text('#v1-ens', s1.p > 0 ? '2⁸ = 256' : '1 (no dropout)');
+    var el = V.$('#v1-verdict');
+    el.className = 'verdict';
+    V.text(el, s1.mode === 'test'
+      ? 'Test mode: every neuron is on. Classic dropout multiplies by q = ' + V.fmt(q, 1) + '; inverted dropout already scaled during training, so it does nothing now.'
+      : 'Training mode: ' + onCount + ' of 8 hidden neurons survived this step. Survivors are scaled by 1/q = ' + (q > 0 ? V.num(1 / q, 3) : '—') + ' in inverted dropout, so the expected input to the next layer matches test time.');
+  }
+  function newMask() {
+    var q = 1 - s1.p;
+    s1.masks[1] = [0, 1, 2, 3].map(function () { return s1.rng() < q ? 1 : 0; });
+    s1.masks[2] = [0, 1, 2, 3].map(function () { return s1.rng() < q ? 1 : 0; });
+  }
+  var modeR = V.bindRadios('v1-mode', function (v) { s1.mode = v; draw1(); });
+  var pS = V.bindSlider('#v1-p', { out: '#v1-p-out', fmt: function (v) { return V.fmt(v, 1); }, onInput: function (v) { s1.p = v; newMask(); draw1(); } });
+  var auto = V.ticker(function () { newMask(); draw1(); return true; }, 0.7).onStop(function () { V.text('#v1-auto', 'Auto'); });
+  V.$('#v1-next').addEventListener('click', function () { modeR.set('train', true); s1.mode = 'train'; newMask(); draw1(); });
+  V.$('#v1-auto').addEventListener('click', function () {
+    if (auto.running()) { auto.stop(); return; }
+    modeR.set('train', true); s1.mode = 'train';
+    if (V.reducedMotion()) { newMask(); draw1(); return; }
+    V.text('#v1-auto', 'Stop'); auto.start();
+  });
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var k = b.getAttribute('data-try');
+      auto.stop();
+      pS.set(0.5, true); s1.p = 0.5;
+      if (k === 'auto') { modeR.set('train', true); s1.mode = 'train'; newMask(); draw1(); if (!V.reducedMotion()) { V.text('#v1-auto', 'Stop'); auto.start(); } }
+      else {
+        s1.masks[1] = [1, 0, 1, 0]; s1.masks[2] = [0, 1, 1, 0];
+        s1.mode = k === 'test' ? 'test' : 'train'; modeR.set(s1.mode, true); draw1();
+      }
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  s1.masks[1] = [1, 0, 1, 0]; s1.masks[2] = [0, 1, 1, 0];
+  draw1();
+
+  /* ================= VIZ 2: L1 vs L2 ================= */
+  var WSTAR = [2.4, -1.6, 0.9, -0.45, 0.3, 1.2, -0.2, 0.7], ETA = 0.1;
+  var s2 = { pen: 'l2', lam: 0.5, w: WSTAR.slice(), t: 0 };
+  var svg2 = V.$('#v2-svg');
+  var P2 = V.plot(svg2, { w: 640, h: 280, m: { t: 16, r: 16, b: 30, l: 44 }, x: [0, 8], y: [-2, 2.6] });
+  (function () {
+    var g = P2.layer('axes', true);
+    [-2, -1, 1, 2].forEach(function (v) {
+      V.svg('line', { x1: P2.x0, x2: P2.x1, y1: P2.ys(v), y2: P2.ys(v), 'class': 'grid' }, g);
+      V.svg('text', { x: P2.x0 - 6, y: P2.ys(v) + 4, 'text-anchor': 'end', 'class': 'tick', text: V.num(v) }, g);
+    });
+    V.svg('text', { x: P2.x0 - 6, y: P2.ys(0) + 4, 'text-anchor': 'end', 'class': 'tick', text: '0' }, g);
+    V.svg('text', { x: P2.x0 + 4, y: P2.y1 + 2, 'class': 'lbl-muted', text: 'weight value' }, g);
+  })();
+  var ghostG = P2.layer('ghost'), barG = P2.layer('bars'), zG = P2.layer('zero', true);
+  V.svg('line', { x1: P2.x0, x2: P2.x1, y1: P2.ys(0), y2: P2.ys(0), 'class': 'ax' }, P2.layer('zline', true));
+  function target(ws, lam) {
+    return s2.pen === 'l2' ? ws / (1 + lam) : Math.sign(ws) * Math.max(Math.abs(ws) - lam, 0);
+  }
+  function step2() {
+    var moved = 0;
+    s2.w = s2.w.map(function (w, i) {
+      var nw;
+      if (s2.pen === 'l2') nw = w - ETA * ((w - WSTAR[i]) + s2.lam * w);
+      else { var u = w - ETA * (w - WSTAR[i]); nw = Math.sign(u) * Math.max(Math.abs(u) - ETA * s2.lam, 0); }
+      moved = Math.max(moved, Math.abs(nw - w));
+      return nw;
+    });
+    s2.t++;
+    draw2();
+    return moved > 1e-5 && s2.t < 400;
+  }
+  function draw2() {
+    V.clear(ghostG); V.clear(barG); V.clear(zG);
+    var bw = P2.iw / 8, zeros = 0, sum = 0;
+    s2.w.forEach(function (w, i) {
+      var x = P2.x0 + i * bw + bw * 0.2, wd = bw * 0.6, y0 = P2.ys(0);
+      V.svg('rect', { x: x, y: Math.min(P2.ys(WSTAR[i]), y0), width: wd, height: Math.abs(P2.ys(WSTAR[i]) - y0), 'class': 'f-none s-muted thin dashed' }, ghostG);
+      var isZero = Math.abs(w) < 1e-9;
+      if (isZero) { zeros++; V.svg('circle', { cx: x + wd / 2, cy: y0, r: 6, 'class': 'f-accent' }, zG); }
+      else V.svg('rect', { x: x, y: Math.min(P2.ys(w), y0), width: wd, height: Math.max(Math.abs(P2.ys(w) - y0), 1), 'class': 'fs-blue s-blue' }, barG);
+      sum += Math.abs(w);
+      V.svg('text', { x: x + wd / 2, y: P2.y0 + 18, 'text-anchor': 'middle', 'class': 'lbl-mono', text: V.fmt(w, 2) }, zG);
+    });
+    V.text('#v2-t', s2.t); V.text('#v2-zero', zeros + ' of 8'); V.text('#v2-sum', V.fmt(sum, 2));
+    var el = V.$('#v2-verdict');
+    el.className = 'verdict';
+    V.text(el, s2.pen === 'l2'
+      ? 'L2 settles at w*/(1 + λ) = ' + V.fmt(1 / (1 + s2.lam), 3) + ' × w*: every weight shrinks by the same fraction, and none reaches exactly zero.'
+      : 'L1 settles at w* moved ' + V.fmt(s2.lam, 2) + ' toward zero. Any weight whose |w*| is below λ = ' + V.fmt(s2.lam, 2) + ' ends exactly at zero.');
+  }
+  function reset2() { run2.stop(); s2.w = WSTAR.slice(); s2.t = 0; draw2(); }
+  var run2 = V.ticker(step2, 0.05).onStop(function () { V.text('#v2-run', 'Run'); });
+  var penR = V.bindRadios('v2-pen', function (v) { s2.pen = v; reset2(); });
+  var lamS = V.bindSlider('#v2-lam', { out: '#v2-lam-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s2.lam = v; reset2(); } });
+  V.$('#v2-reset').addEventListener('click', reset2);
+  V.$('#v2-run').addEventListener('click', function () {
+    if (run2.running()) { run2.stop(); return; }
+    if (s2.t > 0) { s2.w = WSTAR.slice(); s2.t = 0; }
+    if (V.reducedMotion()) { while (step2()) { /* jump */ } return; }
+    V.text('#v2-run', 'Pause'); run2.start();
+  });
+  var TRY2 = { l2: ['l2', 0.5], l1: ['l1', 0.5], l1big: ['l1', 1.5] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var t = TRY2[b.getAttribute('data-try2')];
+      penR.set(t[0], true); s2.pen = t[0]; lamS.set(t[1], true); s2.lam = t[1];
+      reset2();
+      if (V.reducedMotion()) { while (step2()) { /* jump */ } }
+      else { V.text('#v2-run', 'Pause'); run2.start(); }
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw2();
+
+  /* ================= VIZ 3: BN vs LN ================= */
+  var M = [[1, 5, 2, 7], [2, 4, 6, 8], [3, 9, 4, 1], [6, 3, 8, 5]];
+  var s3 = { mode: 'bn', r: 0, c: 0, g: 1, b: 0 };
+  function stats(arr) { var m = V.mean(arr), v = V.variance(arr); return { m: m, v: v, s: Math.sqrt(v) }; }
+  function normed() {
+    var out = M.map(function (row) { return row.slice(); });
+    for (var k = 0; k < 4; k++) {
+      var grp = s3.mode === 'bn' ? M.map(function (row) { return row[k]; }) : M[k];
+      var st = stats(grp);
+      for (var i = 0; i < 4; i++) {
+        var y = s3.g * (grp[i] - st.m) / st.s + s3.b;
+        if (s3.mode === 'bn') out[i][k] = y; else out[k][i] = y;
+      }
+    }
+    return out;
+  }
+  var svg3 = V.$('#v3-svg');
+  V.attr(svg3, { viewBox: '0 0 640 270' });
+  var CS = 50, G1 = [70, 44], G2 = [380, 44];
+  var cellsG = V.svg('g', {}, svg3), cellEls = [];
+  V.svg('text', { x: G1[0], y: 28, 'class': 'lbl-muted', text: 'raw values x' }, svg3);
+  V.svg('text', { x: G2[0], y: 28, 'class': 'lbl-muted', text: 'after: γ·x̂ + β' }, svg3);
+  V.svg('text', { x: 320, y: 150, 'text-anchor': 'middle', 'class': 'ann', text: '→' }, svg3);
+  for (var i = 0; i < 4; i++) {
+    V.svg('text', { x: G1[0] - 10, y: G1[1] + i * CS + 31, 'text-anchor': 'end', 'class': 'lbl-sm', text: 'ex ' + (i + 1) }, svg3);
+    V.svg('text', { x: G1[0] + i * CS + CS / 2, y: G1[1] + 4 * CS + 20, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'f' + (i + 1) }, svg3);
+    V.svg('text', { x: G2[0] + i * CS + CS / 2, y: G2[1] + 4 * CS + 20, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'f' + (i + 1) }, svg3);
+  }
+  V.svg('text', { x: G1[0] + 2 * CS, y: G1[1] + 4 * CS + 40, 'text-anchor': 'middle', 'class': 'lbl-muted', text: 'features →' }, svg3);
+  for (var r = 0; r < 4; r++) for (var c = 0; c < 4; c++) (function (r, c) {
+    var g = V.svg('g', { tabindex: 0, role: 'button', 'aria-label': 'Example ' + (r + 1) + ', feature ' + (c + 1) + ', value ' + M[r][c], 'class': 'handle' }, cellsG);
+    var rect = V.svg('rect', { x: G1[0] + c * CS, y: G1[1] + r * CS, width: CS, height: CS, 'class': 'node' }, g);
+    V.svg('text', { x: G1[0] + c * CS + CS / 2, y: G1[1] + r * CS + 31, 'text-anchor': 'middle', 'class': 'lbl', text: String(M[r][c]) }, g);
+    var rect2 = V.svg('rect', { x: G2[0] + c * CS, y: G2[1] + r * CS, width: CS, height: CS, 'class': 'node' }, cellsG);
+    var t2 = V.svg('text', { x: G2[0] + c * CS + CS / 2, y: G2[1] + r * CS + 31, 'text-anchor': 'middle', 'class': 'lbl-mono' }, cellsG);
+    function pick() { s3.r = r; s3.c = c; draw3(); }
+    g.addEventListener('click', pick);
+    g.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+    cellEls.push({ r: r, c: c, rect: rect, rect2: rect2, t2: t2 });
+  })(r, c);
+  var svgH = V.$('#v3-hist');
+  var PH = V.plot(svgH, { w: 640, h: 150, m: { t: 10, r: 16, b: 30, l: 70 }, x: [-3, 10], y: [0, 2] });
+  (function () {
+    var g = PH.layer('axes', true);
+    V.svg('line', { x1: PH.x0, x2: PH.x1, y1: PH.y0, y2: PH.y0, 'class': 'ax' }, g);
+    PH.xs.ticks(13).forEach(function (v) {
+      V.svg('line', { x1: PH.xs(v), x2: PH.xs(v), y1: PH.y1, y2: PH.y0, 'class': v === 0 ? 'ax' : 'grid' }, g);
+      V.svg('text', { x: PH.xs(v), y: PH.y0 + 16, 'text-anchor': 'middle', 'class': 'tick', text: V.num(v) }, g);
+    });
+  })();
+  var dotsH = PH.layer('dots', true);
+  V.svg('text', { x: PH.x0 - 8, y: PH.ys(1.5) + 4, 'text-anchor': 'end', 'class': 'lbl-sm', text: 'before' }, PH.layer('lbl', true));
+  V.svg('text', { x: PH.x0 - 8, y: PH.ys(0.6) + 4, 'text-anchor': 'end', 'class': 'lbl-sm', text: 'after' }, PH.layer('lbl', true));
+
+  function draw3() {
+    var out = normed();
+    var inG = function (r, c) { return s3.mode === 'bn' ? c === s3.c : r === s3.r; };
+    cellEls.forEach(function (e) {
+      var g = inG(e.r, e.c), sel = e.r === s3.r && e.c === s3.c;
+      e.rect.setAttribute('class', sel ? 'node focal' : (g ? 'fs-violet s-violet' : 'node'));
+      e.rect2.setAttribute('class', sel ? 'node focal' : (g ? 'fs-violet s-violet' : 'node'));
+      V.text(e.t2, V.fmt(out[e.r][e.c], 2));
+    });
+    var grp = s3.mode === 'bn' ? M.map(function (row) { return row[s3.c]; }) : M[s3.r];
+    var st = stats(grp);
+    var gOut = s3.mode === 'bn' ? out.map(function (row) { return row[s3.c]; }) : out[s3.r];
+    V.text('#v3-grp', s3.mode === 'bn' ? 'column f' + (s3.c + 1) : 'row ex ' + (s3.r + 1));
+    V.text('#v3-mu', V.num(st.m, 4));
+    V.text('#v3-var', V.num(st.v, 4));
+    V.text('#v3-out', gOut.map(function (v) { return V.fmt(v, 3); }).join(', '));
+    // dot plots: count stacking
+    V.clear(dotsH);
+    function strip(vals, yBase, cls, hl) {
+      var seen = {};
+      vals.forEach(function (v, i) {
+        var key = Math.round(v * 4) / 4; seen[key] = (seen[key] || 0) + 1;
+        V.svg('circle', { cx: PH.xs(V.clamp(v, -3, 10)), cy: PH.ys(yBase) - (seen[key] - 1) * 9, r: 4.5, 'class': hl[i] ? 'f-violet' : cls }, dotsH);
+      });
+    }
+    var flatIn = [], flatOut = [], hl = [];
+    for (var r2 = 0; r2 < 4; r2++) for (var c2 = 0; c2 < 4; c2++) { flatIn.push(M[r2][c2]); flatOut.push(out[r2][c2]); hl.push(inG(r2, c2)); }
+    strip(flatIn, 1.5, 'f-muted', hl);
+    strip(flatOut, 0.6, 'f-muted', hl);
+    var el = V.$('#v3-verdict');
+    el.className = 'verdict';
+    V.text(el, (s3.mode === 'bn' ? 'BatchNorm compares this value with the same feature in the other examples of the batch.' : 'LayerNorm compares this value with the other features of the same example; the batch does not matter.') + ' Cell ' + M[s3.r][s3.c] + ' → ' + V.fmt(out[s3.r][s3.c], 3) + '. Each violet group now has mean ' + V.fmt(s3.b, 1) + ' and standard deviation ' + V.fmt(s3.g, 1) + '.');
+  }
+  var mode3 = V.bindRadios('v3-mode', function (v) { s3.mode = v; draw3(); });
+  var gS = V.bindSlider('#v3-g', { out: '#v3-g-out', fmt: function (v) { return V.fmt(v, 1); }, onInput: function (v) { s3.g = v; draw3(); } });
+  var bS = V.bindSlider('#v3-b', { out: '#v3-b-out', fmt: function (v) { return V.fmt(v, 1); }, onInput: function (v) { s3.b = v; draw3(); } });
+  var TRY3 = { bn: ['bn', 0, 0, 2, 1], ln: ['ln', 1, 0, 1, 0], flip: ['ln', 1, 0, 1, 0] };
+  V.$$('[data-try3]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var t = TRY3[b.getAttribute('data-try3')];
+      mode3.set(t[0], true); s3.mode = t[0]; s3.r = t[1]; s3.c = t[2];
+      gS.set(t[3], true); s3.g = t[3]; bS.set(t[4], true); s3.b = t[4];
+      draw3();
+      V.$('#viz3').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw3();
+
+  /* ================= static: the normalization family ================= */
+  (function () {
+    var svg = V.$('#fam-svg'), cs = 18;
+    var panels = [
+      { name: 'BatchNorm', f: function (n, c) { return c === 1; } },
+      { name: 'LayerNorm', f: function (n, c) { return n === 1; } },
+      { name: 'InstanceNorm', f: function (n, c) { return n === 1 && c === 1; } },
+      { name: 'GroupNorm', f: function (n, c) { return n === 1 && c < 3; } }
+    ];
+    panels.forEach(function (p, k) {
+      var x0 = 28 + k * 156, y0 = 40;
+      V.svg('text', { x: x0 + 3 * cs, y: 24, 'text-anchor': 'middle', 'class': 'lbl', text: p.name }, svg);
+      for (var n = 0; n < 4; n++) for (var c = 0; c < 6; c++) {
+        V.svg('rect', { x: x0 + c * cs, y: y0 + n * cs, width: cs, height: cs, 'class': p.f(n, c) ? 'fs-violet s-violet' : 'node' }, svg);
+      }
+      V.svg('text', { x: x0 + 3 * cs, y: y0 + 4 * cs + 18, 'text-anchor': 'middle', 'class': 'lbl-mono', text: 'C (channels) →' }, svg);
+      if (k === 0) V.svg('text', { x: x0 - 8, y: y0 + 2 * cs + 4, 'text-anchor': 'end', 'class': 'lbl-mono', text: 'N' }, svg);
+    });
+    V.svg('text', { x: 320, y: 196, 'text-anchor': 'middle', 'class': 'ann', text: 'rows = examples in the batch (N); each square holds all H × W pixels' }, svg);
+  })();
+})();
+/* ================= GO DEEPER: worked-example steppers and mistake pictures ================= */
+(function () {
+  'use strict';
+
+  /* ---- Example 1: BatchNorm on [1, 2, 3, 6] ---- */
+  var X = [1, 2, 3, 6], GAMMA = 2, BETA = 1;
+  var MU = V.mean(X), VAR = V.mean(X.map(function (x) { return (x - MU) * (x - MU); })), SD = Math.sqrt(VAR);
+  var XH = X.map(function (x) { return (x - MU) / SD; }), Y = XH.map(function (v) { return GAMMA * v + BETA; });
+  var svgA = V.$('#ws1-svg');
+  V.attr(svgA, { viewBox: '0 0 320 230' });
+  var xs = V.scale([-2, 7], [40, 308]);
+  var ROWS = [{ y: 52, name: 'x', vals: X, mean: MU }, { y: 122, name: 'x̂', vals: XH, mean: 0 }, { y: 192, name: 'y', vals: Y, mean: BETA }];
+  ROWS.forEach(function (r) {
+    V.svg('line', { x1: xs(-2), x2: xs(7), y1: r.y, y2: r.y, 'class': 'ax' }, svgA);
+    V.svg('text', { x: 18, y: r.y + 5, 'text-anchor': 'middle', 'class': 'lbl-math', text: r.name }, svgA);
+    [-2, 0, 2, 4, 6].forEach(function (t) {
+      V.svg('line', { x1: xs(t), x2: xs(t), y1: r.y, y2: r.y + 4, 'class': 'ax' }, svgA);
+      V.svg('text', { x: xs(t), y: r.y + 16, 'text-anchor': 'middle', 'class': 'tick', text: V.fmt(t, 0) }, svgA);
+    });
+  });
+  var dynA = V.svg('g', {}, svgA);
+  var STATE_A = [{ rows: 1, sd: false }, { rows: 1, sd: true }, { rows: 2, sd: false }, { rows: 2, sd: true }, { rows: 3, sd: false }, { rows: 3, sd: false }];
+  function drawA(i) {
+    var st = STATE_A[i];
+    V.clear(dynA);
+    for (var k = 0; k < st.rows; k++) {
+      var r = ROWS[k], cur = k === st.rows - 1;
+      V.svg('line', { x1: xs(r.mean), x2: xs(r.mean), y1: r.y - 18, y2: r.y + 2, 'class': 'curve thin s-green' }, dynA);
+      V.svg('text', { x: xs(r.mean), y: r.y - 22, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'mean ' + V.num(r.mean, 3) }, dynA);
+      if (cur && st.sd) {
+        var s = k === 0 ? SD : 1;
+        V.svg('line', { x1: xs(r.mean - s), x2: xs(r.mean + s), y1: r.y - 8, y2: r.y - 8, 'class': 'curve thin s-violet' }, dynA);
+      }
+      r.vals.forEach(function (v) { V.svg('circle', { cx: xs(v), cy: r.y, r: 5, 'class': cur ? 'f-accent' : 'f-blue' }, dynA); });
+    }
+    var cap = ['μ = ' + V.num(MU, 3), 'σ² = ' + V.num(VAR, 3) + ', σ ≈ ' + V.fmt(SD, 3) + ' (violet: ±σ)', 'x̂ = ' + XH.map(function (v) { return V.fmt(v, 3); }).join(', '),
+      'x̂ has mean ' + V.fmt(Math.abs(V.mean(XH)), 0) + ', variance ' + V.fmt(V.mean(XH.map(function (v) { return v * v; })), 0), 'y = ' + Y.map(function (v) { return V.fmt(v, 3); }).join(', '), 'test time: running μ and σ² from training replace the batch values'];
+    V.text('#ws1-cap', cap[i]);
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Example 2: dropout bars ---- */
+  var H = [0.2, 0.8, -0.5, 1.0], MASK = [1, 0, 1, 0], Q = 0.5;
+  var STATE_B = [
+    { v: H, t: 'no dropout' },
+    { v: H.map(function (h, k) { return MASK[k] * h; }), t: 'classic, training' },
+    { v: H.map(function (h) { return Q * h; }), t: 'classic, test' },
+    { v: H.map(function (h, k) { return MASK[k] * h / Q; }), t: 'inverted, training' },
+    { v: H, t: 'inverted, test' },
+    { v: H.map(function (h, k) { return MASK[k] * h / Q; }), t: 'inverted: neuron 2 is 1.6 or 0, average 0.8', avg: true }
+  ];
+  var svgB = V.$('#ws2-svg');
+  V.attr(svgB, { viewBox: '0 0 320 230' });
+  var ys = V.scale([-1.1, 1.7], [200, 30]);
+  V.svg('line', { x1: 30, x2: 305, y1: ys(0), y2: ys(0), 'class': 'ax' }, svgB);
+  var dynB = V.svg('g', {}, svgB);
+  function drawB(i) {
+    var st = STATE_B[i];
+    V.clear(dynB);
+    V.svg('text', { x: 168, y: 18, 'text-anchor': 'middle', 'class': 'lbl-sm', text: st.t }, dynB);
+    st.v.forEach(function (v, k) {
+      var x = 44 + k * 66, off = MASK[k] === 0 && i % 2 === 1 || (i === 5 && MASK[k] === 0);
+      V.svg('rect', { x: x, y: Math.min(ys(v), ys(0)), width: 44, height: Math.max(Math.abs(ys(v) - ys(0)), 1), rx: 3, 'class': off ? 'fs-red s-red' : 'fs-blue s-blue' }, dynB);
+      V.svg('text', { x: x + 22, y: v >= 0 ? ys(v) - 5 : ys(v) + 14, 'text-anchor': 'middle', 'class': 'lbl-sm', text: off ? 'off' : V.num(v, 3) }, dynB);
+      V.svg('text', { x: x + 22, y: 222, 'text-anchor': 'middle', 'class': 'tick', text: 'neuron ' + (k + 1) }, dynB);
+    });
+    if (st.avg) V.svg('line', { x1: 44 + 66 - 4, x2: 44 + 66 + 48, y1: ys(0.8), y2: ys(0.8), 'class': 'curve s-accent' }, dynB);
+    V.text('#ws2-cap', st.t + (st.avg ? '' : ': ' + st.v.map(function (v) { return V.num(v, 3); }).join(', ')));
+  }
+  V.stepper('#ws2', { onStep: drawB });
+
+  /* ---- Mistake picture 3: BN column vs LN row ---- */
+  var svgM = V.$('#mk3-svg');
+  V.attr(svgM, { viewBox: '0 0 420 160' });
+  [{ ox: 40, name: 'BatchNorm', col: 1 }, { ox: 250, name: 'LayerNorm', row: 2 }].forEach(function (g) {
+    for (var r = 0; r < 4; r++) for (var c = 0; c < 4; c++) {
+      var on = g.col === c || g.row === r;
+      V.svg('rect', { x: g.ox + c * 30, y: 30 + r * 28, width: 26, height: 24, rx: 3, 'class': on ? 'fs-violet s-violet' : 'node' }, svgM);
+    }
+    V.svg('text', { x: g.ox + 58, y: 20, 'text-anchor': 'middle', 'class': 'lbl-sm', text: g.name }, svgM);
+  });
+})();
+</script>
+</body>
+</html>

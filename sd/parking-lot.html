@@ -1,0 +1,837 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parking lot · System design</title>
+<meta name="description" content="How to answer the parking lot LLD question out loud: scope, entities, a class diagram built in four steps, strategy and observer patterns, a complete thread-safe Python program with tests, and the follow-ups interviewers ask.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Parking lot</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD question 1 of 14</p>
+  <h1>Design a parking lot</h1>
+  <p class="big-idea">The classic LLD warm-up. What gets graded is <em>where the allocation rule, the pricing rule and the race on the last free spot live</em>, not how many vehicle subclasses you draw.</p>
+  <div class="hero-meta"><span>60-minute LLD round</span><span>Level: mid to senior</span><span>Uses: <a href="behavioral.html">strategy, observer</a>, <a href="concurrency.html">locks</a>, <a href="solid.html">SOLID</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a parking lot system. It has several levels, spots of different sizes, and vehicles of different types. Cars come in, get a ticket, park, and pay on the way out. Write the core classes.</p>
+    <p class="sd-q-meta">The most common first LLD question. Everyone knows the nouns, so the bar is the quality of the decisions.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do rules that change (which spot, how much to charge) sit behind interfaces, or are they if/elif chains in one big class?</li>
+      <li>Do you spot the check-then-act race on the last free spot, and lock at the right grain?</li>
+      <li>Can you resist modelling every noun (Gate, Attendant, Floor, Camera) and still have a model that absorbs the next requirement?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 60-minute LLD round">
+  <span class="sd-label"><span>Time budget</span><span>60 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:10"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">10-20</span></a></li>
+    <li style="--m:5"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">20-25</span></a></li>
+    <li style="--m:20"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">25-45</span></a></li>
+    <li style="--m:7"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Concurrency</span><span class="tb-min">45-52</span></a></li>
+    <li style="--m:5"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">52-57</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">57-60</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Scope and the questions that change the code</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Before I model anything, let me agree what's in. Parking lots can grow into a whole product, so I'll list the use cases I'd build and you tell me what to add or drop.</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> A vehicle arrives: the system picks a spot that fits it and issues a ticket.</li>
+        <li><b>F2</b> A vehicle leaves: the system computes the fee from the ticket, marks it paid and frees the spot.</li>
+        <li><b>F3</b> Display boards at the entrance show free spots per size, updated on every change.</li>
+        <li><b>F4</b> Three vehicle types (motorcycle, car, truck) and three spot sizes (small, medium, large). A smaller vehicle may use a bigger spot.</li>
+        <li><b>N1</b> Several entry gates run at once, so park and unpark must be <strong>thread-safe</strong>: two cars must never get the same spot.</li>
+        <li><b>N2</b> Allocation is <strong>O(log n)</strong> or better; no scanning 600 spots per car.</li>
+        <li class="out"><b>—</b> Out of scope: payment gateways (fee calculation only), reservations, EV charging, number-plate cameras, a UI, persistence.</li>
+      </ul>
+      <p>Four questions whose answers change the code:</p>
+      <ol>
+        <li>"Which spot does a car get: nearest to the entrance, or just any? I'll assume nearest: lowest level, lowest number."</li>
+        <li>"Can a car take a large spot when medium is full? I'll assume yes, best fit first, then overflow."</li>
+        <li>"Pricing: per started hour, with a short free grace period? And do we charge by the vehicle or by the spot it used? I'll assume by vehicle, so a car that overflows into a large spot still pays the car rate. Pluggable either way."</li>
+        <li>"A Python API with a runnable demo and tests is enough, no REST layer?"</li>
+      </ol>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>The overflow rule and "nearest first" decide your data structure. Ask before you draw.</li>
+        <li><b>Draw now</b>The numbered list F1-F4, N1-N2. Tick them off in the wrap-up.</li>
+        <li><b>Seniority signal</b>Naming the concurrency requirement yourself: "several gates" means several threads.</li>
+        <li><b>Common mistake</b>Asking how many cars per day. Throughput is tiny here (a busy lot is about one car every two seconds); correctness under concurrency is what matters.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">Entities, value objects and what varies</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I pull nouns and verbs out of the use cases, and for each noun I ask whether it has an identity and a lifecycle (an entity) or is just a value.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Noun</th><th scope="col">Kind</th><th scope="col">Why</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Vehicle</th><td>Value object here</td><td>Plate + type, immutable, compared by value. If cars ever gain history (owner, visits), the plate becomes the identity and Vehicle an entity.</td></tr>
+            <tr><th scope="row">VehicleType, SpotSize</th><td>Enums</td><td>Fixed sets. VehicleType owns the "which sizes fit me" rule.</td></tr>
+            <tr><th scope="row">Spot</th><td>Value object</td><td>Level, number, size. Its free/taken state lives in the allocator, not on the spot.</td></tr>
+            <tr><th scope="row">Ticket</th><td>Entity</td><td>Has an id and a lifecycle: active, then paid.</td></tr>
+            <tr><th scope="row">ParkingLot</th><td>Service</td><td>Runs the two use cases; delegates every rule.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Then the three questions that find the patterns. <strong>What varies?</strong> The spot choice and the price, so two strategies. <strong>Who needs to know?</strong> Display boards, so observers. <strong>What has states?</strong> Only the ticket, with two states, so an enum is enough.</p>
+      <ul class="script">
+        <li>I'm deliberately not making Level or Gate classes. Level is just a number on the spot, and a gate is just a thread calling park. If levels get their own rules, like "level 3 is EV only", I'd promote it.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>Putting spot state in one place (the allocator) removes a whole class of bugs where the spot and the index disagree.</li>
+        <li><b>Draw now</b>The noun list with E / V / enum beside each, and "varies: spot choice, price" underneath.</li>
+        <li><b>Seniority signal</b>Saying which classes you are not making, and what would change your mind.</li>
+        <li><b>Common mistake</b>A Car, Bike and Truck subclass hierarchy with no behaviour. The type is data; an enum does it.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Class diagram, built up in four steps</h2><span class="phase-time">min 10-20</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>I'll draw data first, then the service, then the two strategies, then the observer. Public methods only.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">Parking lot: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 550" role="img" aria-label="Class diagram. A Ticket refers to a Vehicle and a Spot; a Vehicle has a VehicleType enum and a Spot has a SpotSize enum. ParkingLot composes many Tickets, uses a SpotAllocator interface implemented by NearestFirstAllocator, uses a PricingStrategy interface implemented by HourlyPricing, and notifies LotObserver observers, implemented by DisplayBoard."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Data"><b>Data.</b> Vehicle and Spot are frozen values; Ticket is the only entity. VehicleType.fits() returns the sizes a vehicle may use, best fit first.</li>
+      <li data-title="Service"><b>Service.</b> ParkingLot owns the tickets (composition) and a set of plates currently inside, so the same car can't enter twice.</li>
+      <li data-title="Strategies"><b>Strategies.</b> Spot choice and pricing are interfaces. The allocator owns the free spots, so "is it free?" and "take it" happen in one place.</li>
+      <li data-title="Observer"><b>Observer.</b> Display boards subscribe to changes. A metrics exporter or a mobile app feed is one more listener.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>◆ composition</li><li>△ implements</li><li>→ uses / refers to</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>The key choice in this diagram is that <strong>a Spot has no <code>is_free</code> flag</strong>. Free spots live only inside the allocator, in one min-heap per size, ordered by (level, number). Taking a spot is a heap pop, which is both the "check" and the "act". There is no second copy of the truth to drift.</p>
+      <ul class="script">
+        <li>ParkingLot depends on two interfaces, never on NearestFirstAllocator or HourlyPricing directly. They're passed in, so a weekend tariff or an "EV spots first" allocator is a new class and no edit here.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-20</span></p>
+      <ul>
+        <li><b>Why say this</b>"Single source of truth for free spots" is the sentence that separates this answer from the usual one with a boolean on every spot.</li>
+        <li><b>Draw now</b>Twelve boxes, in the stepper order (on a whiteboard, the first six are enough to start: Vehicle, Spot, Ticket, ParkingLot, SpotAllocator, PricingStrategy). Composition diamond on ParkingLot to Ticket; dashed triangles to the interfaces.</li>
+        <li><b>Seniority signal</b>Getting multiplicities and composition vs association right without being asked.</li>
+        <li><b>Common mistake</b>A ParkingLot that holds levels, which hold spots, which hold vehicles, and a search that walks all of it per car.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">Patterns, each tied to a requirement</h2><span class="phase-time">min 20-25</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Pattern</th><th scope="col">Requirement that asks for it</th><th scope="col">Here</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">Strategy</th><td>"Nearest spot" today, "EV first" or "reserved for staff" tomorrow</td><td>SpotAllocator</td></tr>
+            <tr class="pick"><th scope="row">Strategy</th><td>Hourly today; flat night rate, weekend tariff, monthly passes later</td><td>PricingStrategy</td></tr>
+            <tr class="pick"><th scope="row">Observer</th><td>F3: boards update on every change</td><td>LotObserver</td></tr>
+            <tr><th scope="row">Factory</th><td>Building vehicles from a camera feed or a string</td><td>Not needed: <code>Vehicle(plate, VehicleType.CAR)</code> is one line</td></tr>
+            <tr><th scope="row">State</th><td>A ticket with many statuses (lost, disputed, refunded)</td><td>Not yet: two statuses, one transition</td></tr>
+            <tr><th scope="row">Singleton</th><td>"There is only one parking lot"</td><td>Avoid: create one in main and pass it; tests build their own</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The data structure behind the allocator matters as much as the pattern. With a min-heap per size, <code>allocate</code> is O(log n) per size it tries (at most three), and <code>release</code> is one push. Free counts for the boards are <code>len(heap)</code>, O(1).</p>
+      <ul class="script">
+        <li>Two strategies and an observer, and I'm saying no to Singleton and to a vehicle class hierarchy. If tickets get lost-ticket and dispute flows, I'd move the ticket to the State pattern.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 20-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Each pattern is tied to a line on the requirements list. That's the opposite of pattern bingo.</li>
+        <li><b>Seniority signal</b>Naming the complexity of the core operation (heap pop) rather than "I'll loop over the spots".</li>
+        <li><b>Common mistake</b>Singleton ParkingLot "because there is only one". It hides global state and makes tests share it.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code: in dependency order, runnable early</h2><span class="phase-time">min 25-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I write it in the order things depend on each other: errors and enums, value objects, the ticket, the two interfaces with one implementation each, the observer, the service, then a demo with asserts. The demo ends with 30 threads racing for 6 spots.</p>
+      <ul class="script">
+        <li>I'll start with VehicleType.fits, because the overflow rule is the one piece of logic everything else leans on: a motorcycle fits small, medium or large, in that order.</li>
+      </ul>
+      <p class="core-lead"><strong>Type this first</strong> (82 lines, about 15 minutes). Enums with <code>fits()</code>, Spot, Ticket, a heap of free spots per size under its own lock, <code>park</code> and <code>unpark</code>, and a flat price. Hourly pricing, observers and plate reservation plug in at the <code>later:</code> comments. Full reference version below.</p>
+      <figure class="sd-code core" data-lang="python">
+        <figcaption>parking_core.py · minute 25-40 core · runnable: <code>python3 parking_core.py</code></figcaption>
+        <pre><code>"""Core slice: enums + fits, Spot, Ticket, a heap allocator, park and unpark, flat pricing."""
+import heapq
+import itertools
+import threading
+from dataclasses import dataclass
+from enum import Enum
+
+
+class SpotSize(Enum):
+    SMALL = 1
+    MEDIUM = 2
+    LARGE = 3
+
+
+class VehicleType(Enum):
+    MOTORCYCLE = 1
+    CAR = 2
+    TRUCK = 3
+
+    def fits(self) -&gt; list[SpotSize]:                 # best fit first, then bigger
+        return [s for s in SpotSize if s.value &gt;= self.value]
+
+
+@dataclass(frozen=True, order=True)
+class Spot:
+    level: int                                        # order: nearest to the entrance first
+    number: int
+    size: SpotSize
+
+
+@dataclass
+class Ticket:
+    ticket_id: int
+    plate: str
+    vehicle: VehicleType
+    spot: Spot
+    paid: bool = False
+
+
+class ParkingLot:
+    FLAT_CENTS = 250                                  # later: PricingStrategy (hourly, grace)
+
+    def __init__(self, spots: list[Spot]) -&gt; None:
+        self.free = {s: sorted(p for p in spots if p.size is s) for s in SpotSize}  # sorted = heap
+        self.locks = {s: threading.Lock() for s in SpotSize}
+        self.tickets: dict[int, Ticket] = {}
+        self.ids = itertools.count(1)
+        self.lock = threading.Lock()                  # guards tickets only
+
+    def park(self, plate: str, vehicle: VehicleType) -&gt; Ticket:
+        for size in vehicle.fits():
+            with self.locks[size]:                    # pop = check and take, atomically
+                if self.free[size]:
+                    spot = heapq.heappop(self.free[size])
+                    break
+        else:
+            raise LookupError("lot full")
+        with self.lock:
+            t = Ticket(next(self.ids), plate, vehicle, spot)
+            self.tickets[t.ticket_id] = t
+        return t                                      # later: observers for display boards
+
+    def unpark(self, ticket_id: int) -&gt; int:
+        with self.lock:
+            t = self.tickets[ticket_id]
+            if t.paid:
+                raise ValueError("already paid")
+            t.paid = True
+        with self.locks[t.spot.size]:
+            heapq.heappush(self.free[t.spot.size], t.spot)
+        return self.FLAT_CENTS
+
+
+if __name__ == "__main__":
+    lot = ParkingLot([Spot(0, 1, SpotSize.SMALL), Spot(0, 2, SpotSize.MEDIUM), Spot(0, 3, SpotSize.LARGE)])
+    car = lot.park("KA-01", VehicleType.CAR)
+    assert car.spot.number == 2                       # best fit
+    car2 = lot.park("KA-02", VehicleType.CAR)
+    assert car2.spot.size is SpotSize.LARGE            # overflow
+    assert lot.unpark(car.ticket_id) == 250
+    assert lot.park("KA-03", VehicleType.CAR).spot.number == 2   # freed spot reused
+    print("core ok")</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="60">
+        <figcaption>parking_lot.py · full reference (pricing strategy, observers, plate reservation) · complete and runnable: <code>python3 parking_lot.py</code></figcaption>
+        <pre><code>"""Parking lot: a complete LLD answer in one file.
+
+Run:  python3 parking_lot.py
+"""
+from __future__ import annotations
+
+import heapq
+import itertools
+import math
+import threading
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from enum import Enum
+
+
+# ---------- errors ----------
+class ParkingError(Exception):
+    """Base class for every parking problem."""
+
+
+class LotFull(ParkingError):
+    pass
+
+
+class InvalidTicket(ParkingError):
+    pass
+
+
+# ---------- enums ----------
+class SpotSize(Enum):
+    SMALL = 1      # motorcycles
+    MEDIUM = 2     # cars
+    LARGE = 3      # vans, trucks, buses
+
+
+class VehicleType(Enum):
+    MOTORCYCLE = "motorcycle"
+    CAR = "car"
+    TRUCK = "truck"
+
+    def fits(self) -&gt; list[SpotSize]:
+        """Spot sizes this vehicle may use, best fit first."""
+        smallest = {VehicleType.MOTORCYCLE: SpotSize.SMALL,
+                    VehicleType.CAR: SpotSize.MEDIUM,
+                    VehicleType.TRUCK: SpotSize.LARGE}[self]
+        return [s for s in SpotSize if s.value &gt;= smallest.value]
+
+
+class TicketStatus(Enum):
+    ACTIVE = "active"
+    PAID = "paid"
+
+
+# ---------- value objects and entities ----------
+@dataclass(frozen=True)
+class Vehicle:
+    plate: str
+    type: VehicleType
+
+
+@dataclass(frozen=True, order=True)
+class Spot:
+    level: int            # order=True: (level, number) sorts nearest-to-entrance first
+    number: int
+    size: SpotSize = field(compare=False)
+
+    @property
+    def spot_id(self) -&gt; str:
+        return f"L{self.level}-{self.number:03d}"
+
+
+@dataclass
+class Ticket:
+    ticket_id: int
+    vehicle: Vehicle
+    spot: Spot
+    entry: datetime
+    status: TicketStatus = TicketStatus.ACTIVE
+    fee_cents: int | None = None
+
+
+# ---------- extension points ----------
+class PricingStrategy(ABC):
+    @abstractmethod
+    def fee_cents(self, size: SpotSize, entry: datetime, exit_: datetime) -&gt; int:
+        """`size` is the size the VEHICLE needs, not the spot it got (see unpark)."""
+
+
+class HourlyPricing(PricingStrategy):
+    """First 15 minutes free, then every started hour is charged at the size's rate."""
+
+    def __init__(self, rates_cents: dict[SpotSize, int], grace: timedelta = timedelta(minutes=15)) -&gt; None:
+        self.rates, self.grace = rates_cents, grace
+
+    def fee_cents(self, size: SpotSize, entry: datetime, exit_: datetime) -&gt; int:
+        stay = exit_ - entry
+        if stay &lt; timedelta(0):
+            raise ValueError("exit before entry")
+        if stay &lt;= self.grace:
+            return 0
+        hours = math.ceil(stay / timedelta(hours=1))
+        return hours * self.rates[size]
+
+
+class SpotAllocator(ABC):
+    """Strategy: which free spot a vehicle gets. Must be thread-safe."""
+
+    @abstractmethod
+    def allocate(self, vehicle_type: VehicleType) -&gt; Spot | None: ...
+
+    @abstractmethod
+    def release(self, spot: Spot) -&gt; None: ...
+
+    @abstractmethod
+    def free_count(self, size: SpotSize) -&gt; int: ...
+
+
+class NearestFirstAllocator(SpotAllocator):
+    """One min-heap of free spots per size: O(log n) allocate and release.
+
+    One lock per size, so cars and motorcycles never wait for each other.
+    A vehicle tries its best-fit size first and only then a bigger one.
+    """
+
+    def __init__(self, spots: list[Spot]) -&gt; None:
+        self._free: dict[SpotSize, list[Spot]] = {s: [] for s in SpotSize}
+        self._locks = {s: threading.Lock() for s in SpotSize}
+        for spot in spots:
+            self._free[spot.size].append(spot)
+        for heap in self._free.values():
+            heapq.heapify(heap)
+
+    def allocate(self, vehicle_type: VehicleType) -&gt; Spot | None:
+        for size in vehicle_type.fits():
+            with self._locks[size]:              # pop is the atomic "check and take"
+                if self._free[size]:
+                    return heapq.heappop(self._free[size])
+        return None
+
+    def release(self, spot: Spot) -&gt; None:
+        with self._locks[spot.size]:
+            heapq.heappush(self._free[spot.size], spot)
+
+    def free_count(self, size: SpotSize) -&gt; int:
+        with self._locks[size]:
+            return len(self._free[size])
+
+
+class LotObserver(ABC):
+    """Observer: entrance display boards, metrics, audit log. Called from many gate
+    threads at once, so each snapshot carries a version."""
+
+    @abstractmethod
+    def on_change(self, version: int, free: dict[str, int]) -&gt; None: ...
+
+
+class DisplayBoard(LotObserver):
+    def __init__(self) -&gt; None:
+        self.last: dict[str, int] = {}
+        self.version = 0
+        self._lock = threading.Lock()
+
+    def on_change(self, version: int, free: dict[str, int]) -&gt; None:
+        with self._lock:                       # a slower thread's older snapshot loses
+            if version &gt; self.version:
+                self.version, self.last = version, free
+
+
+# ---------- the service ----------
+class ParkingLot:
+    def __init__(self, spots: list[Spot], pricing: PricingStrategy,
+                 allocator: SpotAllocator | None = None) -&gt; None:
+        self._allocator = allocator or NearestFirstAllocator(spots)
+        self._pricing = pricing
+        self._tickets: dict[int, Ticket] = {}
+        self._parked: set[str] = set()             # plates inside, to refuse duplicates
+        self._ids = itertools.count(1)
+        self._lock = threading.Lock()              # guards _tickets and _parked only
+        self._observers: tuple[LotObserver, ...] = ()
+        self._versions = itertools.count(1)
+
+    def subscribe(self, observer: LotObserver) -&gt; None:
+        with self._lock:                           # copy-on-write: _notify reads a snapshot
+            self._observers = self._observers + (observer,)
+
+    def free_count(self, size: SpotSize) -&gt; int:
+        return self._allocator.free_count(size)
+
+    def park(self, vehicle: Vehicle, now: datetime) -&gt; Ticket:
+        with self._lock:
+            if vehicle.plate in self._parked:
+                raise ParkingError(f"{vehicle.plate} is already inside")
+            self._parked.add(vehicle.plate)        # reserve the plate before the slow part
+        spot = self._allocator.allocate(vehicle.type)
+        if spot is None:
+            with self._lock:
+                self._parked.discard(vehicle.plate)
+            raise LotFull(f"no spot for a {vehicle.type.value}")
+        with self._lock:
+            ticket = Ticket(next(self._ids), vehicle, spot, now)
+            self._tickets[ticket.ticket_id] = ticket
+        self._notify()
+        return ticket
+
+    def unpark(self, ticket_id: int, now: datetime) -&gt; Ticket:
+        """Compute the fee, mark paid, free the spot. Paying twice is refused."""
+        with self._lock:
+            ticket = self._tickets.get(ticket_id)
+            if ticket is None or ticket.status is TicketStatus.PAID:
+                raise InvalidTicket(ticket_id)
+            # Bill by vehicle, not by spot: a car that overflowed into a LARGE spot pays the car rate.
+            ticket.fee_cents = self._pricing.fee_cents(ticket.vehicle.type.fits()[0], ticket.entry, now)
+            ticket.status = TicketStatus.PAID
+            self._parked.discard(ticket.vehicle.plate)
+        self._allocator.release(ticket.spot)
+        self._notify()
+        return ticket
+
+    def _notify(self) -&gt; None:
+        with self._lock:                           # taken after my change, so a higher version
+            version = next(self._versions)         # always counts at least as many changes
+        free = {s.name: self.free_count(s) for s in SpotSize}
+        for observer in self._observers:
+            observer.on_change(version, free)
+
+
+def build_spots(levels: int, layout: dict[SpotSize, int]) -&gt; list[Spot]:
+    spots, n = [], 0
+    for level in range(levels):
+        n = 0
+        for size, count in layout.items():
+            for _ in range(count):
+                n += 1
+                spots.append(Spot(level, n, size))
+    return spots
+
+
+if __name__ == "__main__":
+    t0 = datetime(2026, 1, 5, 9, 0)
+    rates = {SpotSize.SMALL: 100, SpotSize.MEDIUM: 250, SpotSize.LARGE: 500}
+    lot = ParkingLot(build_spots(2, {SpotSize.SMALL: 1, SpotSize.MEDIUM: 2, SpotSize.LARGE: 1}),
+                     HourlyPricing(rates))
+    board = DisplayBoard()
+    lot.subscribe(board)
+
+    bike = lot.park(Vehicle("MC-1", VehicleType.MOTORCYCLE), t0)
+    car = lot.park(Vehicle("KA-01", VehicleType.CAR), t0)
+    assert (bike.spot.spot_id, car.spot.spot_id) == ("L0-001", "L0-002")   # best fit, nearest
+    assert board.last == {"SMALL": 1, "MEDIUM": 3, "LARGE": 2}
+
+    paid = lot.unpark(car.ticket_id, t0 + timedelta(hours=2, minutes=5))
+    assert paid.fee_cents == 3 * 250                                       # 3 started hours
+    assert lot.unpark(bike.ticket_id, t0 + timedelta(minutes=10)).fee_cents == 0   # grace period
+    try:
+        lot.unpark(car.ticket_id, t0 + timedelta(hours=3))
+    except InvalidTicket:
+        print("second payment refused")
+
+    # A car that overflows into a LARGE spot still pays the car rate, not the truck rate.
+    small_lot = ParkingLot([Spot(0, 1, SpotSize.LARGE)], HourlyPricing(rates))
+    big = small_lot.park(Vehicle("KA-99", VehicleType.CAR), t0)
+    assert big.spot.size is SpotSize.LARGE
+    assert small_lot.unpark(big.ticket_id, t0 + timedelta(hours=1)).fee_cents == 250
+
+    # 30 cars race for 6 spots (4 medium + 2 large): exactly 6 win, no spot is given twice.
+    wins: list[Ticket] = []
+
+    def arrive(i: int) -&gt; None:
+        try:
+            wins.append(lot.park(Vehicle(f"CAR-{i}", VehicleType.CAR), t0))
+        except LotFull:
+            pass
+
+    threads = [threading.Thread(target=arrive, args=(i,)) for i in range(30)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(wins) == 6 and len({w.spot for w in wins}) == 6, wins
+    assert lot.free_count(SpotSize.MEDIUM) == 0 and lot.free_count(SpotSize.SMALL) == 2
+    assert board.last == {"SMALL": 2, "MEDIUM": 0, "LARGE": 0}           # newest snapshot won
+    print("all checks passed")</code></pre>
+      </figure>
+      <p>Things I point at while typing: money is <strong>integer cents</strong>; time is passed in (<code>now</code>) so tests don't sleep; <code>math.ceil(stay / timedelta(hours=1))</code> charges every started hour; a stay of exactly 15 minutes is still free.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-45</span></p>
+      <ul>
+        <li><b>Why say this</b>Narrate the decisions as you type: "the pop is the atomic take", "plate reserved before allocation". Silence hides the reasoning.</li>
+        <li><b>Seniority signal</b>Frozen dataclasses for values, an injected clock, custom exceptions with a common base, integer money.</li>
+        <li><b>If short on time</b>Write the allocator and <code>park</code> first and run them. Pricing can be a one-line flat rate until minute 40.</li>
+        <li><b>Common mistake</b><code>float</code> money and <code>datetime.now()</code> inside the service: both make tests flaky.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. CONCURRENCY ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">The race on the last spot, and the next requirement</h2><span class="phase-time">min 45-52</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The bug is <strong>check-then-act</strong>: two gates both see "1 medium spot free", both assign it. Here is how the code avoids it:</p>
+      <ul>
+        <li><strong>One lock per spot size</strong>, held only around the heap pop or push. Cars and motorcycles never wait for each other; there are only three locks, so contention is tiny.</li>
+        <li>The pop is the check and the take in one step, under the lock. No thread ever sees a spot that another thread is about to take.</li>
+        <li>An overflowing car takes the medium lock, releases it, then takes the large lock. <strong>A thread never holds two locks at once</strong>, so there is no lock ordering to get wrong and no deadlock.</li>
+        <li>The ticket map has its own short lock. I reserve the plate <em>before</em> allocating and roll it back if the lot is full, so the same car entering through two gates at once gets one ticket.</li>
+        <li>Unpark marks the ticket paid under the ticket lock, then frees the spot. A double payment finds status PAID and is refused, so a spot is never pushed twice.</li>
+        <li>Display boards are called from many gate threads at once. Each change takes a version number under the ticket lock, and the board keeps only the highest, so a slow thread can't overwrite a newer count with an older one.</li>
+      </ul>
+      <ul class="script">
+        <li>Heap pop under a per-size lock is the atomic take. Locks are never nested, so no deadlock. Plates are reserved first, and a second payment is refused.</li>
+      </ul>
+      <p>The demo proves it: 30 cars race for 6 spots, exactly 6 win and no spot appears twice.</p>
+      <p>Then I show the model absorbs change:</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">New requirement</th><th scope="col">What changes</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">EV spots with chargers</th><td>A spot <code>features</code> set and an allocator that tries EV spots first for EVs. ParkingLot is untouched.</td></tr>
+            <tr><th scope="row">Weekend or night tariff</th><td>A new PricingStrategy, or a composite that picks one by entry time.</td></tr>
+            <tr><th scope="row">Reservations</th><td>The allocator gains <code>reserve(spot, window)</code>; a reserved spot leaves the free heap until its window.</td></tr>
+            <tr><th scope="row">Pay at a kiosk before the exit</th><td>Split unpark into <code>pay(ticket)</code> and <code>exit(ticket)</code> with a 15-minute "paid, leaving" window: now the ticket needs the State pattern.</td></tr>
+            <tr><th scope="row">Many lots, one backend</th><td>That's HLD: a spot table per lot in Postgres and <code>UPDATE spot SET taken = true WHERE id = (SELECT id … FOR UPDATE SKIP LOCKED LIMIT 1)</code> as the atomic take.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 45-52</span></p>
+      <ul>
+        <li><b>Why say this</b>Lock granularity, no nested locks, idempotent exit: three sentences that cover what interviewers probe.</li>
+        <li><b>Seniority signal</b>Knowing the database version of the same atomic take (<code>SKIP LOCKED</code>: other gates skip rows already locked instead of waiting on them) when asked about many gates across processes.</li>
+        <li><b>Common mistake</b>"Python has a GIL so it's safe". The GIL does not make check-then-act atomic across two statements.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 52-57</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Edge cases, out loud: a truck when large is full (refused even if small spots are free); a car overflowing to large; the same plate twice; a stay of exactly the grace period, and one minute over; paying twice; exit time before entry; and the race.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_parking_lot.py · <code>python3 -m unittest test_parking_lot</code></figcaption>
+        <pre><code>import unittest
+from datetime import datetime, timedelta
+
+from parking_lot import (HourlyPricing, InvalidTicket, LotFull, ParkingError, ParkingLot,
+                         SpotSize, Vehicle, VehicleType, build_spots)
+
+T0 = datetime(2026, 1, 5, 9)
+RATES = {SpotSize.SMALL: 100, SpotSize.MEDIUM: 250, SpotSize.LARGE: 500}
+
+
+class ParkingLotTest(unittest.TestCase):
+    def setUp(self) -&gt; None:
+        spots = build_spots(1, {SpotSize.SMALL: 1, SpotSize.MEDIUM: 1, SpotSize.LARGE: 1})
+        self.lot = ParkingLot(spots, HourlyPricing(RATES))
+
+    def test_truck_only_fits_large(self) -&gt; None:
+        self.lot.park(Vehicle("T1", VehicleType.TRUCK), T0)
+        with self.assertRaises(LotFull):
+            self.lot.park(Vehicle("T2", VehicleType.TRUCK), T0)
+
+    def test_car_overflows_to_large_when_medium_is_taken(self) -&gt; None:
+        self.lot.park(Vehicle("C1", VehicleType.CAR), T0)
+        self.assertIs(self.lot.park(Vehicle("C2", VehicleType.CAR), T0).spot.size, SpotSize.LARGE)
+
+    def test_same_plate_cannot_enter_twice(self) -&gt; None:
+        self.lot.park(Vehicle("C1", VehicleType.CAR), T0)
+        with self.assertRaises(ParkingError):
+            self.lot.park(Vehicle("C1", VehicleType.CAR), T0)
+
+    def test_fee_rounds_up_to_started_hour_after_grace(self) -&gt; None:
+        t = self.lot.park(Vehicle("C1", VehicleType.CAR), T0)
+        self.assertEqual(self.lot.unpark(t.ticket_id, T0 + timedelta(minutes=16)).fee_cents, 250)
+
+    def test_unpark_frees_spot_and_rejects_second_payment(self) -&gt; None:
+        t = self.lot.park(Vehicle("C1", VehicleType.CAR), T0)
+        self.lot.unpark(t.ticket_id, T0 + timedelta(hours=1))
+        with self.assertRaises(InvalidTicket):
+            self.lot.unpark(t.ticket_id, T0 + timedelta(hours=2))
+        self.assertIs(self.lot.park(Vehicle("C2", VehicleType.CAR), T0).spot.size, SpotSize.MEDIUM)
+
+    def test_exit_before_entry_is_rejected(self) -&gt; None:
+        with self.assertRaises(ValueError):
+            HourlyPricing(RATES).fee_cents(SpotSize.SMALL, T0, T0 - timedelta(minutes=1))
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 52-57</span></p>
+      <ul>
+        <li><b>Why say this</b>Test names read as a spec. The interviewer can check your rules without reading the code.</li>
+        <li><b>If short on time</b>Say the list; the demo asserts already cover the race and the grace period.</li>
+        <li><b>Common mistake</b>Testing only the happy path you already ran in the demo.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up</h2><span class="phase-time">min 57-60</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>F1 to F4 run, with tests. Spot choice and pricing are strategies; boards are observers. Free spots live in one place, a heap per size, and a pop under a per-size lock is the atomic take, so the 30-thread race gives exactly six tickets. Next I'd add persistence behind a repository and EV spots as a new allocator.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 57-60</span></p>
+      <ul>
+        <li><b>Why say this</b>Ticking off the minute-2 list shows you delivered what you agreed.</li>
+        <li><b>Also mention</b>What you would do with more time, in one sentence. Not a list of ten.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why not a boolean is_free on each Spot?</summary><div class="ans"><p>Because then the truth lives in two places, the flag and whatever index you search, and they drift under concurrency. Finding a free spot also becomes a scan, O(n) per car. With a heap per size the allocator is the only owner, taking is one O(log n) pop, and the free count is the heap's length.</p></div></details>
+    <details><summary>Nearest to the entrance is per gate, and there are four gates. Now what?</summary><div class="ans"><p>Then "nearest" depends on the gate. I'd keep one heap per (gate, size) keyed by that gate's distance, with lazy deletion: a popped spot that is already taken elsewhere is skipped. Or, simpler at this size, an allocator that takes the gate as an argument. It's a new SpotAllocator; ParkingLot doesn't change.</p></div></details>
+    <details><summary>How would you handle a lost ticket?</summary><div class="ans"><p>Look the car up by plate: I already keep plates inside, so I'd make that a map from plate to ticket. Charge the lost-ticket fee, often a full-day maximum, as another pricing rule. That's the point where Ticket gets a LOST status and I'd consider the State pattern.</p></div></details>
+    <details><summary>Should a car ever be allowed in a large spot when medium spots exist on a higher level?</summary><div class="ans"><p>That's a business rule, so it's a strategy decision, not a code change. My default tries the best-fit size on every level before overflowing. An alternative allocator could prefer the same level with a bigger spot. Both are 20-line classes behind the same interface.</p></div></details>
+    <details><summary>How does this change if the lot has 10 gates in separate processes?</summary><div class="ans"><p>In-process locks stop working. I'd move spot state into Postgres and take a spot with one statement: select a free row <code>FOR UPDATE SKIP LOCKED LIMIT 1</code> and mark it taken in the same transaction. SKIP LOCKED means gates don't queue behind each other's row locks. Or a Redis set per size with <code>SPOP</code>, which is atomic.</p></div></details>
+    <details><summary>Why one lock per size and not one per spot?</summary><div class="ans"><p>The contended thing is the heap, not a spot. A per-spot lock would still need something to find a free spot atomically. Three locks, each held for one heap operation of a few microseconds, at most a car every couple of seconds per gate, is effectively zero contention.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"I'll make Car, Bike and Truck subclasses of Vehicle."</p><p class="yes">"Vehicle type is data, so it's an enum that knows which spot sizes fit it, best fit first."</p></li>
+    <li><p class="no">"To park, I loop over levels and spots until I find a free one."</p><p class="yes">"One min-heap of free spots per size; taking a spot is an O(log n) pop under that size's lock."</p></li>
+    <li><p class="no">"I'll add a synchronized lock around the whole ParkingLot."</p><p class="yes">"Three short locks, one per size, never nested, so there's no deadlock and cars and bikes don't wait for each other."</p></li>
+    <li><p class="no">"The fee is hours times rate."</p><p class="yes">"Every started hour at the vehicle's rate, after a 15-minute grace period, in integer cents, behind a PricingStrategy."</p></li>
+    <li><p class="no">"ParkingLot is a Singleton since there's only one."</p><p class="yes">"I create one lot in main and pass it in, so each test builds its own."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Scope: park, unpark with a fee, live free counts, three types and sizes with overflow, several gates at once.</li>
+      <li>Vehicle and Spot are values, Ticket is the one entity, and VehicleType owns the "which sizes fit" rule.</li>
+      <li>Spot choice and pricing are strategies and display boards are observers, so new rules are new classes.</li>
+      <li>Free spots live only in the allocator, one min-heap per size: an O(log n) pop under a per-size lock is the atomic take.</li>
+      <li>Locks are never nested, plates are reserved before allocation and a second payment is refused, so 30 threads racing for 6 spots get exactly 6 tickets.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="lru-cache.html"><small>← Previous</small><span class="title">Design an LRU cache</span></a>
+  <a class="next" href="elevator.html"><small>Next →</small><span class="title">Design an elevator system</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: data
+  var vehicle = box({ x: 20, y: 20, w: 200, name: 'Vehicle', stereo: '«value object»', fields: ['plate: str', 'type: VehicleType'], step: 1 });
+  var ticket = box({ x: 20, y: 150, w: 200, name: 'Ticket', fields: ['ticket_id: int', 'vehicle: Vehicle', 'spot: Spot', 'entry: datetime', 'status: TicketStatus', 'fee_cents: int | None'], step: 1 });
+  var vtype = box({ x: 20, y: 330, w: 200, name: 'VehicleType', kind: 'enum', fields: ['MOTORCYCLE', 'CAR', 'TRUCK'], methods: ['+fits() list[SpotSize]'], step: 1 });
+  var spot = box({ x: 260, y: 300, w: 150, name: 'Spot', stereo: '«value object»', fields: ['level: int', 'number: int', 'size: SpotSize'], step: 1 });
+  var size = box({ x: 260, y: 430, w: 150, name: 'SpotSize', kind: 'enum', fields: ['SMALL', 'MEDIUM', 'LARGE'], step: 1 });
+  SD.relate(svg, ticket, vehicle, { kind: 'assoc', from: 'top', to: 'bottom', step: 1 });
+  SD.relate(svg, vehicle, vtype, { kind: 'assoc', from: 'left', ft: 0.7, via: [[8, vehicle.y + vehicle.h * 0.7], [8, vtype.y + 20]], to: 'left', tt: 20 / vtype.h, step: 1 });
+  SD.relate(svg, ticket, spot, { kind: 'assoc', from: 'right', ft: 0.85, to: 'left', tt: 0.3, elbow: 'h', step: 1 });
+  SD.relate(svg, spot, size, { kind: 'assoc', from: 'bottom', to: 'top', step: 1 });
+  // Step 2: service
+  var lot = box({ x: 300, y: 20, w: 280, name: 'ParkingLot', focal: true, fields: ['-allocator: SpotAllocator', '-pricing: PricingStrategy', '-tickets: dict[int, Ticket]', '-observers: list[LotObserver]'], methods: ['+park(vehicle, now) Ticket', '+unpark(ticket_id, now) Ticket', '+free_count(size) int', '+subscribe(observer)'], step: 2 });
+  SD.relate(svg, lot, ticket, { kind: 'compose', from: 'left', ft: (180 - 20) / lot.h, to: 'right', tt: (180 - 150) / ticket.h, m2: '*', step: 2 });
+  // Step 3: strategies
+  var alloc = box({ x: 640, y: 20, w: 220, name: 'SpotAllocator', kind: 'interface', methods: ['+allocate(type) Spot | None', '+release(spot)', '+free_count(size) int'], step: 3 });
+  var nearest = box({ x: 640, y: 170, w: 220, name: 'NearestFirstAllocator', fields: ['-free: dict[SpotSize, heap]', '-locks: dict[SpotSize, Lock]'], methods: ['+allocate(type) Spot | None'], step: 3 });
+  var pricing = box({ x: 640, y: 310, w: 220, name: 'PricingStrategy', kind: 'interface', methods: ['+fee_cents(size, in, out) int'], step: 3 });
+  var hourly = box({ x: 640, y: 430, w: 220, name: 'HourlyPricing', fields: ['rates: dict[SpotSize, int]', 'grace: timedelta'], methods: ['+fee_cents(size, in, out) int'], step: 3 });
+  SD.relate(svg, lot, alloc, { kind: 'assoc', from: 'right', ft: 40 / lot.h, to: 'left', tt: 40 / alloc.h, step: 3 });
+  SD.relate(svg, nearest, alloc, { kind: 'implement', from: 'top', to: 'bottom', step: 3 });
+  SD.relate(svg, lot, pricing, { kind: 'assoc', from: 'right', ft: 150 / lot.h, via: [[612, 170], [612, pricing.y + pricing.h / 2]], to: 'left', step: 3 });
+  SD.relate(svg, hourly, pricing, { kind: 'implement', from: 'top', to: 'bottom', step: 3 });
+  // Step 4: observer
+  var obs = box({ x: 430, y: 300, w: 170, name: 'LotObserver', kind: 'interface', methods: ['+on_change(ver, free)'], step: 4 });
+  var board = box({ x: 430, y: 430, w: 170, name: 'DisplayBoard', fields: ['last: dict[str, int]', 'version: int'], methods: ['+on_change(ver, free)'], step: 4 });
+  SD.relate(svg, lot, obs, { kind: 'assoc', from: 'bottom', ft: (515 - 300) / 280, to: 'top', tt: (515 - 430) / 170, label: 'notifies', step: 4 });
+  SD.relate(svg, board, obs, { kind: 'implement', from: 'top', to: 'bottom', step: 4 });
+})();
+</script>
+</body>
+</html>

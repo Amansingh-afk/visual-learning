@@ -1,0 +1,890 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ATM · System design</title>
+<meta name="description" content="How to answer the LLD question &#x27;design an ATM&#x27;: the State pattern for the session, Chain of Responsibility for notes, idempotent debits and reversal on a dispense fault, with runnable Python.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">ATM</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD question 12 of 14</p>
+  <h1>Design an ATM</h1>
+  <p class="big-idea">Three ideas carry this question: the session is a <em>State machine</em>, notes are planned by a <em>Chain of Responsibility that can back off</em>, and money is safe because the debit is <em>idempotent and reversed if the cash doesn't come out</em>.</p>
+  <div class="hero-meta"><span>60-minute LLD round</span><span>Level: mid to senior</span><span>Uses: <a href="behavioral.html">state, chain of responsibility</a>, <a href="distributed-transactions.html">idempotency, compensation</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design an ATM. A user inserts a card, enters a PIN, can check the balance and withdraw cash. The machine holds a limited number of notes of each denomination. Write the code for the main flow.</p>
+    <p class="sd-q-meta">A State-pattern classic. The senior part is what happens between the bank and the cash dispenser when something fails half-way.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>State pattern done properly: each state allows some actions and refuses the rest, with no if-chains on a status string.</li>
+      <li>Chain of Responsibility for note dispensing, and whether you notice that plain greedy can fail.</li>
+      <li>Money correctness across two systems: idempotent debit, reversal on a dispense fault, the account shared by many ATMs.</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 60-minute LLD round">
+  <span class="sd-label"><span>Time budget</span><span>60 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:10"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">10-20</span></a></li>
+    <li style="--m:5"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">20-25</span></a></li>
+    <li style="--m:20"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">25-45</span></a></li>
+    <li style="--m:7"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Concurrency</span><span class="tb-min">45-52</span></a></li>
+    <li style="--m:5"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">52-57</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">57-60</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Scope: the machine, the bank, and where they meet</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>An ATM is two systems: the machine with its card reader and cash, and the bank that owns the account. I'll design the machine and talk to the bank through an interface.</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> Insert card, enter PIN. After <strong>3 wrong PINs</strong> the card is retained.</li>
+        <li><b>F2</b> Balance enquiry.</li>
+        <li><b>F3</b> Withdraw an amount the machine can pay <strong>exactly</strong> with the notes it holds (say 500, 200 and 100); otherwise refuse <em>before</em> touching the account.</li>
+        <li><b>F4</b> The bank enforces balance and a <strong>daily limit</strong> (20,000 here).</li>
+        <li><b>F5</b> Eject the card at any point except mid-dispense.</li>
+        <li><b>N1</b> Money is never lost: if the account was debited but cash didn't come out, the debit is reversed.</li>
+        <li><b>N2</b> Bank calls are safe to retry (idempotent), because networks time out.</li>
+        <li><b>N3</b> One customer per machine, but one account is used by many ATMs and online banking at once.</li>
+        <li class="out"><b>—</b> Out of scope: deposits, transfers, PIN change, receipts, cash refill, encryption and the HSM.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Splitting machine from bank decides your class boundaries and where concurrency lives.</li>
+        <li><b>Draw now</b>Two boxes, ATM and Bank, with the requirement list beside them.</li>
+        <li><b>Seniority signal</b>N1 and N2 in the requirements. Most candidates never mention a failed dispense.</li>
+        <li><b>Common mistake</b>Putting the account balance inside the ATM class.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">Entities and the session's states</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Nouns: <strong>Atm</strong> (the context: current state, card, PIN tries), <strong>AtmState</strong> and four states, <strong>CashDispenser</strong> with a chain of <strong>NoteHandler</strong>s, <strong>BankGateway</strong> (interface) with an in-memory <strong>Bank</strong> and <strong>Account</strong>s. The session is clearly stateful, so I draw its states first:</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>The state diagram is the spec for the State pattern. Draw it before any class.</li>
+        <li><b>Draw now</b>Four circles or boxes, every arrow labelled with the action that causes it.</li>
+        <li><b>Common mistake</b>Forgetting the DISPENSING state: without it, "eject" in the middle of counting notes is allowed.</li>
+      </ul>
+    </aside>
+  </div>
+  <figure class="sd-fig" aria-labelledby="st-title">
+    <p class="sd-fig-title" id="st-title">ATM session states</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="State diagram, scrollable">
+      <svg class="sd-diagram" viewBox="0 0 880 280" role="img" aria-label="State diagram. IDLE goes to CARD_INSERTED when a card is inserted. CARD_INSERTED goes to AUTHENTICATED when the PIN is correct, stays in CARD_INSERTED on a wrong PIN while fewer than three tries are used, and returns to IDLE on the third wrong PIN with the card retained, or on eject. AUTHENTICATED goes to DISPENSING on a withdraw whose notes can be planned, and DISPENSING returns to AUTHENTICATED when the cash is out or the debit has been reversed. AUTHENTICATED returns to IDLE on eject. Every other action in every state is refused.">
+        <g class="sd-svc" transform="translate(16 116)"><rect width="140" height="48" rx="6"/><text class="sd-t" x="70" y="22">IDLE</text><text class="sd-ts" x="70" y="38">no card</text></g>
+        <g class="sd-svc" transform="translate(236 116)"><rect width="160" height="48" rx="6"/><text class="sd-t" x="80" y="22">CARD_INSERTED</text><text class="sd-ts" x="80" y="38">pin_tries &lt; 3</text></g>
+        <g class="sd-svc focal" transform="translate(476 116)"><rect width="160" height="48" rx="6"/><text class="sd-t" x="80" y="22">AUTHENTICATED</text><text class="sd-ts" x="80" y="38">balance, withdraw</text></g>
+        <g class="sd-svc" transform="translate(716 116)"><rect width="148" height="48" rx="6"/><text class="sd-t" x="74" y="22">DISPENSING</text><text class="sd-ts" x="74" y="38">refuses everything</text></g>
+        <path class="sd-arrow focal" d="M156 132 H236"/><text class="sd-elabel mid" x="196" y="124">insert card</text>
+        <path class="sd-arrow focal" d="M396 132 H476"/><text class="sd-elabel mid" x="436" y="124">PIN ok</text>
+        <path class="sd-arrow focal" d="M636 132 H716"/><text class="sd-elabel mid" x="676" y="124">withdraw</text>
+        <path class="sd-arrow" d="M716 152 H636"/><text class="sd-elabel mid" x="676" y="176">cash out / reversed</text>
+        <path class="sd-arrow" d="M296 116 V84 H336 V116"/><text class="sd-elabel mid" x="316" y="76">wrong PIN</text>
+        <path class="sd-arrow bad" d="M276 164 V212 H86 V164"/><text class="sd-elabel mid" x="181" y="206">3rd wrong PIN: retain card</text>
+        <path class="sd-arrow" d="M316 164 V236 H66 V164"/><text class="sd-elabel mid" x="191" y="250">eject</text>
+        <path class="sd-arrow" d="M556 116 V40 H106 V116"/><text class="sd-elabel mid" x="331" y="34">eject</text>
+      </svg>
+    </div>
+    <figcaption>Any action not drawn is refused by that state with <code>InvalidAction</code>: withdraw while IDLE, eject while DISPENSING.</figcaption>
+  </figure>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Class diagram, built up in four steps</h2><span class="phase-time">min 10-20</span></div>
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">ATM: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 540" role="img" aria-label="Class diagram. Atm holds its current AtmState; AtmState is abstract with four subclasses: Idle, CardInserted, Authenticated and Dispensing. Atm owns a CashDispenser, which owns a chain of NoteHandlers, each pointing to the next. Atm talks to a BankGateway interface, implemented by InMemoryBank, which owns many Accounts."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Context and state"><b>Context and state.</b> Atm forwards every action to its current state object; the state decides and may change <code>atm.state</code>.</li>
+      <li data-title="Four states"><b>Four states.</b> Each overrides only the actions it allows. The base class refuses everything, so a forgotten case is safe by default.</li>
+      <li data-title="Cash chain"><b>Cash chain.</b> CashDispenser owns a chain of NoteHandlers, largest note first. Each takes what it can and passes the rest on.</li>
+      <li data-title="Bank"><b>Bank.</b> The ATM sees only BankGateway. The in-memory bank holds accounts, each with its own lock.</li>
+    </ol>
+  </figure>
+  <div class="beat">
+    <div class="say">
+      <p>The state objects hold no data of their own; the data (card, PIN tries) lives in Atm. So one instance of each state can be shared by every machine, and moving between states is just <code>atm.state = AUTHED</code>.</p>
+      <ul class="script">
+        <li>The base state refuses every action. Each concrete state overrides only what it allows. If I forget a case, the ATM says no, which is the safe default for money.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-20</span></p>
+      <ul>
+        <li><b>Why say this</b>"Deny by default in the base class" is a design decision with a safety reason. Say both halves.</li>
+        <li><b>Draw now</b>Eleven boxes, in the four steps shown.</li>
+        <li><b>Seniority signal</b>Stateless, shared state objects (flyweights), with data in the context.</li>
+        <li><b>Common mistake</b>States that hold a reference to the ATM and duplicate its fields.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">Patterns, each tied to a requirement</h2><span class="phase-time">min 20-25</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Pattern</th><th scope="col">Requirement</th><th scope="col">Where</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">State</th><td>F1-F5: allowed actions depend on where the session is</td><td><code>AtmState</code> + 4 states</td></tr>
+            <tr class="pick"><th scope="row">Chain of Responsibility</th><td>F3: split an amount over denominations</td><td><code>NoteHandler.plan</code></td></tr>
+            <tr class="pick"><th scope="row">Gateway (interface)</th><td>The bank is another system</td><td><code>BankGateway</code>; real ATMs speak ISO 8583 (the card-network message format) to the bank's switch</td></tr>
+            <tr class="pick"><th scope="row">Idempotency key</th><td>N2: retry a debit after a timeout without paying twice</td><td><code>txn_id</code> on <code>debit</code></td></tr>
+            <tr class="pick"><th scope="row">Compensation</th><td>N1: undo the debit if the dispense fails</td><td><code>bank.reverse(txn_id)</code></td></tr>
+            <tr><th scope="row">Flyweight</th><td>Stateless state objects</td><td><code>IDLE, CARD_IN, AUTHED, DISPENSING</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>One correction to the textbook chain: <strong>pure greedy can fail</strong>. With one 50 and three 20s, greedy takes the 50 for an amount of 60 and is stuck, though three 20s work. So each handler tries its maximum, and if the rest of the chain can't finish, it tries one note fewer. With three or four denominations that search is tiny.</p>
+      <ul class="script">
+        <li>My chain is greedy with back-off: each handler takes as many notes as it can and asks the next for the rest; if that fails, it takes one fewer and asks again.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 20-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Showing the greedy counter-example (60 from 50 + 20×3) proves you tested the textbook answer instead of reciting it.</li>
+        <li><b>Seniority signal</b>Naming compensation and idempotency keys here: they're distributed-systems ideas inside an LLD.</li>
+        <li><b>Common mistake</b>A <code>switch (state)</code> inside every method of Atm.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code, and the withdraw sequence</h2><span class="phase-time">min 25-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Order: <strong>errors → bank side (Account, BankGateway, InMemoryBank) → NoteHandler and CashDispenser → AtmState and the four states → Atm → demo</strong>. The withdraw order is the heart of it:</p>
+      <ol>
+        <li>Plan the notes. If the machine can't pay exactly, refuse now, before any money moves.</li>
+        <li>Create a transaction id: the idempotency key.</li>
+        <li>Debit at the bank. A timeout is retried with the same id.</li>
+        <li>Dispense.</li>
+        <li>If dispensing fails, reverse the debit with the same id.</li>
+      </ol>
+      <ul class="script">
+        <li>Plan the notes, debit with a fresh id, then dispense. If the dispenser fails, I reverse that id; a debit without cash can be undone, cash without a debit can't.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-45</span></p>
+      <ul>
+        <li><b>Why say this</b>"Plan, debit, dispense, compensate" is the answer to "what if it fails half-way?" before they ask it.</li>
+        <li><b>Draw now</b>The sequence diagram below, with the failure branch in red.</li>
+        <li><b>If short on time</b>Make the note chain greedy first, with a <code># TODO: back off one note</code> comment, and say the counterexample: 1,600 from 500s and 200s with no 100s. Greedy takes three 500s and is stuck at 100; two 500s and three 200s work. Then add the backtracking.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="seq-title">
+    <p class="sd-fig-title" id="seq-title">Sequence: withdraw 1,600, with the jam branch</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Sequence diagram, scrollable">
+      <svg class="sd-diagram" viewBox="0 0 720 340" role="img" aria-label="Sequence. 1: the customer asks the ATM to withdraw 1,600. 2: the ATM asks the dispenser to plan notes and gets two 500s and three 200s. 3: the ATM debits the bank with a new transaction id, retrying with the same id on timeout. 4: the bank replies OK. 5: the ATM tells the dispenser to dispense. 6: on success the customer gets the cash. If the dispenser jams instead, the ATM sends reverse with the same transaction id to the bank and shows an error.">
+        <g class="sd-client" transform="translate(16 8)"><rect width="108" height="34" rx="6"/><text class="sd-t" x="54" y="22">Customer</text></g>
+        <g class="sd-svc focal" transform="translate(206 8)"><rect width="108" height="34" rx="6"/><text class="sd-t" x="54" y="22">Atm</text></g>
+        <g class="sd-svc" transform="translate(396 8)"><rect width="120" height="34" rx="6"/><text class="sd-t" x="60" y="22">CashDispenser</text></g>
+        <g class="sd-store" transform="translate(596 4)"><path d="M0 8 V34 A54 8 0 0 0 108 34 V8"/><ellipse cx="54" cy="8" rx="54" ry="8"/><text class="sd-t" x="54" y="31">Bank</text></g>
+        <line class="sd-lifeline" x1="70" y1="44" x2="70" y2="332"/>
+        <line class="sd-lifeline" x1="260" y1="44" x2="260" y2="332"/>
+        <line class="sd-lifeline" x1="456" y1="44" x2="456" y2="332"/>
+        <line class="sd-lifeline" x1="650" y1="46" x2="650" y2="332"/>
+        <rect class="sd-act" x="255" y="68" width="10" height="250"/>
+        <path class="sd-arrow focal" d="M70 76 H255"/><text class="sd-elabel mid" x="162" y="70">withdraw(1600)</text>
+        <path class="sd-arrow" d="M265 104 H456"/><text class="sd-elabel mid" x="360" y="98">plan(1600)</text>
+        <path class="sd-arrow reply" d="M456 128 H265"/><text class="sd-elabel mid" x="360" y="122">{500: 2, 200: 3}</text>
+        <path class="sd-arrow" d="M265 160 H650"/><text class="sd-elabel mid" x="458" y="154">debit(card, 1600, txn_id)</text>
+        <path class="sd-arrow reply" d="M650 184 H265"/><text class="sd-elabel mid" x="458" y="178">ok (same id = no-op on retry)</text>
+        <path class="sd-arrow" d="M265 214 H456"/><text class="sd-elabel mid" x="360" y="208">dispense(notes)</text>
+        <path class="sd-arrow reply focal" d="M255 244 H70"/><text class="sd-elabel mid" x="162" y="238">cash + card</text>
+        <g class="sd-note" transform="translate(290 262)"><rect width="168" height="22" rx="3"/><text x="8" y="15">if the cassette jams:</text></g>
+        <path class="sd-arrow bad" d="M265 300 H650"/><text class="sd-elabel mid" x="458" y="294">reverse(txn_id)</text>
+        <g class="sd-num" transform="translate(84 76)"><circle r="8"/><text>1</text></g>
+        <g class="sd-num" transform="translate(278 104)"><circle r="8"/><text>2</text></g>
+        <g class="sd-num" transform="translate(278 160)"><circle r="8"/><text>3</text></g>
+        <g class="sd-num" transform="translate(636 184)"><circle r="8"/><text>4</text></g>
+        <g class="sd-num" transform="translate(278 214)"><circle r="8"/><text>5</text></g>
+        <g class="sd-num" transform="translate(240 244)"><circle r="8"/><text>6</text></g>
+      </svg>
+    </div>
+    <figcaption>Debit before dispense, never the other way round: a reversal can fix a debit without cash, but nothing can take back cash already handed out.</figcaption>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <figure class="sd-code" data-lang="python" data-collapse="60">
+        <figcaption>atm.py · complete and runnable: <code>python3 atm.py</code></figcaption>
+        <pre><code>"""ATM: State pattern for the session, Chain of Responsibility for notes,
+an idempotent bank gateway, and a reversal when the dispenser fails.
+
+Run:  python3 atm.py
+"""
+from __future__ import annotations
+
+import hashlib
+import threading
+import time
+import uuid
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from enum import Enum
+
+
+# ---------- errors ----------
+class AtmError(Exception):
+    pass
+
+
+class InvalidAction(AtmError):
+    """The action is not allowed in the current state (e.g. withdraw before PIN)."""
+
+
+class Declined(AtmError):
+    pass
+
+
+class DispenseFault(AtmError):
+    """Hardware jam after the bank already debited the account."""
+
+
+class BankTimeout(AtmError, TimeoutError):
+    """No reply from the bank: the debit may or may not have happened."""
+
+
+# ---------- the bank side (another system; ATMs share it) ----------
+class TxnStatus(Enum):
+    DEBITED = "debited"
+    REVERSED = "reversed"
+
+
+@dataclass
+class Account:
+    number: str
+    pin_hash: str
+    balance: int                      # in the smallest unit; never floats for money
+    daily_limit: int = 20_000
+    withdrawn_today: int = 0
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+
+class BankGateway(ABC):
+    @abstractmethod
+    def verify_pin(self, card: str, pin: str) -&gt; bool: ...
+    @abstractmethod
+    def balance(self, card: str) -&gt; int: ...
+    @abstractmethod
+    def debit(self, card: str, amount: int, txn_id: str) -&gt; None: ...
+    @abstractmethod
+    def reverse(self, txn_id: str) -&gt; None: ...
+
+
+class InMemoryBank(BankGateway):
+    def __init__(self, accounts: list[Account]) -&gt; None:
+        self._acc = {a.number: a for a in accounts}
+        self._txns: dict[str, tuple[str | None, int, TxnStatus]] = {}
+        self._txn_lock = threading.Lock()
+        self.faults: list[str] = []    # demo only: "lost" = no reply sent, "applied" = reply lost
+
+    @staticmethod
+    def hash_pin(pin: str) -&gt; str:    # test stand-in only: real banks verify a PIN block in an HSM
+        return hashlib.sha256(pin.encode()).hexdigest()
+
+    def verify_pin(self, card: str, pin: str) -&gt; bool:
+        a = self._acc.get(card)
+        return a is not None and a.pin_hash == self.hash_pin(pin)
+
+    def balance(self, card: str) -&gt; int:
+        a = self._acc[card]
+        with a.lock:
+            return a.balance
+
+    def debit(self, card: str, amount: int, txn_id: str) -&gt; None:
+        fault = self.faults.pop(0) if self.faults else None
+        if fault == "lost":                          # request never reached the bank
+            raise BankTimeout(txn_id)
+        a = self._acc[card]
+        with a.lock:                                 # check-then-act under the account lock
+            with self._txn_lock:
+                seen = self._txns.get(txn_id)
+                if seen is not None and seen[2] is TxnStatus.REVERSED:
+                    raise Declined("transaction already reversed")   # late debit after a reversal
+                if seen is not None:                 # idempotent: a retried request is a no-op
+                    return
+            if amount &gt; a.balance:
+                raise Declined("insufficient funds")
+            if a.withdrawn_today + amount &gt; a.daily_limit:
+                raise Declined("daily limit exceeded")
+            a.balance -= amount
+            a.withdrawn_today += amount
+            with self._txn_lock:
+                self._txns[txn_id] = (card, amount, TxnStatus.DEBITED)
+        if fault == "applied":                       # debited, but the reply was lost
+            raise BankTimeout(txn_id)
+
+    def reverse(self, txn_id: str) -&gt; None:
+        """Idempotent, and safe for an id the bank never saw: it leaves a REVERSED
+        tombstone, so a delayed debit with that id arriving later is refused."""
+        with self._txn_lock:
+            card, amount, status = self._txns.get(txn_id, (None, 0, TxnStatus.DEBITED))
+            if status is TxnStatus.REVERSED:
+                return
+            self._txns[txn_id] = (card, amount, TxnStatus.REVERSED)
+            if card is None:                         # never debited: nothing to give back
+                return
+        a = self._acc[card]
+        with a.lock:
+            a.balance += amount
+            a.withdrawn_today -= amount
+
+
+# ---------- cash: chain of responsibility over denominations ----------
+class NoteHandler:
+    def __init__(self, value: int, count: int, nxt: NoteHandler | None = None) -&gt; None:
+        self.value, self.count, self.next = value, count, nxt
+
+    def plan(self, amount: int) -&gt; dict[int, int] | None:
+        """Take as many of my notes as I can, pass the rest down the chain.
+        If the chain can't finish, retry with one note fewer (greedy alone fails:
+        60 from {50 x1, 20 x3} needs three 20s)."""
+        for k in range(min(amount // self.value, self.count), -1, -1):
+            rest = amount - k * self.value
+            if rest == 0:
+                return {self.value: k} if k else {}
+            if self.next is not None and (sub := self.next.plan(rest)) is not None:
+                return ({self.value: k} if k else {}) | sub
+        return None
+
+    def take(self, notes: dict[int, int]) -&gt; None:
+        self.count -= notes.get(self.value, 0)
+        if self.next is not None:
+            self.next.take(notes)
+
+    def total(self) -&gt; int:
+        return self.value * self.count + (self.next.total() if self.next else 0)
+
+
+class CashDispenser:
+    def __init__(self, cassettes: dict[int, int]) -&gt; None:
+        chain: NoteHandler | None = None
+        for value in sorted(cassettes):              # build smallest last: 500 -&gt; 200 -&gt; 100
+            chain = NoteHandler(value, cassettes[value], chain)
+        assert chain is not None
+        self.chain, self.jam_next = chain, False
+
+    def plan(self, amount: int) -&gt; dict[int, int] | None:
+        return self.chain.plan(amount)
+
+    def dispense(self, notes: dict[int, int]) -&gt; None:
+        if self.jam_next:                            # fault injection for the demo
+            self.jam_next = False
+            raise DispenseFault("cassette jam")
+        self.chain.take(notes)
+
+    def total(self) -&gt; int:
+        return self.chain.total()
+
+
+# ---------- the ATM session: State pattern ----------
+class AtmState(ABC):
+    name = "?"
+
+    def insert_card(self, atm: Atm, card: str) -&gt; None: raise InvalidAction(f"{self.name}: insert card")
+    def enter_pin(self, atm: Atm, pin: str) -&gt; None: raise InvalidAction(f"{self.name}: enter PIN")
+    def balance(self, atm: Atm) -&gt; int: raise InvalidAction(f"{self.name}: balance")
+    def withdraw(self, atm: Atm, amount: int) -&gt; dict[int, int]: raise InvalidAction(f"{self.name}: withdraw")
+    def eject(self, atm: Atm) -&gt; None: raise InvalidAction(f"{self.name}: eject")
+
+    @staticmethod
+    def _end_session(atm: Atm) -&gt; None:
+        atm.card, atm.pin_tries = None, 0
+        atm.state = IDLE
+
+
+class Idle(AtmState):
+    name = "idle"
+
+    def insert_card(self, atm: Atm, card: str) -&gt; None:
+        atm.card, atm.state = card, CARD_IN
+
+
+class CardInserted(AtmState):
+    name = "card inserted"
+
+    def eject(self, atm: Atm) -&gt; None:
+        self._end_session(atm)
+
+    def enter_pin(self, atm: Atm, pin: str) -&gt; None:
+        assert atm.card is not None
+        if atm.bank.verify_pin(atm.card, pin):
+            atm.state = AUTHED
+            return
+        atm.pin_tries += 1
+        if atm.pin_tries &gt;= Atm.MAX_PIN_TRIES:
+            atm.retained.append(atm.card)            # keep the card, end the session
+            atm.card, atm.pin_tries, atm.state = None, 0, IDLE
+            raise Declined("card retained")
+        raise Declined(f"wrong PIN, {Atm.MAX_PIN_TRIES - atm.pin_tries} tries left")
+
+
+class Authenticated(AtmState):
+    name = "authenticated"
+    RETRIES, BACKOFF_S = 3, 0.01
+
+    def eject(self, atm: Atm) -&gt; None:
+        self._end_session(atm)
+
+    def _debit(self, atm: Atm, amount: int, txn_id: str) -&gt; None:
+        """Retry a timeout with the SAME id: the bank dedupes, so it debits at most once."""
+        assert atm.card is not None
+        for attempt in range(self.RETRIES):
+            try:
+                atm.bank.debit(atm.card, amount, txn_id)
+                return
+            except BankTimeout:
+                time.sleep(self.BACKOFF_S * 2 ** attempt)    # 10, 20, 40 ms
+        atm.bank.reverse(txn_id)                     # unsure it landed: reverse (no-op if not)
+        raise Declined("bank unavailable, nothing was taken")
+
+    def balance(self, atm: Atm) -&gt; int:
+        assert atm.card is not None
+        return atm.bank.balance(atm.card)
+
+    def withdraw(self, atm: Atm, amount: int) -&gt; dict[int, int]:
+        assert atm.card is not None
+        if amount &lt;= 0:
+            raise ValueError("amount must be positive")
+        notes = atm.cash.plan(amount)                # 1. can this machine pay it exactly?
+        if notes is None:
+            raise Declined(f"cannot dispense {amount} with the notes loaded")
+        txn_id = str(uuid.uuid4())                   # 2. idempotency key for the bank call
+        atm.state = DISPENSING
+        try:
+            self._debit(atm, amount, txn_id)         # 3. debit first (retried, same id)...
+            try:
+                atm.cash.dispense(notes)             # 4. ...then move cash
+            except DispenseFault:
+                atm.bank.reverse(txn_id)             # 5. compensate: never keep money we didn't pay
+                raise
+            atm.journal.append((txn_id, amount, "ok"))
+            return notes
+        finally:
+            atm.state = AUTHED if atm.card else IDLE
+
+
+class Dispensing(AtmState):
+    """Refuses everything (inherited). The Atm lock already serialises the keypad; this
+    state guards callbacks from hardware threads (card reader, door sensor)."""
+    name = "dispensing"
+
+
+IDLE, CARD_IN, AUTHED, DISPENSING = Idle(), CardInserted(), Authenticated(), Dispensing()
+
+
+class Atm:
+    MAX_PIN_TRIES = 3
+
+    def __init__(self, bank: BankGateway, cash: CashDispenser) -&gt; None:
+        self.bank, self.cash = bank, cash
+        self.state: AtmState = IDLE
+        self.card: str | None = None
+        self.pin_tries = 0
+        self.retained: list[str] = []
+        self.journal: list[tuple[str, int, str]] = []
+        self._lock = threading.Lock()                # one physical keypad: serialise actions
+
+    def insert_card(self, card: str) -&gt; None:
+        with self._lock:
+            self.state.insert_card(self, card)
+
+    def enter_pin(self, pin: str) -&gt; None:
+        with self._lock:
+            self.state.enter_pin(self, pin)
+
+    def balance(self) -&gt; int:
+        with self._lock:
+            return self.state.balance(self)
+
+    def withdraw(self, amount: int) -&gt; dict[int, int]:
+        with self._lock:
+            return self.state.withdraw(self, amount)
+
+    def eject(self) -&gt; None:
+        with self._lock:
+            self.state.eject(self)
+
+
+if __name__ == "__main__":
+    h = InMemoryBank.hash_pin
+    bank = InMemoryBank([Account("4000-01", h("1234"), balance=12_000),
+                         Account("4000-02", h("9999"), balance=50_000)])
+    atm = Atm(bank, CashDispenser({500: 10, 200: 3, 100: 0}))
+
+    try:
+        atm.withdraw(500)
+        raise AssertionError("must insert card first")
+    except InvalidAction:
+        pass
+    atm.insert_card("4000-01")
+    atm.enter_pin("1234")
+    assert atm.withdraw(1600) == {500: 2, 200: 3}        # greedy 500 x3 would leave 100: no 100s
+    assert bank.balance("4000-01") == 10_400
+    try:
+        atm.withdraw(300)                                # only 500s left
+        raise AssertionError("300 is not payable")
+    except Declined:
+        pass
+
+    atm.cash.jam_next = True                             # debit succeeds, dispenser jams
+    try:
+        atm.withdraw(1000)
+    except DispenseFault:
+        pass
+    assert bank.balance("4000-01") == 10_400 and atm.cash.total() == 4000
+    atm.eject()
+
+    atm.insert_card("4000-02")
+    for pin in ("0000", "1111"):
+        try:
+            atm.enter_pin(pin)
+        except Declined:
+            pass
+    try:
+        atm.enter_pin("2222")
+    except Declined as e:
+        assert str(e) == "card retained"
+    assert atm.retained == ["4000-02"] and atm.state is IDLE
+    try:
+        atm.eject()                                      # base state refuses by default
+        raise AssertionError("eject with no card")
+    except InvalidAction:
+        pass
+
+    # Timeouts: a lost reply is retried with the same id and debits once; a bank that
+    # never answers ends in a reversal of an id it never saw, which is a no-op.
+    atm.insert_card("4000-01")
+    atm.enter_pin("1234")
+    bank.faults = ["applied", "lost"]                    # debited + reply lost, then retry lost
+    assert atm.withdraw(1000) == {500: 2} and bank.balance("4000-01") == 9_400
+    bank.faults = ["lost", "lost", "lost"]
+    try:
+        atm.withdraw(500)
+        raise AssertionError("bank was down")
+    except Declined:
+        pass
+    assert bank.balance("4000-01") == 9_400
+    bank.reverse("never-seen")                           # tombstone, no KeyError
+    try:
+        bank.debit("4000-01", 500, "never-seen")         # a delayed debit after its reversal
+        raise AssertionError("late debit accepted")
+    except Declined:
+        pass
+    atm.eject()
+
+    # Two ATMs, one account, 10 threads each asking for 3,000: balance 10,400 allows 3.
+    shared = InMemoryBank([Account("4000-03", h("1"), balance=10_400, daily_limit=100_000)])
+    ok: list[int] = []
+
+    def customer() -&gt; None:
+        try:
+            shared.debit("4000-03", 3000, str(uuid.uuid4()))
+            ok.append(1)
+        except Declined:
+            pass
+
+    ts = [threading.Thread(target=customer) for _ in range(10)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert len(ok) == 3 and shared.balance("4000-03") == 1400
+    print("journal:", [(a, s) for _, a, s in atm.journal])
+    print("all checks passed")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-45</span></p>
+      <ul>
+        <li><b>Why say this</b>Explain why debit comes before dispense, using the caption's sentence.</li>
+        <li><b>Seniority signal</b>Amounts as integers, the <code>finally</code> that always leaves DISPENSING, and saying the PIN hash is only a test stand-in (a 4-digit PIN has 10,000 values, so any hash of it falls to brute force; banks check an encrypted PIN block in an HSM).</li>
+        <li><b>Term</b><i>HSM</i>: hardware security module, a tamper-proof box that holds the bank's keys and checks PINs without ever exposing them.</li>
+        <li><b>If short on time</b>Skip balance and the jam injection; keep states, the chain and debit-then-dispense.</li>
+        <li><b>Common mistake</b>Dispensing first "because the customer is waiting".</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. CONCURRENCY ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">Where the races really are</h2><span class="phase-time">min 45-52</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul>
+        <li><strong>Inside the machine</strong> there is one keypad, but also a session-timeout timer and the hardware callbacks. One lock in Atm serialises them, so a timeout can't eject the card halfway through a withdraw.</li>
+        <li><strong>At the bank</strong>, the account is shared by many ATMs and the app. <code>debit</code> checks balance and daily limit and subtracts under the <strong>account's lock</strong>: check-then-act in one critical section. The demo runs 10 withdrawals of 3,000 against 10,400: exactly 3 succeed.</li>
+        <li><strong>Idempotency</strong>: the transaction id is checked and recorded under the same account lock, so two copies of one retried request can't both debit.</li>
+        <li><strong>Lock order</strong>: account lock, then the short transactions-map lock. <code>reverse</code> takes them one after the other, never nested the other way, so no deadlock.</li>
+      </ul>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Next requirement</th><th scope="col">What changes</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">"Cash deposit"</th><td>A new action on Authenticated and a COUNTING state; the bank credits only after the notes are validated.</td></tr>
+            <tr><th scope="row">"Session timeout, 30 s"</th><td>A timer calls <code>atm.eject()</code>. It waits on the Atm lock while a withdraw runs, so it can never cut one in half; DISPENSING is the extra guard for hardware threads that bypass that lock.</td></tr>
+            <tr><th scope="row">"Choose your notes"</th><td>A different planning strategy that starts from the preferred denomination.</td></tr>
+            <tr><th scope="row">"Bank unreachable"</th><td>Already in the code: <code>_debit</code> retries a timeout 3 times (10, 20, 40 ms backoff) with the same id; then it refuses and sends a reversal anyway, since the outcome is unknown. A reversal for an id the bank never saw leaves a REVERSED tombstone, so a delayed debit arriving later is refused.</td></tr>
+            <tr><th scope="row">"Low cash alert"</th><td>An observer on CashDispenser when a cassette drops below a threshold.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 45-52</span></p>
+      <ul>
+        <li><b>Why say this</b>"The race is at the bank, not in the machine" reframes the concurrency question correctly.</li>
+        <li><b>Seniority signal</b>Reversing after an unknown outcome: the reversal is idempotent and leaves a tombstone, so it is always safe to send, even before a delayed debit.</li>
+        <li><b>Common mistake</b>A static synchronised <code>withdraw</code> on the ATM class, which does nothing for two different machines.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 52-57</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Edge cases: <strong>actions in the wrong state</strong>; the <strong>greedy counter-example</strong>; the <strong>daily limit</strong> across two withdrawals; a <strong>retried debit</strong> and a <strong>double reversal</strong>; a <strong>jam</strong> leaving both balance and cash unchanged; <strong>eject</strong> resetting the session. The demo adds the 3-wrong-PIN retention and the race between ATMs.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_atm.py · <code>python3 -m unittest test_atm</code></figcaption>
+        <pre><code>import unittest
+
+from atm import (Account, Atm, CashDispenser, Declined, DispenseFault, InMemoryBank,
+                 InvalidAction)
+
+H = InMemoryBank.hash_pin
+
+
+class AtmTest(unittest.TestCase):
+    def setUp(self) -&gt; None:
+        self.bank = InMemoryBank([Account("c1", H("1234"), balance=5000, daily_limit=4000)])
+        self.atm = Atm(self.bank, CashDispenser({500: 4, 200: 5, 100: 2}))
+        self.atm.insert_card("c1")
+
+    def test_withdraw_needs_pin(self) -&gt; None:
+        with self.assertRaises(InvalidAction):
+            self.atm.withdraw(100)
+
+    def test_chain_backtracks_when_greedy_fails(self) -&gt; None:
+        cash = CashDispenser({50: 1, 20: 3})
+        self.assertEqual(cash.plan(60), {20: 3})
+        self.assertIsNone(cash.plan(30))
+
+    def test_daily_limit_and_balance_enforced_by_bank(self) -&gt; None:
+        self.atm.enter_pin("1234")
+        self.atm.withdraw(3000)
+        with self.assertRaises(Declined):
+            self.atm.withdraw(1500)                  # 4,500 &gt; daily limit 4,000
+        self.assertEqual(self.atm.balance(), 2000)
+
+    def test_debit_is_idempotent_and_reverse_restores(self) -&gt; None:
+        self.bank.debit("c1", 1000, "t-1")
+        self.bank.debit("c1", 1000, "t-1")           # network retry of the same request
+        self.assertEqual(self.bank.balance("c1"), 4000)
+        self.bank.reverse("t-1")
+        self.bank.reverse("t-1")
+        self.assertEqual(self.bank.balance("c1"), 5000)
+
+    def test_jam_reverses_and_keeps_cash(self) -&gt; None:
+        self.atm.enter_pin("1234")
+        self.atm.cash.jam_next = True
+        with self.assertRaises(DispenseFault):
+            self.atm.withdraw(700)
+        self.assertEqual((self.bank.balance("c1"), self.atm.cash.total()), (5000, 3200))
+
+    def test_eject_resets_session(self) -&gt; None:
+        self.atm.enter_pin("1234")
+        self.atm.eject()
+        with self.assertRaises(InvalidAction):
+            self.atm.balance()
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 52-57</span></p>
+      <ul>
+        <li><b>Why say this</b>The jam test asserts two things at once, money and notes, which is the whole point of N1.</li>
+        <li><b>Common mistake</b>No test for an action in the wrong state, although that's what the pattern is for.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up</h2><span class="phase-time">min 57-60</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>The session is a State pattern that denies by default; notes are planned by a chain that backs off when greedy fails; withdraw is plan, debit with an idempotency key, dispense, and reverse on a fault. The bank locks per account, so many ATMs can't overdraw one account. Next: deposits and timeouts.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 57-60</span></p>
+      <ul>
+        <li><b>Why say this</b>Tick F1-F5 and N1-N3.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why debit first and dispense second?</summary><div class="ans"><p>Because only one direction can be undone. A debit without cash is fixed by a reversal, which is idempotent and can be retried until it lands. Cash handed out without a debit can't be taken back. Real ATMs work the same way and send a reversal message when the dispense fails.</p></div></details>
+    <details><summary>What if the bank call times out?</summary><div class="ans"><p>The outcome is unknown, so I retry with the same transaction id, a few times with backoff. If I still have no answer, I don't dispense, and I send a reversal for that id; if the debit never happened, the reversal is a no-op. Reconciliation at end of day catches anything left over.</p></div></details>
+    <details><summary>What if the reversal reaches the bank before a delayed debit?</summary><div class="ans"><p>The bank records a REVERSED tombstone for an id it has never seen, and refuses any debit that later arrives with that id. So order doesn't matter: the customer is never charged for cash they didn't get. My demo has exactly that case.</p></div></details>
+    <details><summary>What if the dispenser jams after handing out some of the notes?</summary><div class="ans"><p>The dispenser reports how many notes it actually presented. I reverse only the difference, for example 1,000 of a 1,600 withdrawal if 600 came out, and flag the machine for reconciliation against the cassette counts. My code reverses the full amount, which is only right for a jam before any note leaves.</p></div></details>
+    <details><summary>Why is the base state's default to refuse?</summary><div class="ans"><p>Safety: in a money machine, a missing case should fail closed. Each state lists what it allows; everything else raises <code>InvalidAction</code>, which the UI shows as "not available now".</p></div></details>
+    <details><summary>How does the chain handle a denomination running out?</summary><div class="ans"><p>Each handler knows its count and never plans more notes than it has, so an empty cassette simply contributes zero. If no combination works, <code>plan</code> returns None and the ATM refuses before debiting.</p></div></details>
+    <details><summary>Where does PIN checking happen?</summary><div class="ans"><p>At the bank, not the ATM. The PIN is encrypted in the PIN pad and checked by a hardware security module; my <code>verify_pin</code> with a SHA-256 hash is a stand-in. The ATM only counts wrong attempts so it can retain the card.</p></div></details>
+    <details><summary>How would you add a printer or a receipt?</summary><div class="ans"><p>As an observer of completed transactions: the Atm publishes "withdrawal done" and a ReceiptPrinter listener prints. The states don't change.</p></div></details>
+  </div>
+</section>
+
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"Atm has a status field and each method checks it."</p><p class="yes">"Each state is a class that allows some actions; the base class refuses all, so a missed case fails safe."</p></li>
+    <li><p class="no">"The chain gives as many big notes as possible."</p><p class="yes">"Greedy can fail, 60 from a 50 and three 20s, so each handler backs off one note and retries."</p></li>
+    <li><p class="no">"Dispense the cash, then update the balance."</p><p class="yes">"Plan, debit with an idempotency key, dispense, and reverse the debit if the dispense fails."</p></li>
+    <li><p class="no">"I'll synchronise the withdraw method."</p><p class="yes">"The race is on the account, shared by many ATMs, so the bank locks per account around check-and-debit."</p></li>
+    <li><p class="no">"Balance is a double."</p><p class="yes">"Integer amounts in the smallest unit."</p></li>
+  </ul>
+</section>
+
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>The ATM is a State machine: IDLE, CARD_INSERTED, AUTHENTICATED, DISPENSING, and the base state refuses everything.</li>
+      <li>Three wrong PINs retain the card; the bank, not the machine, checks balance and the daily limit.</li>
+      <li>Notes come from a Chain of Responsibility, largest first, that backs off when greedy can't finish.</li>
+      <li>Withdraw is plan, debit with an idempotency key, dispense, and reverse if the dispenser fails.</li>
+      <li>The bank locks per account, so ten ATMs racing on one account can't overdraw it.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="library.html"><small>← Previous</small><span class="title">Design a library management system</span></a>
+  <a class="next" href="cab-booking-lld.html"><small>Next →</small><span class="title">Design a cab booking app (LLD)</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: context and state
+  var atm = box({ x: 300, y: 20, w: 260, name: 'Atm', focal: true, fields: ['state: AtmState', 'card: str | None', 'pin_tries: int', 'bank: BankGateway', 'cash: CashDispenser'], methods: ['+insert_card(card)', '+enter_pin(pin)', '+balance() int', '+withdraw(amount) dict', '+eject()'], step: 1 });
+  var st = box({ x: 300, y: 280, w: 260, name: 'AtmState', kind: 'abstract', methods: ['+insert_card(atm, card)', '+enter_pin(atm, pin)', '+balance(atm) int', '+withdraw(atm, amount) dict', '+eject(atm)'], step: 1 });
+  SD.relate(svg, atm, st, { kind: 'assoc', from: 'bottom', to: 'top', label: 'state', step: 1 });
+  // Step 2: four states
+  var names = ['Idle', 'CardInserted', 'Authenticated', 'Dispensing'];
+  var xs = [160, 290, 440, 590], ws = [110, 130, 130, 110];
+  names.forEach(function (n, i) {
+    var b = box({ x: xs[i], y: 480, w: ws[i], name: n, step: 2 });
+    var bx = xs[i] + ws[i] / 2;
+    SD.relate(svg, b, st, { kind: 'inherit', from: 'top', to: 'bottom', tt: Math.min(Math.max((bx - 300) / 260, 0.04), 0.96), elbow: 'v', step: 2 });
+  });
+  // Step 3: cash chain
+  var disp = box({ x: 20, y: 20, w: 220, name: 'CashDispenser', fields: ['chain: NoteHandler'], methods: ['+plan(amount) dict | None', '+dispense(notes)', '+total() int'], step: 3 });
+  var nh = box({ x: 20, y: 180, w: 220, name: 'NoteHandler', fields: ['value: int', 'count: int', 'next: NoteHandler | None'], methods: ['+plan(amount) dict | None', '+take(notes)'], step: 3 });
+  SD.relate(svg, atm, disp, { kind: 'compose', from: 'left', ft: (disp.cy - atm.y) / atm.h, to: 'right', step: 3 });
+  SD.relate(svg, disp, nh, { kind: 'compose', from: 'bottom', to: 'top', step: 3 });
+  SD.relate(svg, nh, nh, { kind: 'assoc', from: 'bottom', ft: 0.7, to: 'bottom', tt: 0.4, via: [[174, 340], [108, 340]], label: 'next', step: 3 });
+  // Step 4: bank
+  var gw = box({ x: 620, y: 20, w: 240, name: 'BankGateway', kind: 'interface', methods: ['+verify_pin(card, pin) bool', '+balance(card) int', '+debit(card, amount, txn_id)', '+reverse(txn_id)'], step: 4 });
+  var bank = box({ x: 620, y: 190, w: 240, name: 'InMemoryBank', fields: ['-accounts: dict[str, Account]', '-txns: dict[txn_id, ...]'], step: 4 });
+  var acc = box({ x: 620, y: 300, w: 240, name: 'Account', fields: ['number: str', 'pin_hash: str', 'balance: int', 'daily_limit: int', 'withdrawn_today: int', '-lock: Lock'], step: 4 });
+  SD.relate(svg, atm, gw, { kind: 'assoc', from: 'right', ft: (gw.cy - atm.y) / atm.h, to: 'left', step: 4 });
+  SD.relate(svg, bank, gw, { kind: 'implement', from: 'top', to: 'bottom', step: 4 });
+  SD.relate(svg, bank, acc, { kind: 'compose', from: 'bottom', to: 'top', m2: '*', step: 4 });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,882 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Semantic cache (LLD) · System design</title>
+<meta name="description" content="How to answer &quot;build a semantic cache for LLM responses&quot; out loud: an exact-match layer, an Embedder interface, cosine search with a tuned threshold, namespaces per model and prompt version, TTL plus LRU eviction, single-flight and thread safety, with complete stdlib Python and tests.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+<style>
+.sd-spine{margin:1.6rem 0 .75rem;padding:14px 18px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--radius);background:var(--surface)}
+.sd-spine ol{margin:.5rem 0 .7rem;padding-left:1.5rem}
+.sd-spine li{margin:.25rem 0}
+.sd-spine .ph{font-size:.72rem;font-weight:600;color:var(--muted);margin-left:.35rem;white-space:nowrap}
+.sd-spine .depth-note{font-size:.9rem;color:var(--muted);margin:0}
+.sd-words{margin:.5rem 0 .6rem;padding:8px 12px;list-style:none;border:1px dashed var(--line-strong);border-radius:var(--radius-sm);font-size:.88rem;color:var(--ink-2)}
+.sd-words li{margin:.2rem 0}
+.sd-words b{color:var(--ink)}
+.sd-words-label{display:block;font-size:.72rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-top:.4rem}
+.depth-rule{display:flex;align-items:center;gap:12px;margin:1.25rem 0 1.5rem;font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.depth-rule::before,.depth-rule::after{content:"";flex:1;border-top:1px dashed var(--line-strong)}
+.nd { display: inline-block; margin-left: 4px; padding: 0 7px; border: 1px solid var(--gold); border-radius: 999px; font-size: 0.7rem; font-weight: 600; line-height: 1.5; color: var(--gold); background: var(--gold-soft); white-space: nowrap; vertical-align: 1px; }
+.wb-lead { margin: 1em 0 0.3em; }
+details.full-code > summary { font-family: var(--mono); font-size: 0.86rem; }
+details.full-code .sd-code { margin-bottom: 0.4em; }
+ul.sd-push { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+ul.sd-push > li { margin: 0; padding: 12px 16px; border: 1px solid var(--line); border-left: 3px solid var(--gold); border-radius: var(--radius); background: var(--surface); }
+ul.sd-push .pb-q { margin: 0 0 4px; font-weight: 650; color: var(--ink); }
+ul.sd-push .pb-a { margin: 0; color: var(--ink-2); }
+</style>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Semantic cache (LLD)</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · AI-era design 15 of 16</p>
+  <h1>Build a semantic cache for LLM responses</h1>
+  <p class="big-idea">A semantic cache reuses an answer when a new question <em>means the same</em> as an old one. The marks are in the threshold, the namespaces, and the guard against near-duplicates that mean the opposite.</p>
+  <div class="hero-meta"><span>45-60 minute machine coding</span><span>Level: mid to senior</span><span>Uses: <a href="lru-cache.html">LRU cache</a>, <a href="caching.html">caching</a>, <a href="concurrency.html">locks</a>, <a href="llm-gateway.html">the gateway version</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">LLM calls are slow and expensive, and many user questions repeat with different wording. Build a cache that returns a stored answer for a similar enough question. It must expire old answers, cap its memory, and be safe across threads.</p>
+    <p class="sd-q-meta">An LRU cache question with an AI twist. Tricky because "similar" is a number you must choose and defend.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know when a semantic hit is wrong, and how to limit the damage?</li>
+      <li>Can you combine TTL, LRU and a similarity search in one consistent structure?</li>
+      <li>Do you keep slow work (embedding) outside the lock?</li>
+    </ul>
+  </div>
+</section>
+
+<section class="sd-sec" id="spine" aria-labelledby="h-spine">
+  <div class="sd-spine">
+    <span class="sd-label" id="h-spine">The spine: the 12 lines to actually say, in order</span>
+    <span class="sd-words-label">Words you need first</span>
+    <ul class="sd-words">
+      <li><b>Embedding</b>: a vector for a piece of text. Similar meaning gives nearby vectors.</li>
+      <li><b>Cosine similarity</b>: how closely two vectors point the same way, 1 = identical. For unit vectors it is the dot product.</li>
+      <li><b>Namespace</b>: the scope an answer may be reused in: model, prompt version and tenant.</li>
+      <li><b>Single-flight</b>: concurrent identical misses wait for one computation instead of all calling the LLM.</li>
+    </ul>
+    <ol>
+      <li>Two layers: an exact match on the normalised prompt first, then a semantic match. <span class="ph">classes</span></li>
+      <li>The exact layer is a hash lookup. It skips the embedding call completely. <span class="ph">code</span></li>
+      <li>The semantic layer embeds the prompt and finds the nearest stored prompt by cosine. <span class="ph">code</span></li>
+      <li>It's a hit only above a threshold: start around 0.92-0.95, then tune on labelled pairs for under 1% wrong hits. <span class="ph">code</span></li>
+      <li>A guard rejects matches whose numbers or negations differ, like "cancel" and "don't cancel", or "3 to 5" and "5 to 3". <span class="ph">code</span></li>
+      <li>Every entry lives in a namespace: model, prompt version and tenant. <span class="ph">entities</span></li>
+      <li>A new model or prompt version is a new namespace, so old answers are never reused. <span class="ph">entities</span></li>
+      <li>Each entry has a TTL, checked lazily on read. No timer threads. <span class="ph">code</span></li>
+      <li>One OrderedDict gives LRU order across all namespaces, with a hard capacity. <span class="ph">code</span></li>
+      <li>Embedding runs outside the lock; the lock covers only the index updates. <span class="ph">concurrency</span></li>
+      <li>Single-flight: concurrent misses for the same prompt call the LLM once. <span class="ph">concurrency</span></li>
+      <li>Brute force works to about 100,000 entries. Past that, an ANN index. <span class="ph">wrap-up</span></li>
+    </ol>
+    <p class="depth-note">Everything below the spine is depth. Say the spine first, then open the part the interviewer digs into.</p>
+  </div>
+</section>
+
+<p class="depth-rule">Depth below</p>
+
+<nav class="timebar sticky" aria-label="Time budget for a 60-minute LLD round">
+  <span class="sd-label"><span>Time budget</span><span>60 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:10"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">10-20</span></a></li>
+    <li style="--m:5"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">20-25</span></a></li>
+    <li style="--m:20"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">25-45</span></a></li>
+    <li style="--m:7"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Concurrency</span><span class="tb-min">45-52</span></a></li>
+    <li style="--m:5"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">52-57</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">57-60</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Scope: when is reuse safe?</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Before I code, which calls may be cached at all? A wrong cached answer is worse than a slow fresh one, so I want that list to be short.</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> <code>get(ns, prompt)</code> returns a hit with the answer, the match type and the score, or nothing.</li>
+        <li><b>F2</b> <code>put(ns, prompt, response, ttl)</code> stores an answer. The same prompt again replaces it.</li>
+        <li><b>F3</b> <code>get_or_compute</code> wraps a miss: call the LLM once, store, return.</li>
+        <li><b>F4</b> Namespaces by model, prompt version and tenant. Invalidate a whole namespace at once.</li>
+        <li><b>N1</b> TTL per entry, default 1 hour. Capacity cap with LRU eviction.</li>
+        <li><b>N2</b> Thread-safe. The embedding call, about 5-20 ms, never holds the lock.</li>
+        <li><b>N3</b> Hit lookup well under the LLM's time: the LLM takes about 0.5-5 s.</li>
+        <li class="out"><b>—</b> Out of scope: a cache shared across servers, streaming replays, caching tool calls.</li>
+      </ul>
+      <p>Questions. "Is temperature above 0 allowed? Then users expect variety, and I'd skip the cache." "Do answers contain personal data? Then the tenant goes in the namespace, or even the user." "Does the answer depend on time, like stock prices? Then a short TTL per entry, or no caching."</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Opening with "when is it wrong" shows judgement before code.</li>
+        <li><b>Draw now</b>Two boxes: exact layer, semantic layer, and the LLM behind both.</li>
+        <li><b>Common mistake</b>One global cache for all users. That leaks one customer's answer to another.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">Entries, namespaces, hits, and the numbers</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <dl class="sd-kv">
+        <dt>Namespace</dt><dd>model, prompt_version, tenant. Its key is the cache partition.</dd>
+        <dt>Entry</dt><dd>id, namespace, prompt, unit vector, response, expiry time, hit count.</dd>
+        <dt>Hit</dt><dd>response, kind (exact or semantic), score, the prompt it matched. Frozen.</dd>
+        <dt>Embedder</dt><dd>Interface: text in, unit vector out. Hosted model in production, fake in tests.</dd>
+      </dl>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Vector memory only, float32 (4 bytes per number). Real embedding models give 384 to 3,072 dimensions; 384 and 1,536 are common.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">10k entries, 384 dims</th><td>10,000 × 384 × 4 B</td><td>≈ 15 MB</td></tr>
+            <tr><th scope="row">1M entries, 384 dims</th><td>1,000,000 × 384 × 4 B</td><td>≈ 1.5 GB</td></tr>
+            <tr><th scope="row">1M entries, 1,536 dims</th><td>1,000,000 × 1,536 × 4 B</td><td>≈ 6.1 GB</td></tr>
+            <tr class="total"><th scope="row">Brute-force query, 10k × 384</th><td>10,000 × 384 multiply-adds</td><td>≈ 3.8 M ops</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>3.8 million multiply-adds is about a millisecond as one matrix product in numpy. In pure Python it took about 0.2 seconds on a laptop, so the demo is for correctness, not speed.</p>
+      <ul class="script">
+        <li>Store unit vectors. Then cosine similarity is just a dot product, and I normalise once on write, not on every compare.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>The memory table answers "how big can it get" before they ask.</li>
+        <li><b>Seniority signal</b>Returning the score and the matched prompt in Hit, so you can log and audit wrong hits.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Class diagram, built up in four steps</h2><span class="phase-time">min 10-20</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>One cache class owns three indexes that must always agree: the LRU order, the per-namespace map and the exact-match map. Every change to them goes through one private <code>_remove</code>.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">Semantic cache: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 450" role="img" aria-label="Class diagram. SemanticCache is keyed by Namespace and returns Hit values. It uses an Embedder interface, implemented by FakeEmbedder and HostedEmbedder. It owns many Entry objects and a Stats object, and calls a guard function, same_facts, before accepting a semantic match."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Cache, keys, hits"><b>Cache, keys, hits.</b> SemanticCache has four public methods. Namespace makes the partition key. Hit says how the answer was found.</li>
+      <li data-title="Embedder"><b>Embedder.</b> An interface with one method. The hosted one calls a model; the fake one hashes words, so tests are exact.</li>
+      <li data-title="Entries and stats"><b>Entries and stats.</b> Each Entry holds its vector and expiry. Stats counts exact hits, semantic hits, misses and evictions.</li>
+      <li data-title="Guard"><b>Guard.</b> A plain function checked after the threshold: numbers and negations must match.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>△ implements</li><li>◆ owns</li><li>→ uses</li><li>⇢ depends</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Why three indexes? LRU needs order across everything, so it's one OrderedDict. Search must only scan one namespace, so a map per namespace. And the exact layer needs a direct lookup from normalised text to entry.</p>
+      <ul class="script">
+        <li>Three indexes, one remove function. That's how they never drift apart.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-20</span></p>
+      <ul>
+        <li><b>Why say this</b>Index consistency is where cache code breaks. Naming the single remove path shows you know it.</li>
+        <li><b>Common mistake</b>Evicting from the LRU but forgetting the exact map, so it points at a dead entry.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">Patterns, the threshold, and the read path</h2><span class="phase-time">min 20-25</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Pattern</th><th scope="col">Here</th><th scope="col">Why</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">Strategy</th><td>Embedder; the guard function</td><td>Swap models; tighten the guard per use case</td></tr>
+            <tr class="pick"><th scope="row">Cache-aside</th><td><code>get_or_compute</code></td><td>The caller still owns the LLM call</td></tr>
+            <tr><th scope="row">Single-flight</th><td>A lock per in-flight prompt</td><td>20 identical misses, 1 LLM call</td></tr>
+            <tr><th scope="row">Decorator (later)</th><td>A cached LLM client wrapping the real one</td><td>No caller changes</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The read path, in order:</p>
+      <ol>
+        <li>Normalise: lower case, words only. Look up (namespace, text) in the exact map. Live entry: hit.</li>
+        <li>Embed the prompt, outside the lock.</li>
+        <li>Scan the namespace's entries. Skip and delete expired ones. Keep the best cosine.</li>
+        <li>Best ≥ threshold and the guard passes: semantic hit. Move it to the LRU end.</li>
+        <li>Otherwise: miss.</li>
+      </ol>
+      <p>Choosing the threshold. Collect a few hundred prompt pairs, labelled "same answer" or "different". Score each pair. Pick the lowest threshold where wrong hits stay under about 1%. For many embedding models that lands near 0.90 to 0.95, but it moves a lot between models, so it's a config value, not a constant.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 20-25</span></p>
+      <ul>
+        <li><b>Why say this</b>"Tuned on labelled pairs" turns a magic number into a method.</li>
+        <li><b>Seniority signal</b>Saying the threshold changes when the embedding model changes, so the model is in the namespace too.</li>
+        <li><b>Common mistake</b>Picking 0.8 because it "looks high". Unrelated questions can score that on some models.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code</h2><span class="phase-time">min 25-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I write the core first: namespaces, cosine, threshold, lazy TTL. Then I add the exact layer, LRU, the guard, the lock and single-flight.</p>
+      <p class="wb-lead"><strong>Whiteboard version</strong> (about 20 lines of logic plus a short check, about 8 minutes). A dict of lists per namespace, best cosine above a threshold.</p>
+      <figure class="sd-code core" data-lang="python">
+        <figcaption>cache_core.py · whiteboard version · runnable: <code>python3 cache_core.py</code></figcaption>
+        <pre><code>"""Whiteboard core: per-namespace entries, cosine search, threshold, TTL."""
+import math
+import time
+
+
+class SemanticCache:
+    def __init__(self, embed, threshold=0.92, ttl_s=3600.0, clock=time.monotonic):
+        self.embed, self.threshold, self.ttl, self.clock = embed, threshold, ttl_s, clock
+        self.entries = {}                          # namespace -&gt; [(unit vector, answer, expires)]
+
+    def get(self, ns, prompt):
+        q, now = self.embed(prompt), self.clock()
+        live = self.entries[ns] = [e for e in self.entries.get(ns, []) if e[2] &gt; now]  # lazy TTL
+        # vectors are unit length (normalised at put time), so the dot product IS cosine
+        score, answer = max(((sum(a * b for a, b in zip(q, e[0])), e[1]) for e in live), default=(-1, None))
+        return answer if score &gt;= self.threshold else None   # miss: caller asks the LLM, then put()
+
+    def put(self, ns, prompt, answer):
+        self.entries.setdefault(ns, []).append((self.embed(prompt), answer, self.clock() + self.ttl))
+
+
+if __name__ == "__main__":
+    def embed(text):                               # toy: letter counts, unit length
+        v = [text.lower().count(c) for c in "abcdefghijklmnopqrstuvwxyz"]
+        n = math.sqrt(sum(x * x for x in v)) or 1
+        return [x / n for x in v]
+    c = SemanticCache(embed)
+    c.put("model-a|v3", "reset my password", "Settings &gt; Security")
+    assert c.get("model-a|v3", "reset my password!") == "Settings &gt; Security"
+    assert c.get("model-a|v4", "reset my password") is None       # other namespace
+    print("core ok")</code></pre>
+      </figure>
+      <details class="more full-code">
+        <summary>Full runnable file: semantic_cache.py (303 lines)</summary>
+        <figure class="sd-code" data-lang="python">
+          <figcaption>semantic_cache.py · exact + semantic layers, guard, namespaces, TTL, LRU, single-flight · runnable: <code>python3 semantic_cache.py</code></figcaption>
+          <pre><code>"""Semantic cache for LLM responses: exact layer, cosine layer, namespaces, TTL + LRU.
+
+Standard library only. The embedder is a deterministic fake, so the demo runs offline.
+Run:  python3 semantic_cache.py
+"""
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+import threading
+import time
+from abc import ABC, abstractmethod
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Callable
+
+
+# ---------- embeddings ----------
+class Embedder(ABC):
+    dim: int
+
+    @abstractmethod
+    def embed(self, text: str) -&gt; list[float]:
+        """Return a unit-length vector, so cosine similarity is a dot product."""
+
+
+def normalise(text: str) -&gt; str:
+    return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def unit(v: list[float]) -&gt; list[float]:
+    n = math.sqrt(sum(x * x for x in v)) or 1.0
+    return [x / n for x in v]
+
+
+class FakeEmbedder(Embedder):
+    """Hashed bag of words and word pairs. Deterministic; similar wording, similar vector."""
+
+    STOP = {"a", "an", "the", "i", "my", "me", "do", "can", "how", "please", "to", "is"}
+
+    def __init__(self, dim: int = 256) -&gt; None:
+        self.dim, self.calls = dim, 0
+
+    def _slot(self, token: str) -&gt; tuple[int, float]:
+        h = int.from_bytes(hashlib.blake2b(token.encode(), digest_size=8).digest(), "big")
+        return h % self.dim, (1.0 if (h &gt;&gt; 63) &amp; 1 else -1.0)
+
+    def embed(self, text: str) -&gt; list[float]:
+        self.calls += 1
+        words = [w for w in normalise(text).split() if w not in self.STOP]
+        v = [0.0] * self.dim
+        for tok in words + [a + "_" + b for a, b in zip(words, words[1:])]:
+            i, sign = self._slot(tok)
+            v[i] += sign
+        return unit(v)
+
+
+def cosine(a: list[float], b: list[float]) -&gt; float:
+    return sum(x * y for x, y in zip(a, b))                 # both are unit vectors
+
+
+# ---------- keys, entries, results ----------
+@dataclass(frozen=True)
+class Namespace:
+    """Answers are only reused inside one namespace."""
+    model: str
+    prompt_version: str
+    tenant: str = "shared"
+
+    def key(self) -&gt; str:
+        return f"{self.model}|{self.prompt_version}|{self.tenant}"
+
+
+@dataclass
+class Entry:
+    id: int
+    ns: str
+    prompt: str
+    vector: list[float]
+    response: str
+    expires_at: float
+    hits: int = 0
+
+
+class HitKind(Enum):
+    EXACT = "exact"
+    SEMANTIC = "semantic"
+
+
+@dataclass(frozen=True)
+class Hit:
+    response: str
+    kind: HitKind
+    score: float
+    matched_prompt: str
+
+
+NEGATIONS = {"not", "no", "never", "cannot", "without", "nothing", "none", "nobody", "neither", "nor",
+             "dont", "doesnt", "didnt", "cant", "wont", "isnt", "arent", "wasnt", "werent",
+             "shouldnt", "couldnt", "wouldnt", "havent", "hasnt"}
+NUMBER_WORDS = {w: str(i) for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve".split())}
+
+
+def facts(text: str) -&gt; tuple[list[str], bool]:
+    """Numbers in order (number words mapped to digits) and whether the text is negated."""
+    t = text.lower().replace("\u2019", "'")
+    t = re.sub(r"\bwon't\b", "will not", t)
+    t = re.sub(r"\bcan't\b", "can not", t)
+    t = re.sub(r"n't\b", " not", t)                              # don't, isn't, shouldn't ...
+    words = [NUMBER_WORDS.get(w, w) for w in re.findall(r"[a-z0-9]+(?:\.[0-9]+)?", t)]
+    nums = [w for w in words if w[0].isdigit()]                  # order kept: "3 to 5" != "5 to 3"
+    return nums, any(w in NEGATIONS for w in words)
+
+
+def same_facts(a: str, b: str) -&gt; bool:
+    """Guard against near-duplicates that mean the opposite: numbers and negations must match."""
+    return facts(a) == facts(b)
+
+
+# ---------- the cache ----------
+@dataclass
+class Stats:
+    exact: int = 0
+    semantic: int = 0
+    misses: int = 0
+    evictions: int = 0
+
+
+class SemanticCache:
+    def __init__(self, embedder: Embedder, threshold: float = 0.92, capacity: int = 10_000,
+                 ttl_s: float = 3600.0, clock: Callable[[], float] = time.monotonic,
+                 guard: Callable[[str, str], bool] = same_facts) -&gt; None:
+        if not 0 &lt; threshold &lt;= 1:
+            raise ValueError("threshold must be in (0, 1]")
+        self.embedder, self.threshold, self.capacity = embedder, threshold, capacity
+        self.ttl, self.clock, self.guard = ttl_s, clock, guard
+        self._lru: OrderedDict[int, Entry] = OrderedDict()          # oldest first
+        self._by_ns: dict[str, dict[int, Entry]] = {}
+        self._exact: dict[tuple[str, str], int] = {}                 # (ns, normalised) -&gt; id
+        self._lock = threading.Lock()
+        self._next_id = 0
+        self._inflight: dict[tuple[str, str], threading.Lock] = {}
+        self._inflight_lock = threading.Lock()
+        self.stats = Stats()
+
+    # -- read path --
+    def get(self, ns: Namespace, prompt: str) -&gt; Hit | None:
+        k, norm = ns.key(), normalise(prompt)
+        with self._lock:
+            e = self._live(self._exact.get((k, norm)))
+            if e:
+                return self._touch(e, HitKind.EXACT, 1.0)
+            if not self._by_ns.get(k):
+                self.stats.misses += 1
+                return None
+        vec = self.embedder.embed(prompt)                            # slow: outside the lock
+        with self._lock:
+            best, best_score = None, -1.0
+            for e in list(self._by_ns.get(k, {}).values()):          # brute force: fine to ~100k
+                if not self._live(e.id):
+                    continue
+                s = cosine(vec, e.vector)
+                if s &gt; best_score:
+                    best, best_score = e, s
+            if best and best_score &gt;= self.threshold and self.guard(prompt, best.prompt):
+                return self._touch(best, HitKind.SEMANTIC, best_score)
+            self.stats.misses += 1
+            return None
+
+    # -- write path --
+    def put(self, ns: Namespace, prompt: str, response: str, ttl_s: float | None = None) -&gt; None:
+        vec = self.embedder.embed(prompt)                            # outside the lock
+        k, norm = ns.key(), normalise(prompt)
+        with self._lock:
+            old = self._exact.get((k, norm))
+            if old is not None:
+                self._remove(old)                                    # replace, don't duplicate
+            self._next_id += 1
+            e = Entry(self._next_id, k, prompt, vec, response, self.clock() + (ttl_s or self.ttl))
+            self._lru[e.id] = e
+            self._by_ns.setdefault(k, {})[e.id] = e
+            self._exact[(k, norm)] = e.id
+            while len(self._lru) &gt; self.capacity:                    # LRU eviction
+                self._remove(next(iter(self._lru)))
+                self.stats.evictions += 1
+
+    def get_or_compute(self, ns: Namespace, prompt: str, compute: Callable[[], str]) -&gt; tuple[str, bool]:
+        """Single-flight: concurrent misses for the same prompt call the LLM once."""
+        hit = self.get(ns, prompt)
+        if hit:
+            return hit.response, True
+        key = (ns.key(), normalise(prompt))
+        with self._inflight_lock:
+            lock = self._inflight.setdefault(key, threading.Lock())
+        try:
+            with lock:
+                hit = self.get(ns, prompt)                           # someone may have filled it
+                if hit:
+                    return hit.response, True
+                response = compute()
+                self.put(ns, prompt, response)
+            return response, False
+        finally:                                                     # also runs if compute() raises
+            with self._inflight_lock:
+                self._inflight.pop(key, None)
+
+    def invalidate_namespace(self, ns: Namespace) -&gt; int:
+        with self._lock:
+            ids = list(self._by_ns.get(ns.key(), {}))
+            for i in ids:
+                self._remove(i)
+            return len(ids)
+
+    def __len__(self) -&gt; int:
+        with self._lock:
+            return len(self._lru)
+
+    # -- helpers, called with self._lock held --
+    def _live(self, entry_id: int | None) -&gt; Entry | None:
+        e = self._lru.get(entry_id) if entry_id is not None else None
+        if e and e.expires_at &lt;= self.clock():                       # lazy TTL expiry
+            self._remove(e.id)
+            return None
+        return e
+
+    def _touch(self, e: Entry, kind: HitKind, score: float) -&gt; Hit:
+        self._lru.move_to_end(e.id)
+        e.hits += 1
+        if kind is HitKind.EXACT:
+            self.stats.exact += 1
+        else:
+            self.stats.semantic += 1
+        return Hit(e.response, kind, score, e.prompt)
+
+    def _remove(self, entry_id: int) -&gt; None:
+        e = self._lru.pop(entry_id, None)
+        if e is None:
+            return
+        self._by_ns.get(e.ns, {}).pop(entry_id, None)
+        if self._exact.get((e.ns, normalise(e.prompt))) == entry_id:
+            del self._exact[(e.ns, normalise(e.prompt))]
+
+
+if __name__ == "__main__":
+    t = [0.0]
+    emb = FakeEmbedder()
+    cache = SemanticCache(emb, threshold=0.75, capacity=3, ttl_s=60, clock=lambda: t[0])
+    ns = Namespace("model-a", "support-v3")
+
+    # 1. Exact hit ignores case and punctuation, and skips the embedder.
+    cache.put(ns, "How do I reset my password?", "Go to Settings &gt; Security &gt; Reset.")
+    calls = emb.calls
+    hit = cache.get(ns, "how do i reset my PASSWORD")
+    assert hit and hit.kind is HitKind.EXACT and emb.calls == calls
+
+    # 2. Semantic hit on different wording; a different question misses.
+    hit = cache.get(ns, "Please, how can I reset my password now?")
+    assert hit and hit.kind is HitKind.SEMANTIC and hit.score &gt;= 0.75, hit
+    assert cache.get(ns, "What is your refund policy?") is None
+
+    # 3. The guard: same words, opposite meaning, so no reuse.
+    cache.put(ns, "Cancel my order 1234", "Order 1234 cancelled.")
+    assert cosine(emb.embed("Cancel my order 1234"), emb.embed("Do not cancel my order 1234")) &gt; 0.75
+    assert cache.get(ns, "Do not cancel my order 1234") is None
+    assert cache.get(ns, "Cancel my order 9876") is None
+
+    # 4. Namespaces: a new prompt version or another model never sees old answers.
+    assert cache.get(Namespace("model-a", "support-v4"), "How do I reset my password?") is None
+    assert cache.get(Namespace("model-b", "support-v3"), "How do I reset my password?") is None
+
+    # 5. TTL: expired entries are gone on the next read.
+    t[0] = 61.0
+    assert cache.get(ns, "How do I reset my password?") is None
+
+    # 6. LRU: capacity 3, the least recently used entry goes first.
+    for q in ("q one alpha", "q two beta", "q three gamma"):
+        cache.put(ns, q, q.upper())
+    cache.get(ns, "q one alpha")                       # touch: now most recent
+    cache.put(ns, "q four delta", "Q4")
+    assert cache.get(ns, "q two beta") is None and cache.get(ns, "q one alpha")
+    assert len(cache) == 3 and cache.stats.evictions &gt;= 1
+
+    # 7. Single-flight: 20 threads miss together, the LLM runs once.
+    big = SemanticCache(FakeEmbedder(), threshold=0.9)
+    llm_calls, lock = [0], threading.Lock()
+
+    def slow_llm() -&gt; str:
+        with lock:
+            llm_calls[0] += 1
+        time.sleep(0.05)
+        return "answer"
+
+    threads = [threading.Thread(target=big.get_or_compute, args=(ns, "Where is my parcel?", slow_llm))
+               for _ in range(20)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert llm_calls[0] == 1, llm_calls
+    print(f"all checks passed ({cache.stats})")</code></pre>
+        </figure>
+      </details>
+      <p>Walking the demo. "how do i reset my PASSWORD" is an exact hit after normalising, and the embedder is not called. "Please, how can I reset my password now?" is a semantic hit at 0.77. The fake embedder is crude, so the demo threshold is 0.75; a real model would use its own tuned value. "Do not cancel my order 1234" scores 0.85 against "Cancel my order 1234", above the threshold. The guard sees the negation and refuses. A new prompt version, a new model, or 61 seconds later: all misses. With capacity 3, the least recently used entry goes. 20 threads miss on the same prompt together, and the LLM runs once.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-45</span></p>
+      <ul>
+        <li><b>Why say this</b>The negation demo is the strongest moment on this page. Show it if you show anything.</li>
+        <li><b>Seniority signal</b>The double-checked <code>get</code> inside single-flight: a waiting thread finds the fresh answer.</li>
+        <li><b>If short on time</b>Core, exact layer, namespaces. Describe LRU as "OrderedDict, move_to_end, pop first".</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. CONCURRENCY ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">One lock, short; slow work outside</h2><span class="phase-time">min 45-52</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>One lock guards the three indexes. Every critical section is dictionary work plus, on a semantic read, the scan. The embedding call is the slow part, 5-20 ms over the network, so it runs before taking the lock. If I held the lock during it, the cache would serve one request at a time.</p>
+      <p>The race to name: two threads miss on the same new prompt and both call the LLM. That's double cost, and at a traffic spike it's a stampede. Single-flight fixes it: a small lock per in-flight prompt. The first thread computes; the others wait, then re-check the cache and find the answer.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Next requirement</th><th scope="col">What changes</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Shared across 50 servers</th><td>Exact layer in Redis with a TTL. Semantic layer in a vector store with a namespace filter, like Redis vector search, pgvector or Qdrant.</td></tr>
+            <tr><th scope="row">Over 100k entries per namespace</th><td>An ANN index such as HNSW <span class="nd">only if you can explain it in 2 sentences</span>. About 1-2 ms per query, at the cost of slightly lower recall and more memory.</td></tr>
+            <tr><th scope="row">Fewer lock waits on reads</th><td>Snapshot the namespace's vectors under the lock, scan outside it. Or lock per namespace.</td></tr>
+            <tr><th scope="row">Measure value</th><td>Export Stats. Hit rate × LLM cost per call = money saved. Sample semantic hits for human review.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 45-52</span></p>
+      <ul>
+        <li><b>Why say this</b>"Slow work outside the lock" plus "single-flight" is the whole concurrency story.</li>
+        <li><b>Seniority signal</b>Sampling semantic hits for review: it's how you catch a bad threshold in production.</li>
+        <li><b>Common mistake</b>An RLock around everything, including the embedding call.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 52-57</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Edge cases: the exact TTL boundary; a per-entry TTL; putting the same prompt twice; tenant isolation; invalidating one namespace; the guard on numbers and negations; and 8 threads writing and reading while the three indexes stay the same size.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_semantic_cache.py · <code>python3 -m unittest test_semantic_cache</code></figcaption>
+        <pre><code>import threading
+import unittest
+
+from semantic_cache import (FakeEmbedder, HitKind, Namespace, SemanticCache, cosine,
+                            same_facts)
+
+NS = Namespace("model-a", "v1")
+
+
+class SemanticCacheTest(unittest.TestCase):
+    def setUp(self) -&gt; None:
+        self.t = [0.0]
+        self.cache = SemanticCache(FakeEmbedder(), threshold=0.75, capacity=100, ttl_s=10,
+                                   clock=lambda: self.t[0])
+
+    def test_vectors_are_unit_length(self) -&gt; None:
+        v = FakeEmbedder().embed("refund for order")
+        self.assertAlmostEqual(cosine(v, v), 1.0)
+
+    def test_ttl_boundary(self) -&gt; None:
+        self.cache.put(NS, "hello world", "hi")
+        self.t[0] = 9.999
+        self.assertIsNotNone(self.cache.get(NS, "hello world"))
+        self.t[0] = 10.0
+        self.assertIsNone(self.cache.get(NS, "hello world"))
+        self.assertEqual(len(self.cache), 0)                # expired entry was removed
+
+    def test_per_entry_ttl_overrides_default(self) -&gt; None:
+        self.cache.put(NS, "stock price today", "42", ttl_s=1)
+        self.t[0] = 2
+        self.assertIsNone(self.cache.get(NS, "stock price today"))
+
+    def test_put_same_prompt_replaces(self) -&gt; None:
+        self.cache.put(NS, "Opening hours?", "9-5")
+        self.cache.put(NS, "opening hours", "8-6")
+        self.assertEqual(len(self.cache), 1)
+        self.assertEqual(self.cache.get(NS, "Opening hours").response, "8-6")
+
+    def test_tenants_are_isolated(self) -&gt; None:
+        a, b = Namespace("m", "v1", "tenant-a"), Namespace("m", "v1", "tenant-b")
+        self.cache.put(a, "my account balance", "1,000")
+        self.assertIsNone(self.cache.get(b, "my account balance"))
+
+    def test_invalidate_namespace(self) -&gt; None:
+        self.cache.put(NS, "one", "1")
+        self.cache.put(Namespace("model-a", "v2"), "one", "1")
+        self.assertEqual(self.cache.invalidate_namespace(NS), 1)
+        self.assertEqual(len(self.cache), 1)
+
+    def test_guard(self) -&gt; None:
+        self.assertTrue(same_facts("ship 2 boxes", "please ship 2 boxes"))
+        self.assertFalse(same_facts("ship 2 boxes", "ship 3 boxes"))
+        self.assertFalse(same_facts("I can log in", "I cannot log in"))
+        self.assertFalse(same_facts("why can't I log in", "why can I log in"))
+        self.assertFalse(same_facts("I won't renew", "I will renew"))
+        self.assertFalse(same_facts("move 3 shares to account 5", "move 5 shares to account 3"))
+        self.assertFalse(same_facts("cancel two orders", "cancel three orders"))
+        self.assertTrue(same_facts("cancel two orders", "cancel 2 orders"))
+
+    def test_semantic_hit_counts(self) -&gt; None:
+        self.cache.put(NS, "How do I reset my password?", "Settings")
+        hit = self.cache.get(NS, "how can I reset my password now")
+        self.assertEqual(hit.kind, HitKind.SEMANTIC)
+        self.assertEqual(self.cache.stats.semantic, 1)
+
+    def test_concurrent_puts_and_gets_keep_indexes_consistent(self) -&gt; None:
+        cache = SemanticCache(FakeEmbedder(), capacity=50)
+
+        def work(i: int) -&gt; None:
+            for j in range(40):
+                cache.put(NS, f"question {i} {j}", "x")
+                cache.get(NS, f"question {i} {j // 2}")
+
+        threads = [threading.Thread(target=work, args=(i,)) for i in range(8)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self.assertEqual(len(cache), 50)
+        self.assertEqual(sum(len(d) for d in cache._by_ns.values()), 50)
+        self.assertEqual(len(cache._exact), 50)
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 52-57</span></p>
+      <ul>
+        <li><b>Why say this</b>The consistency test checks the real invariant: all three indexes hold the same entries.</li>
+        <li><b>Common mistake</b>Testing similarity with a real embedding model. Scores shift between model versions and the test flakes.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up</h2><span class="phase-time">min 57-60</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>An exact layer, then a semantic layer with a tuned threshold and a guard for numbers and negations. Namespaces by model, prompt version and tenant. Lazy TTL and one LRU order with a hard cap. Embedding outside the lock, and single-flight so one miss means one LLM call.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 57-60</span></p>
+      <ul>
+        <li><b>Why say this</b>End with value: "at 1M calls a day, a 20% hit rate on $0.01 calls saves about $2,000 a day."</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== PUSH BACK ===================== -->
+<section class="sd-sec" id="push-back" aria-labelledby="h-push">
+  <div class="sd-sec-head"><span class="sd-label">Hold your ground</span><h2 id="h-push">They push back</h2><p>Three challenges to the main choices, each with a two-sentence reply.</p></div>
+  <ul class="sd-push">
+    <li><p class="pb-q">"Why not just an exact-match cache? It's never wrong."</p><p class="pb-a">I do have one, and it goes first because it's free. But users rarely type the same words twice, so on support traffic most of the savings come from the semantic layer.</p></li>
+    <li><p class="pb-q">"Why not lower the threshold to get more hits?"</p><p class="pb-a">A wrong answer costs more than an LLM call: it's a support ticket or a lost user. I pick the threshold from labelled pairs to keep wrong hits under about 1%, and only then look at hit rate.</p></li>
+    <li><p class="pb-q">"Why not one shared cache for all tenants? You'd get more hits."</p><p class="pb-a">Answers often contain the asker's own data, like an order or a balance, and sharing them is a data leak. Shared namespaces are only for answers built from public content, and that's an explicit opt-in.</p></li>
+  </ul>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>What hit rate should we expect?</summary><div class="ans"><p>It depends entirely on the traffic. Repetitive support or FAQ traffic might see 10-30% semantic hits on top of a few percent exact. Open-ended chat sees close to zero, because each turn depends on the conversation so far. I'd measure on a week of logs before building it.</p></div></details>
+    <details><summary>Multi-turn chat: what do you embed?</summary><div class="ans"><p>The full conversation decides the answer, so caching a later turn on its last message alone is wrong. I'd cache only the first turn, or turns where the context is small, and include a hash of the earlier turns in the key. Most of the value is in first questions anyway.</p></div></details>
+    <details><summary>How is this different from provider prompt caching?</summary><div class="ans"><p>Provider prompt caching reuses the model's computation for a repeated prompt prefix, like a long system prompt. You still get a fresh answer, just cheaper and with a faster first token. My cache skips the model call entirely and returns an old answer. They stack well together.</p></div></details>
+    <details><summary>The source documents change. How do stale answers go?</summary><div class="ans"><p>Three tools. A TTL that matches how often the content changes. A namespace version that I bump on a big change, which drops everything at once. And for precise control, store the source document ids on each entry and delete entries by document id when it changes.</p></div></details>
+    <details><summary>Why LRU and not LFU?</summary><div class="ans"><p>LRU is O(1) with an OrderedDict and handles shifting topics well: last week's popular question fades out. LFU keeps long-term favourites but needs counts and decay. With a TTL already removing old entries, LRU is enough. I store hit counts, so I could switch later with data.</p></div></details>
+    <details><summary>Could an attacker poison the cache?</summary><div class="ans"><p>Yes, if one user's prompt can plant an answer that others get. Tenant namespaces limit it to one tenant. I'd only store answers that passed the normal output checks, and never cache answers to prompts flagged by the safety filter.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"If the similarity is high, return the cached answer."</p><p class="yes">"Above a threshold tuned on labelled pairs, and only if numbers and negations match."</p></li>
+    <li><p class="no">"The key is the prompt."</p><p class="yes">"The key is model, prompt version and tenant, plus the normalised prompt."</p></li>
+    <li><p class="no">"A background thread cleans expired entries."</p><p class="yes">"TTL is checked lazily on read, and LRU caps memory, so no timers are needed."</p></li>
+    <li><p class="no">"I'll lock the whole get method."</p><p class="yes">"Embedding runs outside the lock; the lock only covers index updates and the scan."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>An exact layer on the normalised prompt first, then a semantic layer by cosine on unit vectors.</li>
+      <li>A hit needs a threshold (start around 0.92-0.95, tune on labelled pairs for under 1% wrong hits), plus a numbers-and-negation guard.</li>
+      <li>Entries live in namespaces of model, prompt version and tenant, so new versions never reuse old answers.</li>
+      <li>Lazy TTL and one OrderedDict for LRU, with three indexes kept in step by one remove function.</li>
+      <li>Embedding runs outside the lock, single-flight stops stampedes, and past 100k entries I'd move to an ANN index.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="agent-framework-lld.html"><small>← Previous</small><span class="title">Build a minimal agent framework</span></a>
+  <a class="next" href="rag-pipeline-lld.html"><small>Next →</small><span class="title">Build a pluggable RAG pipeline</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: cache, namespace, hit
+  var cache = box({ x: 250, y: 20, w: 340, name: 'SemanticCache', focal: true,
+    fields: ['-lru: OrderedDict[int, Entry]', '-by_ns: dict[str, dict[int, Entry]]', '-exact: dict[(ns, text), int]', '-lock: Lock', 'threshold: float = 0.92'],
+    methods: ['+get(ns, prompt) Hit | None', '+put(ns, prompt, response, ttl)', '+get_or_compute(ns, prompt, fn)', '+invalidate_namespace(ns) int'], step: 1 });
+  var ns = box({ x: 20, y: 20, w: 190, name: 'Namespace', stereo: '«value object»', fields: ['model: str', 'prompt_version: str', 'tenant: str'], methods: ['+key() str'], step: 1 });
+  var hit = box({ x: 20, y: 180, w: 190, name: 'Hit', stereo: '«value object»', fields: ['response: str', 'kind: EXACT | SEMANTIC', 'score: float', 'matched_prompt: str'], step: 1 });
+  SD.relate(svg, cache, ns, { kind: 'depend', from: 'left', ft: 50 / cache.h, to: 'right', tt: 50 / ns.h, step: 1 });
+  SD.relate(svg, cache, hit, { kind: 'depend', from: 'left', ft: 180 / cache.h, to: 'right', tt: 20 / hit.h, step: 1 });
+  // Step 2: embedder
+  var emb = box({ x: 630, y: 20, w: 230, name: 'Embedder', kind: 'interface', fields: ['dim: int'], methods: ['+embed(text) list[float]'], step: 2 });
+  SD.relate(svg, cache, emb, { kind: 'assoc', from: 'right', ft: 40 / cache.h, to: 'left', tt: 40 / emb.h, step: 2 });
+  var fake = box({ x: 630, y: 170, w: 105, name: 'FakeEmbedder', fields: ['hashed words'], step: 2 });
+  var real = box({ x: 745, y: 170, w: 115, name: 'HostedEmbedder', fields: ['384-1536 dims'], step: 2 });
+  SD.relate(svg, fake, emb, { kind: 'implement', from: 'top', to: 'bottom', tt: 52.5 / 230, step: 2 });
+  SD.relate(svg, real, emb, { kind: 'implement', from: 'top', to: 'bottom', tt: 172.5 / 230, step: 2 });
+  // Step 3: entries and stats
+  var entry = box({ x: 250, y: 290, w: 200, name: 'Entry', fields: ['id: int', 'ns: str', 'prompt: str', 'vector: list[float]', 'response: str', 'expires_at: float', 'hits: int'], step: 3 });
+  SD.relate(svg, cache, entry, { kind: 'compose', from: 'bottom', ft: 100 / 340, to: 'top', tt: 0.5, m2: '*', step: 3 });
+  var stats = box({ x: 470, y: 290, w: 150, name: 'Stats', fields: ['exact: int', 'semantic: int', 'misses: int', 'evictions: int'], step: 3 });
+  SD.relate(svg, cache, stats, { kind: 'compose', from: 'bottom', ft: 295 / 340, to: 'top', tt: 0.5, step: 3 });
+  // Step 4: guard
+  var guard = box({ x: 640, y: 290, w: 220, name: 'same_facts(a, b)', stereo: '«guard function»', fields: ['numbers must match', 'negations must match'], step: 4 });
+  SD.relate(svg, cache, guard, { kind: 'assoc', from: 'bottom', ft: 330 / 340, via: [[580, 260], [750, 260]], to: 'top', tt: 110 / 220, label: 'after threshold', step: 4 });
+})();
+</script>
+</body>
+</html>

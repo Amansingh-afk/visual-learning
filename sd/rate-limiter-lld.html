@@ -1,0 +1,807 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rate limiters (LLD) · System design</title>
+<meta name="description" content="How to answer &quot;implement a rate limiter&quot; out loud: token bucket, fixed window, sliding-window log and sliding-window counter behind one interface, with lazy refill, striped locks, an injected clock, measured memory per key, and complete thread-safe Python with tests.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Rate limiters (LLD)</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD question 6 of 14</p>
+  <h1>Implement rate limiters</h1>
+  <p class="big-idea">Four algorithms, one interface. The marks are in <em>lazy refill instead of timers, a lock per key instead of one global lock, and an injected clock</em> so every test is exact.</p>
+  <div class="hero-meta"><span>45-60 minute machine coding</span><span>Level: mid to senior</span><span>Uses: <a href="behavioral.html">template method, strategy</a>, <a href="concurrency.html">locks</a>, <a href="rate-limiter.html">the distributed version</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Implement a rate limiter class. It should allow at most N requests per time window for each user, be safe to call from many threads, and support more than one algorithm. Start with a token bucket.</p>
+    <p class="sd-q-meta">Often a 45-minute coding round on its own, or the "now code it" part after the distributed rate limiter HLD question.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know the algorithms and their exact trade-offs (bursts, boundary spikes, memory per key)?</li>
+      <li>Is the code thread-safe without a global lock, and correct without background timers?</li>
+      <li>Can you test time-based code deterministically?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 60-minute LLD round">
+  <span class="sd-label"><span>Time budget</span><span>60 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:10"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">10-20</span></a></li>
+    <li style="--m:5"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">20-25</span></a></li>
+    <li style="--m:20"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">25-45</span></a></li>
+    <li style="--m:7"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Concurrency</span><span class="tb-min">45-52</span></a></li>
+    <li style="--m:5"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">52-57</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">57-60</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Scope: in-process, per key</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Before I code, let me check this is the in-process limiter: one server, many threads. A shared limit across servers is the distributed design, and I'd mention how this maps onto Redis at the end.</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> <code>try_acquire(key, cost=1)</code> answers allowed or not, immediately; it never blocks.</li>
+        <li><b>F2</b> Limits are per key: a user id, API key or IP. Keys are independent.</li>
+        <li><b>F3</b> Several algorithms behind one interface: token bucket first, then fixed window, sliding-window log and sliding-window counter.</li>
+        <li><b>F4</b> The answer carries <code>remaining</code> and <code>retry_after</code>, for the <code>X-RateLimit-Remaining</code> and <code>Retry-After</code> headers of a 429 response.</li>
+        <li><b>N1</b> Thread-safe and O(1) per call (amortised for the log); no background timer per key.</li>
+        <li><b>N2</b> Memory bounded: state for idle keys is evicted.</li>
+        <li class="out"><b>—</b> Out of scope: a shared limit across servers, config reload, queueing requests instead of rejecting them.</li>
+      </ul>
+      <p>Questions: "Reject, or wait until allowed? I'll reject; blocking would tie up request threads." "Are bursts OK? If yes, token bucket; if the limit must hold over every sliding minute, a sliding window." "Can a request cost more than 1, like a bulk API call? I'll support a cost."</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>"Are bursts allowed?" picks the algorithm. Ask it, then choose.</li>
+        <li><b>Draw now</b>The method signature and the Decision it returns.</li>
+        <li><b>Seniority signal</b>Mentioning the response headers: you've shipped one of these.</li>
+        <li><b>Common mistake</b>Starting with Redis and Lua scripts when they asked for a class.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">The four algorithms, and the state each needs per key</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Each algorithm is the same shape: a small state object per key, and a function "given the state and the time now, allow this request?". So the entities are one abstract limiter, four subclasses, the per-key states, and a Decision value.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <caption>Memory measured with <code>tracemalloc</code> in CPython 3.13, including the key string and dict entry; limit 100 per 60 s.</caption>
+          <thead><tr><th scope="col">Algorithm</th><th scope="col">State per key</th><th scope="col">Bursts</th><th scope="col">Accuracy</th><th scope="col">Memory / key</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">Token bucket</th><td>tokens, last refill time</td><td>Up to capacity, then the refill rate</td><td>Exact long-run rate</td><td>≈ 180 B</td></tr>
+            <tr><th scope="row">Fixed window</th><td>window start, count</td><td><span class="mark bad">2× limit</span> across a boundary</td><td>Coarse</td><td>≈ 160 B</td></tr>
+            <tr><th scope="row">Sliding-window log</th><td>timestamp of every request in the window</td><td>None beyond the limit</td><td><span class="mark good">exact</span></td><td><span class="mark bad">≈ 3.8 KB</span></td></tr>
+            <tr><th scope="row">Sliding-window counter</th><td>window start, previous count, current count</td><td>Small overshoot possible</td><td>Approximate (assumes even spread)</td><td>≈ 170 B</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>At a million keys that's about 180 MB for buckets against about 3.8 GB for logs. That's why the log is the "exact but expensive" answer.</p>
+      <ul class="script">
+        <li>Token bucket: capacity is the burst size, refill rate is the long-run limit. "100 a minute with bursts of 20" is capacity 20, refill 100/60 per second.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>Memory per key is the number that decides between log and counter at scale. Having it measured is rare.</li>
+        <li><b>Draw now</b>This table, briefly. Then the boundary-burst picture.</li>
+        <li><b>Seniority signal</b>Mentioning leaky bucket as the "smooth output" variant (nginx <code>limit_req</code>) and that token bucket is what most gateways use.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="burst-title">
+    <p class="sd-fig-title" id="burst-title">The boundary burst: fixed window vs sliding-window log (limit 10 per 60 s)</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Window comparison, scrollable">
+      <svg class="sd-diagram" viewBox="0 0 880 250" role="img" aria-label="Timeline from 0 to 120 seconds. Ten requests arrive at 59 seconds and ten at 60 seconds. The fixed window counts them in different windows and allows all 20 within one second. The sliding-window log sees 10 requests in the last 60 seconds at time 60 and rejects the second burst until time 119.">
+        <text class="sd-ts" x="20" y="74" style="text-anchor:start">Fixed window</text>
+        <text class="sd-ts" x="20" y="174" style="text-anchor:start">Sliding log</text>
+        <line class="sd-lifeline" x1="120" y1="90" x2="840" y2="90"/>
+        <line class="sd-lifeline" x1="120" y1="190" x2="840" y2="190"/>
+        <g class="sd-zone" transform="translate(120 34)"><rect width="360" height="64" rx="4"/><text x="8" y="16">window [0, 60)</text></g>
+        <g class="sd-zone" transform="translate(480 34)"><rect width="360" height="64" rx="4"/><text x="8" y="16">window [60, 120)</text></g>
+        <rect class="sd-act" x="470" y="54" width="6" height="36"/>
+        <rect class="sd-act" x="482" y="54" width="6" height="36"/>
+        <text class="sd-elabel end" x="466" y="70">10 at t = 59 ✓</text>
+        <text class="sd-elabel start" x="494" y="70">10 at t = 60 ✓</text>
+        <text class="sd-ann" x="560" y="86">20 allowed in one second</text>
+        <g class="sd-zone" transform="translate(120 134)"><rect width="360" height="64" rx="4"/><text x="8" y="16">last 60 s, measured from now</text></g>
+        <rect class="sd-act" x="470" y="154" width="6" height="36"/>
+        <g class="fail"><rect x="482" y="154" width="6" height="36" class="sd-act"/></g>
+        <text class="sd-elabel end" x="466" y="170">10 at t = 59 ✓</text>
+        <path class="sd-arrow bad" d="M485 150 V130 H540"/>
+        <text class="sd-elabel start" x="546" y="134">10 at t = 60 ✗ retry after 59 s</text>
+        <text class="sd-ts" x="120" y="216">0</text><text class="sd-ts" x="480" y="216">60</text><text class="sd-ts" x="834" y="216">120 s</text>
+        <text class="sd-ann" x="120" y="240">the sliding-window counter would estimate 10 × (1 − 0/60) = 10 at t = 60, and also reject</text>
+      </svg>
+    </div>
+    <figcaption>Both rows get the same 20 requests. Fixed window resets its counter at 60 s, so the limit is broken by a factor of two for one second. The demo in the code asserts exactly this.</figcaption>
+  </figure>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Class diagram, built up in four steps</h2><span class="phase-time">min 10-20</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>One abstract base that does the boring, error-prone part (per-key state, locking, eviction) once, and small subclasses that only do arithmetic.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">Rate limiters: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 420" role="img" aria-label="Class diagram. The abstract RateLimiter holds per-key state, 64 striped locks and an injected clock, returns Decision values, and defines try_acquire and evict_idle. Four subclasses extend it: TokenBucket, FixedWindow, SlidingWindowLog and SlidingWindowCounter, each implementing only new_state, try and last_seen."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Base and Decision"><b>Base and Decision.</b> RateLimiter is a template method: <code>try_acquire</code> finds the key's state under its stripe lock, then calls the abstract <code>_try</code>. Decision carries allowed, remaining and retry_after.</li>
+      <li data-title="Token bucket"><b>Token bucket.</b> State is tokens and the last refill time. Refill is computed lazily on each call: no timer.</li>
+      <li data-title="Windows"><b>Windows.</b> Fixed window keeps a start and a count. The sliding log keeps a deque of timestamps and drops the old ones from the left.</li>
+      <li data-title="Counter and clock"><b>Counter and clock.</b> The sliding counter keeps two counts and weights the previous one. The clock is injected: <code>time.monotonic</code> in production, a fake in tests.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>△ extends</li><li>→ uses</li><li>⇢ returns</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p><code>time.monotonic</code>, never <code>time.time</code>: wall-clock time jumps when NTP corrects it, and a backwards jump would give a bucket negative refill or reopen a window.</p>
+      <ul class="script">
+        <li>Subclasses never see a lock. The base class guarantees <code>_try</code> runs with that key's lock held, so each algorithm is ten lines of arithmetic.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-20</span></p>
+      <ul>
+        <li><b>Why say this</b>Template method here removes four copies of the locking code: the classic place to use it.</li>
+        <li><b>Seniority signal</b>Monotonic clock, and saying why.</li>
+        <li><b>Common mistake</b>Each algorithm with its own <code>dict</code> and lock, slightly different, one of them wrong.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">Patterns and the core formulas</h2><span class="phase-time">min 20-25</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Pattern</th><th scope="col">Here</th><th scope="col">Why</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">Template method</th><td><code>try_acquire</code> fixed in the base; <code>_new_state</code>, <code>_try</code>, <code>_last_seen</code> abstract</td><td>Locking and eviction written once</td></tr>
+            <tr class="pick"><th scope="row">Strategy</th><td>Callers hold a <code>RateLimiter</code> and don't know which algorithm</td><td>Swap per endpoint from config</td></tr>
+            <tr><th scope="row">Dependency injection</th><td>The clock</td><td>Deterministic tests, no sleeping</td></tr>
+            <tr><th scope="row">Decorator (later)</th><td>A limiter that checks a per-user and a global limiter</td><td>Composite limits without touching the algorithms</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The formulas, said once each:</p>
+      <ul>
+        <li><strong>Token bucket</strong>: <code>tokens = min(capacity, tokens + (now − last) × rate)</code>, then take <code>cost</code> if there are enough. Retry after <code>(cost − tokens) ÷ rate</code> seconds.</li>
+        <li><strong>Fixed window</strong>: <code>start = floor(now ÷ W) × W</code>; a new start resets the count.</li>
+        <li><strong>Sliding log</strong>: drop timestamps ≤ <code>now − W</code> from the left; allow if <code>len + cost ≤ limit</code>. Each timestamp is added and removed once, so it's amortised O(1).</li>
+        <li><strong>Sliding counter</strong>: <code>estimate = prev × (1 − (now − start) ÷ W) + curr</code>. If a whole window was skipped, <code>prev</code> is 0. Retry after: solve that formula for the first <code>t</code> where <code>estimate + cost ≤ limit</code>, rolling into the next window if needed. "End of this window" is wrong: at the next window's start the old count still weighs 1.0, so the client would get a second 429.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 20-25</span></p>
+      <ul>
+        <li><b>Why say this</b>The four formulas are the whole algorithm. Writing them first means the code is transcription.</li>
+        <li><b>Seniority signal</b>Remembering the "skipped a whole window" case for the counter.</li>
+        <li><b>Common mistake</b>A background thread that adds tokens every second, per key: a million keys means a million timers.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code</h2><span class="phase-time">min 25-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>If they said "start with a token bucket", I type the core below first. Then I say: "now I'll lift the locking into a base class, so the other algorithms are just arithmetic." Full version: Decision, the base class, then the four algorithms, a FakeClock and a demo that checks each algorithm's signature behaviour with exact times, then 32 threads hammering one key.</p>
+      <p class="core-lead"><strong>Type this first</strong> (31 lines, about 15 minutes). A dict of buckets, one lock, lazy refill. The base class, stripes and the other three algorithms come after it runs. Full reference version below.</p>
+      <figure class="sd-code core" data-lang="python">
+        <figcaption>token_bucket_core.py · one algorithm, one lock · runnable: <code>python3 token_bucket_core.py</code></figcaption>
+        <pre><code>"""Start here: one token bucket per key, one lock, lazy refill."""
+import threading
+import time
+
+
+class TokenBucket:
+    def __init__(self, capacity: int, refill_per_sec: float, clock=time.monotonic) -&gt; None:
+        self.capacity, self.rate, self.clock = capacity, refill_per_sec, clock
+        self.buckets: dict[str, list[float]] = {}    # key -&gt; [tokens, last refill time]
+        self.lock = threading.Lock()                 # later: stripe it, move it to a base class
+
+    def allow(self, key: str, cost: int = 1) -&gt; bool:
+        with self.lock:                              # refill + check + take: one critical section
+            now = self.clock()
+            tokens, last = self.buckets.get(key, [float(self.capacity), now])
+            tokens = min(self.capacity, tokens + (now - last) * self.rate)
+            ok = tokens &gt;= cost
+            if ok:
+                tokens -= cost
+            self.buckets[key] = [tokens, now]
+            return ok
+
+
+if __name__ == "__main__":
+    t = [0.0]
+    tb = TokenBucket(capacity=5, refill_per_sec=1, clock=lambda: t[0])
+    assert [tb.allow("u") for _ in range(6)] == [True] * 5 + [False]   # burst of 5
+    t[0] = 2.5                                                         # 2.5 tokens back
+    assert [tb.allow("u") for _ in range(3)] == [True, True, False]
+    assert tb.allow("other")                                           # keys are separate
+    print("core ok")</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="60">
+        <figcaption>rate_limiter.py · full reference (four algorithms, striped locks, eviction) · complete and runnable: <code>python3 rate_limiter.py</code></figcaption>
+        <pre><code>"""In-process rate limiters, thread-safe: a complete LLD answer in one file.
+
+Token bucket, fixed window, sliding-window log and sliding-window counter behind one
+interface. Time comes from an injected clock so tests are deterministic.
+Run:  python3 rate_limiter.py
+"""
+from __future__ import annotations
+
+import math
+import threading
+import time
+from abc import ABC, abstractmethod
+from collections import deque
+from dataclasses import dataclass
+from typing import Callable, Generic, TypeVar
+
+Clock = Callable[[], float]
+S = TypeVar("S")
+
+
+@dataclass(frozen=True)
+class Decision:
+    allowed: bool
+    remaining: int              # for the X-RateLimit-Remaining header
+    retry_after: float          # seconds; 0 when allowed (Retry-After header)
+
+
+class RateLimiter(ABC, Generic[S]):
+    """Template: per-key state, a striped lock per key, and idle-state cleanup.
+
+    Subclasses only write `_new_state` and `_try` (called with that key's lock held).
+    """
+
+    STRIPES = 64
+
+    def __init__(self, clock: Clock = time.monotonic) -&gt; None:
+        self._clock = clock
+        self._states: dict[str, S] = {}
+        self._locks = [threading.Lock() for _ in range(self.STRIPES)]
+        self._map_lock = threading.Lock()
+
+    def try_acquire(self, key: str, cost: int = 1) -&gt; Decision:
+        if cost &lt;= 0:
+            raise ValueError("cost must be positive")
+        with self._locks[hash(key) % self.STRIPES]:
+            state = self._states.get(key)
+            if state is None:
+                with self._map_lock:            # dict insert is guarded; reads above are lock-striped
+                    state = self._states.setdefault(key, self._new_state(self._clock()))
+            return self._try(state, self._clock(), cost)
+
+    def evict_idle(self, idle_seconds: float) -&gt; int:
+        """Drop state not touched for a while (run from a background timer)."""
+        now, dropped = self._clock(), 0
+        with self._map_lock:
+            keys = list(self._states)
+        for key in keys:
+            with self._locks[hash(key) % self.STRIPES]:
+                st = self._states.get(key)
+                if st is not None and now - self._last_seen(st) &gt; idle_seconds:
+                    with self._map_lock:
+                        del self._states[key]
+                    dropped += 1
+        return dropped
+
+    @abstractmethod
+    def _new_state(self, now: float) -&gt; S: ...
+
+    @abstractmethod
+    def _try(self, state: S, now: float, cost: int) -&gt; Decision: ...
+
+    @abstractmethod
+    def _last_seen(self, state: S) -&gt; float: ...
+
+
+# ---------- token bucket: bursts up to capacity, long-run rate = refill ----------
+@dataclass
+class _Bucket:
+    tokens: float
+    updated: float
+
+
+class TokenBucket(RateLimiter[_Bucket]):
+    def __init__(self, capacity: int, refill_per_sec: float, clock: Clock = time.monotonic) -&gt; None:
+        super().__init__(clock)
+        if capacity &lt;= 0 or refill_per_sec &lt;= 0:
+            raise ValueError("capacity and rate must be positive")
+        self.capacity, self.rate = capacity, refill_per_sec
+
+    def _new_state(self, now: float) -&gt; _Bucket:
+        return _Bucket(float(self.capacity), now)
+
+    def _try(self, b: _Bucket, now: float, cost: int) -&gt; Decision:
+        b.tokens = min(self.capacity, b.tokens + (now - b.updated) * self.rate)   # lazy refill
+        b.updated = now
+        if b.tokens &gt;= cost:
+            b.tokens -= cost
+            return Decision(True, int(b.tokens), 0.0)
+        if cost &gt; self.capacity:                   # can never fit: don't promise a time
+            return Decision(False, int(b.tokens), math.inf)
+        return Decision(False, int(b.tokens), (cost - b.tokens) / self.rate)
+
+    def _last_seen(self, b: _Bucket) -&gt; float:
+        return b.updated
+
+
+# ---------- fixed window: one counter per window; 2x burst at the boundary ----------
+@dataclass
+class _Window:
+    start: float
+    count: int
+
+
+class FixedWindow(RateLimiter[_Window]):
+    def __init__(self, limit: int, window_sec: float, clock: Clock = time.monotonic) -&gt; None:
+        super().__init__(clock)
+        self.limit, self.window = limit, window_sec
+
+    def _new_state(self, now: float) -&gt; _Window:
+        return _Window(math.floor(now / self.window) * self.window, 0)
+
+    def _try(self, w: _Window, now: float, cost: int) -&gt; Decision:
+        start = math.floor(now / self.window) * self.window
+        if start != w.start:
+            w.start, w.count = start, 0
+        if w.count + cost &lt;= self.limit:
+            w.count += cost
+            return Decision(True, self.limit - w.count, 0.0)
+        return Decision(False, self.limit - w.count, w.start + self.window - now)
+
+    def _last_seen(self, w: _Window) -&gt; float:
+        return w.start + self.window
+
+
+# ---------- sliding-window log: exact, O(limit) memory per key ----------
+class SlidingWindowLog(RateLimiter[deque]):
+    def __init__(self, limit: int, window_sec: float, clock: Clock = time.monotonic) -&gt; None:
+        super().__init__(clock)
+        self.limit, self.window = limit, window_sec
+
+    def _new_state(self, now: float) -&gt; deque:
+        return deque()
+
+    def _try(self, log: deque, now: float, cost: int) -&gt; Decision:
+        while log and log[0] &lt;= now - self.window:
+            log.popleft()
+        if len(log) + cost &lt;= self.limit:
+            log.extend([now] * cost)
+            return Decision(True, self.limit - len(log), 0.0)
+        retry = log[len(log) + cost - self.limit - 1] + self.window - now if cost &lt;= self.limit else math.inf
+        return Decision(False, self.limit - len(log), retry)
+
+    def _last_seen(self, log: deque) -&gt; float:
+        return log[-1] if log else -math.inf
+
+
+# ---------- sliding-window counter: two counters, weighted; ~O(1) memory ----------
+@dataclass
+class _TwoWindows:
+    start: float
+    prev: int
+    curr: int
+
+
+class SlidingWindowCounter(RateLimiter[_TwoWindows]):
+    def __init__(self, limit: int, window_sec: float, clock: Clock = time.monotonic) -&gt; None:
+        super().__init__(clock)
+        self.limit, self.window = limit, window_sec
+
+    def _new_state(self, now: float) -&gt; _TwoWindows:
+        return _TwoWindows(math.floor(now / self.window) * self.window, 0, 0)
+
+    def _try(self, s: _TwoWindows, now: float, cost: int) -&gt; Decision:
+        start = math.floor(now / self.window) * self.window
+        if start != s.start:                       # roll forward one or more windows
+            s.prev = s.curr if start - s.start == self.window else 0
+            s.curr, s.start = 0, start
+        weight = 1 - (now - s.start) / self.window  # share of the previous window still inside
+        estimate = s.prev * weight + s.curr
+        if estimate + cost &lt;= self.limit + 1e-9:  # tolerance: 0.1 + 0.2 style float error
+            s.curr += cost
+            return Decision(True, int(self.limit - estimate - cost), 0.0)
+        return Decision(False, max(0, int(self.limit - estimate)), self._retry_after(s, now, cost))
+
+    def _retry_after(self, s: _TwoWindows, now: float, cost: int) -&gt; float:
+        """Earliest t with prev * (1 - (t - start) / W) + curr + cost &lt;= limit.
+
+        Not simply "end of this window": at the next window's start the old `curr`
+        still counts with weight 1, so a client told that would get a second 429.
+        """
+        if cost &gt; self.limit:
+            return math.inf
+        w = self.window
+        room = self.limit - s.curr - cost
+        if room &gt;= 0 and s.prev &gt; 0:               # fits in this window once prev decays
+            t = s.start + w * (1 - room / s.prev)
+            if t &lt; s.start + w:
+                return self._ms_up(t - now)
+        # next window: today's curr becomes prev and decays from weight 1
+        t = s.start + w + (w * (1 - (self.limit - cost) / s.curr) if s.curr else 0.0)
+        return self._ms_up(t - now)
+
+    @staticmethod
+    def _ms_up(seconds: float) -&gt; float:
+        """Round up to the millisecond, so the advertised time is never early."""
+        return max(0.0, math.ceil(round(seconds * 1000, 6)) / 1000)
+
+    def _last_seen(self, s: _TwoWindows) -&gt; float:
+        return s.start + self.window
+
+
+class FakeClock:
+    def __init__(self, t: float = 0.0) -&gt; None:
+        self.t = t
+
+    def __call__(self) -&gt; float:
+        return self.t
+
+
+if __name__ == "__main__":
+    clk = FakeClock()
+    tb = TokenBucket(capacity=5, refill_per_sec=1, clock=clk)
+    assert [tb.try_acquire("u").allowed for _ in range(6)] == [True] * 5 + [False]   # burst of 5
+    assert tb.try_acquire("u").retry_after == 1.0
+    clk.t = 2.5                                                                       # 2.5 tokens back
+    assert [tb.try_acquire("u").allowed for _ in range(3)] == [True, True, False]
+    assert tb.try_acquire("other").allowed                                            # keys are separate
+
+    clk.t = 0.0
+    fw = FixedWindow(limit=10, window_sec=60, clock=clk)
+    clk.t = 59.0
+    assert sum(fw.try_acquire("u").allowed for _ in range(10)) == 10
+    clk.t = 60.0
+    assert sum(fw.try_acquire("u").allowed for _ in range(10)) == 10   # 20 in 1 second: the flaw
+
+    clk.t = 0.0
+    swl = SlidingWindowLog(limit=10, window_sec=60, clock=clk)
+    clk.t = 59.0
+    assert sum(swl.try_acquire("u").allowed for _ in range(10)) == 10
+    clk.t = 60.0
+    d = swl.try_acquire("u")
+    assert not d.allowed and d.retry_after == 59.0                     # exact: no boundary burst
+
+    clk.t = 0.0
+    swc = SlidingWindowCounter(limit=10, window_sec=60, clock=clk)
+    clk.t = 30.0
+    assert sum(swc.try_acquire("u").allowed for _ in range(12)) == 10
+    clk.t = 75.0                                                       # 75% of prev window left: 7.5
+    assert sum(swc.try_acquire("u").allowed for _ in range(5)) == 2
+    d = swc.try_acquire("u")                                          # 7.5 + 2 used; full
+    assert not d.allowed and d.retry_after == 3.0                     # at 78 s: 10 x 0.7 + 2 + 1 = 10
+    clk.t = 75.0 + d.retry_after
+    assert swc.try_acquire("u").allowed                               # Retry-After is honest
+
+    clk.t = 0.0
+    tight = SlidingWindowCounter(limit=10, window_sec=60, clock=clk)
+    assert sum(tight.try_acquire("u").allowed for _ in range(10)) == 10   # all 10 in window [0, 60)
+    d = tight.try_acquire("u")
+    assert d.retry_after == 66.0                       # not 60: at 60 the old 10 still weigh 1.0
+    clk.t = 60.0
+    assert not tight.try_acquire("u").allowed          # the old formula's promise would fail here
+    clk.t = 66.0
+    assert tight.try_acquire("u").allowed
+    assert TokenBucket(5, 1, clock=clk).try_acquire("u", cost=6).retry_after == math.inf
+
+    # 32 threads x 100 calls against a frozen clock: exactly `capacity` succeed.
+    frozen = FakeClock(100.0)
+    shared = TokenBucket(capacity=50, refill_per_sec=10, clock=frozen)
+    ok = [0]
+    ok_lock = threading.Lock()
+
+    def hammer() -&gt; None:
+        n = sum(shared.try_acquire("tenant-1").allowed for _ in range(100))
+        with ok_lock:
+            ok[0] += n
+
+    threads = [threading.Thread(target=hammer) for _ in range(32)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert ok[0] == 50, ok[0]
+
+    frozen.t = 200.0
+    assert shared.evict_idle(idle_seconds=60) == 1
+    print("all checks passed")</code></pre>
+      </figure>
+      <p>Walking the token-bucket demo: capacity 5, refill 1 per second. Six calls at t = 0: five pass, the sixth is refused with retry_after 1.0. At t = 2.5 the bucket has 2.5 tokens: two calls pass, the third is refused. The sliding counter at t = 75: the previous window had 10, 75% of it still counts, 7.5; two more fit under 10, the third doesn't, with retry_after 3.0: at t = 78, 10 × 0.7 + 2 + 1 = 10. A cost bigger than the capacity gets retry_after = infinity, never a time that can't come true.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-45</span></p>
+      <ul>
+        <li><b>Why say this</b>Write the token bucket and its test first, end to end. Then each other algorithm is one class and two asserts.</li>
+        <li><b>Seniority signal</b><code>Generic[S]</code> for the state type, frozen Decision, input validation (cost must be positive).</li>
+        <li><b>If short on time</b>Token bucket plus fixed window, and describe the two sliding variants in words with the table above.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. CONCURRENCY ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">Striped locks, and going distributed</h2><span class="phase-time">min 45-52</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The race: two threads read 1 token, both take it, the bucket goes to −1. Every algorithm is a read-modify-write on its key's state, so it must run under a lock. The question is which lock.</p>
+      <ul>
+        <li><strong>One global lock</strong>: correct, but every request in the process queues on it.</li>
+        <li><strong>One lock per key</strong>: ideal contention, but a million lock objects, and creating them is itself a race.</li>
+        <li><strong>Lock striping</strong> (my pick): 64 locks; key k uses <code>locks[hash(k) % 64]</code>. Two hot keys rarely share a stripe, memory is fixed, and creation is free. It's how Java's old <code>ConcurrentHashMap</code> worked.</li>
+      </ul>
+      <p>Creating a key's state is the one place the shared dict changes, so <code>setdefault</code> runs under a separate map lock. Eviction snapshots the keys under that lock, then deletes each idle one under its stripe lock, so it never removes state another thread is using. The demo: 32 threads × 100 calls against a frozen clock and a bucket of 50; exactly 50 succeed.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Next requirement</th><th scope="col">What changes</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Limit shared by 20 servers</th><td>State moves to Redis: a token bucket as a Lua script (<code>HMGET</code> tokens and ts, refill, <code>HSET</code>, <code>PEXPIRE</code>) so read-modify-write is atomic on the server</td></tr>
+            <tr><th scope="row">Per-user and global limits together</th><td>A CompositeLimiter that asks both and refunds the first if the second refuses</td></tr>
+            <tr><th scope="row">Different limits per plan</th><td>A registry from (plan, endpoint) to a limiter instance, loaded from config</td></tr>
+            <tr><th scope="row">Wait instead of reject</th><td>A <code>acquire(key, timeout)</code> that sleeps <code>retry_after</code> and retries, outside the lock</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 45-52</span></p>
+      <ul>
+        <li><b>Why say this</b>Three locking options with the cost of each, then a pick: the strongest concurrency answer you can give in two minutes.</li>
+        <li><b>Seniority signal</b>The Lua-script version for Redis: atomic on the server, one round trip.</li>
+        <li><b>Common mistake</b>Relying on the GIL. <code>tokens -= 1</code> after a check is two steps; another thread can run in between.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 52-57</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Edge cases: a bucket idle for an hour still caps at capacity; a cost larger than the tokens left (exact retry_after); the exact boundary instant of a window; two quiet windows in a row for the counter; zero or negative cost.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_rate_limiter.py · <code>python3 -m unittest test_rate_limiter</code></figcaption>
+        <pre><code>import random
+import unittest
+
+from rate_limiter import (FakeClock, FixedWindow, SlidingWindowCounter, SlidingWindowLog,
+                          TokenBucket)
+
+
+class RateLimiterTest(unittest.TestCase):
+    def setUp(self) -&gt; None:
+        self.clk = FakeClock(1_000.0)
+
+    def test_bucket_never_exceeds_capacity_after_long_idle(self) -&gt; None:
+        tb = TokenBucket(3, 1, self.clk)
+        tb.try_acquire("k")
+        self.clk.t += 3_600
+        self.assertEqual(sum(tb.try_acquire("k").allowed for _ in range(10)), 3)
+
+    def test_cost_larger_than_tokens_is_refused_with_retry_after(self) -&gt; None:
+        tb = TokenBucket(10, 2, self.clk)
+        self.assertTrue(tb.try_acquire("k", cost=8).allowed)
+        d = tb.try_acquire("k", cost=5)
+        self.assertEqual((d.allowed, d.retry_after), (False, 1.5))
+
+    def test_fixed_window_resets_on_the_boundary(self) -&gt; None:
+        fw = FixedWindow(2, 10, self.clk)
+        self.assertEqual([fw.try_acquire("k").allowed for _ in range(3)], [True, True, False])
+        self.clk.t += 10
+        self.assertTrue(fw.try_acquire("k").allowed)
+
+    def test_log_is_exact_across_the_boundary(self) -&gt; None:
+        swl = SlidingWindowLog(3, 10, self.clk)
+        for _ in range(3):
+            swl.try_acquire("k")
+        self.clk.t += 9.999
+        self.assertFalse(swl.try_acquire("k").allowed)
+        self.clk.t += 0.001
+        self.assertTrue(swl.try_acquire("k").allowed)
+
+    def test_counter_forgets_after_two_quiet_windows(self) -&gt; None:
+        swc = SlidingWindowCounter(5, 10, self.clk)
+        for _ in range(5):
+            swc.try_acquire("k")
+        self.clk.t += 25
+        self.assertEqual(sum(swc.try_acquire("k").allowed for _ in range(6)), 5)
+
+    def test_counter_retry_after_is_never_early(self) -&gt; None:
+        rng = random.Random(7)
+        for _ in range(300):
+            clk = FakeClock(rng.uniform(0, 100))
+            swc = SlidingWindowCounter(10, 60, clk)
+            while True:
+                clk.t += rng.uniform(0, 8)
+                cost = rng.randint(1, 3)
+                d = swc.try_acquire("k", cost=cost)
+                if not d.allowed:
+                    break
+            clk.t += d.retry_after                    # come back exactly when told
+            self.assertTrue(swc.try_acquire("k", cost=cost).allowed)
+
+    def test_bad_arguments(self) -&gt; None:
+        with self.assertRaises(ValueError):
+            TokenBucket(0, 1, self.clk)
+        with self.assertRaises(ValueError):
+            TokenBucket(1, 1, self.clk).try_acquire("k", cost=0)
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 52-57</span></p>
+      <ul>
+        <li><b>Why say this</b>With a fake clock, a test of "after 59.999 s, refused; after 60 s, allowed" runs in microseconds.</li>
+        <li><b>Common mistake</b>A test that sleeps for the window length. A 60-second window means a one-minute test.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up</h2><span class="phase-time">min 57-60</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Four algorithms behind one interface, each a few lines of arithmetic, with locking and eviction written once in a template method. Refill is lazy, so there are no timers. 64 striped locks keep it thread-safe without a global lock, and the injected monotonic clock makes every test exact. For a shared limit across servers, the same token bucket runs as a Redis Lua script.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 57-60</span></p>
+      <ul>
+        <li><b>Why say this</b>Name the default you'd ship (token bucket) and why: bursts are usually fine and it's 180 bytes a key.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Token bucket or leaky bucket?</summary><div class="ans"><p>Token bucket limits the average rate and allows bursts up to the capacity; it's the usual choice for APIs. Leaky bucket as a queue releases requests at a constant rate, smoothing bursts into a steady stream: good in front of a fragile downstream. As a meter, leaky bucket is the mirror image of token bucket. nginx's <code>limit_req</code> is a leaky bucket.</p></div></details>
+    <details><summary>How accurate is the sliding-window counter?</summary><div class="ans"><p>It assumes the previous window's requests were spread evenly. If they all came at its end, the estimate undercounts and a burst can slightly exceed the limit. In practice the error is small and it costs three numbers instead of a log of timestamps, about 170 bytes against 3.8 KB per key at 100 a minute.</p></div></details>
+    <details><summary>Why lazy refill instead of a timer?</summary><div class="ans"><p>A timer per key costs a thread or a scheduler entry for every key, and most keys are idle. Lazy refill computes the tokens earned since the last call, in two arithmetic operations, only when the key is used. It's exact and costs nothing for idle keys.</p></div></details>
+    <details><summary>How would you make this distributed?</summary><div class="ans"><p>Move the per-key state to Redis and run the same arithmetic in a Lua script, so read-refill-take-write is atomic on the Redis server in one round trip, about half a millisecond in the same zone. Shard keys across a Redis cluster. If Redis is down, fail open for most endpoints and closed for expensive ones like login.</p></div></details>
+    <details><summary>Python has a GIL. Do you really need locks?</summary><div class="ans"><p>Yes. The GIL makes single bytecode operations atomic, not my check-then-decrement, which is several. A thread switch between reading the tokens and writing them gives the race. And with free-threaded Python builds there's no GIL at all.</p></div></details>
+    <details><summary>How do you stop the state map growing forever?</summary><div class="ans"><p><code>evict_idle</code> drops keys not touched for longer than the window plus a margin; a full bucket and an empty window are the same as no state, so eviction loses nothing. I'd run it every minute on a timer thread. An alternative is an LRU with a size cap, which bounds memory even under a flood of new keys, like a scan from many IPs.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"A background thread refills every bucket each second."</p><p class="yes">"Refill is lazy: on each call, tokens += elapsed × rate, capped at capacity. No timers."</p></li>
+    <li><p class="no">"I'll wrap the limiter in a lock."</p><p class="yes">"64 striped locks by key hash, so different users rarely contend and memory is fixed."</p></li>
+    <li><p class="no">"Fixed window is fine, it's simple."</p><p class="yes">"Fixed window lets through twice the limit across a boundary; if that matters, a sliding counter fixes it for three numbers per key."</p></li>
+    <li><p class="no">"I'll use time.time() and test with sleep."</p><p class="yes">"A monotonic clock, injected, so tests move time by assignment and never sleep."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>One interface, try_acquire(key, cost), returning allowed, remaining and retry_after for the 429 headers.</li>
+      <li>Token bucket by default: capacity is the burst, refill is the rate, and refill is computed lazily on each call.</li>
+      <li>Fixed window allows 2× at a boundary, the sliding log is exact at about 3.8 KB a key, and the sliding counter approximates it in three numbers.</li>
+      <li>A template-method base owns per-key state, 64 striped locks and idle eviction, so each algorithm is only arithmetic.</li>
+      <li>An injected monotonic clock makes tests exact; across servers the same bucket runs as a Redis Lua script.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="movie-booking-lld.html"><small>← Previous</small><span class="title">Design movie ticket booking (LLD)</span></a>
+  <a class="next" href="snake-ladder.html"><small>Next →</small><span class="title">Machine coding: snake and ladder / tic-tac-toe</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: base and decision
+  var base = box({ x: 290, y: 20, w: 300, name: 'RateLimiter[S]', kind: 'abstract', focal: true, fields: ['-states: dict[str, S]', '-locks: list[Lock]  (64 stripes)', '-clock: Callable[[], float]'], methods: ['+try_acquire(key, cost=1) Decision', '+evict_idle(idle_seconds) int', '#_new_state(now) S', '#_try(state, now, cost) Decision', '#_last_seen(state) float'], step: 1 });
+  var dec = box({ x: 650, y: 20, w: 210, name: 'Decision', stereo: '«value object»', fields: ['allowed: bool', 'remaining: int', 'retry_after: float'], step: 1 });
+  SD.relate(svg, base, dec, { kind: 'depend', from: 'right', ft: 49 / base.h, to: 'left', tt: 49 / dec.h, label: 'returns', step: 1 });
+  function sub(x, name, fields, method, step) {
+    var b = box({ x: x, y: 290, w: 200, name: name, fields: fields, methods: [method], step: step });
+    SD.relate(svg, b, base, { kind: 'inherit', from: 'top', via: [[x + 100, 254], [440, 254]], to: 'bottom', step: step });
+    return b;
+  }
+  // Step 2: token bucket
+  sub(20, 'TokenBucket', ['capacity: int', 'rate: float  (per s)', 'state: tokens, updated'], '#_try: refill, take', 2);
+  // Step 3: windows
+  sub(240, 'FixedWindow', ['limit: int', 'window: float', 'state: start, count'], '#_try: reset on new start', 3);
+  sub(460, 'SlidingWindowLog', ['limit: int', 'window: float', 'state: deque[float]'], '#_try: drop old, count', 3);
+  // Step 4: counter and clock
+  sub(680, 'SlidingWindowCounter', ['limit: int', 'window: float', 'state: start, prev, curr'], '#_try: prev·w + curr', 4);
+  var clock = box({ x: 20, y: 20, w: 210, name: 'Clock', stereo: '«callable»', fields: ['time.monotonic in prod', 'FakeClock in tests'], step: 4 });
+  SD.relate(svg, base, clock, { kind: 'assoc', from: 'left', ft: 49 / base.h, to: 'right', tt: 49 / clock.h, label: 'now()', step: 4 });
+})();
+</script>
+</body>
+</html>

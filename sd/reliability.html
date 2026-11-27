@@ -1,0 +1,696 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reliability patterns · System design</title>
+<meta name="description" content="Reliability patterns for system design interviews: timeouts, retries with backoff and jitter, circuit breakers, bulkheads, rate limiting, load shedding, observability and SLOs.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Reliability patterns</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · Fundamentals 10 of 10</p>
+  <h1>Reliability patterns: timeouts to SLOs</h1>
+  <p class="big-idea">Most outages are not a server dying; they are <em>a dependency getting slow</em>, and every caller waiting, retrying and piling up behind it. Reliability patterns exist to stop that wait from spreading.</p>
+  <div class="hero-meta"><span>Concept question · ≈ 10 min of talk</span><span>Level: mid to senior</span><span>Uses: <a href="scaling-basics.html">load balancing</a>, <a href="messaging.html">messaging</a>, <a href="rate-limiter.html">rate limiter</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">One of your downstream services gets slow, and a few minutes later your own service is falling over too. Why does that happen, and how do you design against it? Cover timeouts, retries, circuit breakers, bulkheads and rate limiting, and how you'd know the service is healthy.</p>
+    <p class="sd-q-meta">Asked as a standalone question and in phase 7 of every HLD round ("what breaks?"). Strong answers have numbers in every sentence.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you understand the mechanics of a cascading failure (queues, threads, retry storms), not just the pattern names?</li>
+      <li>Can you set real values: timeout from a percentile, backoff with jitter, a retry budget, breaker thresholds?</li>
+      <li>Do you define health from the user's view with SLIs and SLOs, and alert on error-budget burn?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar" aria-label="Talk time for this topic, about 10 minutes">
+  <span class="sd-label"><span>Talk time</span><span>≈ 10 min</span></span>
+  <ol>
+    <li style="--m:1.5"><a href="#p-answer"><span class="tb-n">1</span><span class="tb-name">The answer</span><span class="tb-min">1.5</span></a></li>
+    <li style="--m:4.5"><a href="#p-how"><span class="tb-n">2</span><span class="tb-name">How it works</span><span class="tb-min">4.5</span></a></li>
+    <li style="--m:2"><a href="#p-use"><span class="tb-n">3</span><span class="tb-name">In a design</span><span class="tb-min">2</span></a></li>
+    <li style="--m:1"><a href="#p-compare"><span class="tb-n">4</span><span class="tb-name">Compare</span><span class="tb-min">1</span></a></li>
+    <li style="--m:1"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">In code</span><span class="tb-min">1</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. THE ANSWER ===================== -->
+<section class="phase" id="p-answer" aria-labelledby="h-answer">
+  <div class="phase-head"><span class="phase-tag">1 · The answer</span><h2 id="h-answer">The crisp version</h2><span class="phase-time">≈ 1.5 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>It spreads because of <strong>Little's law</strong>: requests in flight = arrival rate × latency. At 1,000 requests a second and 50 ms, a service has 50 requests in flight. If a dependency slows to 5 seconds, that becomes 5,000. Threads, connections and memory run out, so <em>every</em> request fails, including the ones that never touch the slow dependency. Then clients retry and add load exactly when there's no capacity.</p>
+      <p>So I layer defences, each with a number:</p>
+      <ul>
+        <li><strong>Timeouts</strong> on every network call, set from the dependency's p99.9, with the deadline passed downstream.</li>
+        <li><strong>Retries</strong> only for idempotent calls, at most 2, with exponential backoff and full jitter, inside a retry budget of about 10% of traffic.</li>
+        <li>A <strong>circuit breaker</strong> that stops calling a failing dependency and fails fast to a fallback.</li>
+        <li><strong>Bulkheads</strong>: separate pools per dependency, so a slow one can only exhaust its own pool.</li>
+        <li><strong>Rate limiting and load shedding</strong> at the edge, so overload becomes fast 429s and 503s instead of slow everything.</li>
+      </ul>
+      <p>And I define "healthy" from the user's side: an <strong>SLI</strong> such as the fraction of requests served successfully under 300 ms, an <strong>SLO</strong> such as 99.9% over 30 days, and alerts on <span class="hl">how fast we're burning the error budget</span>.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Little's law explains the "why" in one line and makes every pattern that follows obvious.</li>
+        <li><b>Seniority signal</b>Retry budgets and burn-rate alerts. Both are what people who've been on call actually use.</li>
+        <li><b>Common mistake</b>"Add retries" as the first fix. Retries are load; without backoff and a budget they cause the outage.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. HOW IT WORKS ===================== -->
+<section class="phase" id="p-how" aria-labelledby="h-how">
+  <div class="phase-head"><span class="phase-tag">2 · How it works</span><h2 id="h-how">Building the defences, one layer at a time</h2><span class="phase-time">≈ 4.5 min</span></div>
+
+  <figure class="sd-fig" data-stepper id="defence" aria-labelledby="defence-title">
+    <p class="sd-fig-title" id="defence-title">A slow dependency, and the defences that contain it</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Reliability patterns diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 350" role="img" aria-label="A client calls an API gateway, which calls an order service that depends on payments, recommendations and a database. Step 1: payments slows from 50 milliseconds to 5 seconds and threads pile up. Step 2: the call to payments gets a 300 millisecond timeout and at most two retries with jitter. Step 3: a circuit breaker on the payments call opens and fails fast to a fallback. Step 4: the order service gets separate pools per dependency, so payments can only exhaust its own pool. Step 5: the gateway rate-limits each client with a token bucket and sheds low-priority traffic when overloaded.">
+      <g class="sd-client" transform="translate(16 144)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Client</text><text class="sd-ts" x="52" y="40">app · browser</text></g>
+      <g class="sd-lb" transform="translate(150 144)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">API gateway</text><text class="sd-ts" x="70" y="40">TLS · routing</text></g>
+      <g class="sd-svc" transform="translate(340 60)"><rect width="220" height="260" rx="8"/><text class="sd-t" x="110" y="22">Order service</text><text class="sd-ts" x="110" y="38">200 worker threads</text></g>
+      <g class="sd-svc fail" transform="translate(700 84)"><rect width="164" height="52" rx="6"/><text class="sd-t" x="82" y="23">Payments</text><text class="sd-ts" x="82" y="40">p99: 50 ms → 5 s</text></g>
+      <g class="sd-svc" transform="translate(700 164)"><rect width="164" height="52" rx="6"/><text class="sd-t" x="82" y="23">Recommendations</text><text class="sd-ts" x="82" y="40">optional</text></g>
+      <g class="sd-store" transform="translate(700 248)"><path d="M0 10 V58 A82 10 0 0 0 164 58 V10"/><ellipse cx="82" cy="10" rx="82" ry="10"/><text class="sd-t" x="82" y="38">Database</text><text class="sd-ts" x="82" y="54">healthy</text></g>
+      <path class="sd-arrow" d="M120 170 H150"/>
+      <path class="sd-arrow" d="M290 170 H340"/>
+      <path class="sd-arrow" d="M560 190 H700"/>
+      <path class="sd-arrow" d="M560 282 H700"/>
+      <g data-only="1,2">
+        <path class="sd-arrow bad" d="M560 110 H700"/>
+      </g>
+      <g data-only="1">
+        <text class="sd-ann" x="356" y="132">5,000 requests in flight:</text>
+        <text class="sd-ann" x="356" y="150">all 200 threads blocked</text>
+        <text class="sd-ann" x="356" y="168">on payments</text>
+      </g>
+      <g data-step="2">
+        <text class="sd-elabel start" x="570" y="146">timeout 300 ms</text>
+        <text class="sd-elabel start" x="570" y="160">≤ 2 retries, jitter</text>
+      </g>
+      <g data-step="3">
+        <path class="sd-arrow" d="M560 110 H600"/>
+        <g class="sd-svc focal" transform="translate(600 96)"><rect width="64" height="28" rx="5"/><text class="sd-ts" x="32" y="18">breaker</text></g>
+        <path class="sd-arrow bad" d="M664 110 H700"/>
+        <text class="sd-elabel start" x="570" y="84">open: fail fast</text>
+      </g>
+      <g data-step="4">
+        <g class="sd-cache" transform="translate(356 90)"><rect width="188" height="40" rx="5"/><text class="sd-t" x="94" y="18">payments pool</text><text class="sd-ts" x="94" y="32">20 slots</text></g>
+        <g class="sd-cache" transform="translate(356 170)"><rect width="188" height="40" rx="5"/><text class="sd-t" x="94" y="18">recs pool</text><text class="sd-ts" x="94" y="32">10 slots · fallback</text></g>
+        <g class="sd-cache" transform="translate(356 262)"><rect width="188" height="40" rx="5"/><text class="sd-t" x="94" y="18">DB pool</text><text class="sd-ts" x="94" y="32">50 connections</text></g>
+      </g>
+      <g data-step="5">
+        <text class="sd-ann" x="150" y="222">token bucket per client → 429</text>
+        <text class="sd-ann" x="150" y="240">overloaded: shed batch → 503</text>
+        <text class="sd-ann" x="150" y="258">deadline: 1 s, passed down</text>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="The failure"><b>The failure.</b> Payments slows from 50 ms to 5 s. By Little's law in-flight requests go up 100 ×; all 200 threads block on payments and even recommendations and database calls can't run.</li>
+      <li data-title="Timeouts and retries"><b>Timeouts and retries.</b> A 300 ms timeout caps how long a thread waits. Up to 2 retries with full jitter, only because the payment call carries an idempotency key.</li>
+      <li data-title="Circuit breaker"><b>Circuit breaker.</b> When 50% of recent calls fail, the breaker opens: calls fail in microseconds and the page shows "payment pending" instead of hanging. After 30 s one trial call tests recovery.</li>
+      <li data-title="Bulkheads"><b>Bulkheads.</b> Each dependency gets its own small pool. Payments can block at most 20 slots; the rest of the service keeps working.</li>
+      <li data-title="Edge protection"><b>Edge protection.</b> The gateway rate-limits per client, sheds low-priority traffic first when saturated, and sets a 1-second deadline that every hop subtracts from.</li>
+    </ol>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Timeouts and deadlines</h3>
+      <p>Every network call gets a <strong>connect timeout</strong> (short, around 100 ms inside a data centre) and a <strong>request timeout</strong> set from the dependency's real latency: if its p99.9 is 120 ms, I'd use about 250-300 ms. Too long and threads pile up; too short and we time out healthy requests. Better still is a <strong>deadline</strong>: the edge sets "this request must finish within 1 s", and each hop passes the remaining time down (gRPC does this natively), so nobody works on a request whose caller has already given up.</p>
+      <h3>Retries without a retry storm</h3>
+      <ul>
+        <li>Only retry what's safe: idempotent operations, or writes with an idempotency key. Retry timeouts, 503 and 429; never 400-class errors.</li>
+        <li><strong>Exponential backoff with full jitter</strong>: sleep a random time between 0 and min(cap, base × 2<sup>attempt</sup>). Without jitter, every client retries at the same instant and the recovering service gets synchronised waves.</li>
+        <li><strong>Few attempts, at one layer.</strong> If three layers each try 3 times, a failure deep down is multiplied 3 × 3 × 3 = 27 times. I retry at one layer, usually the one closest to the failing dependency.</li>
+        <li>A <strong>retry budget</strong>: retries may add at most about 10% to normal traffic (Envoy and Finagle support this). When the budget is spent, fail instead of retrying.</li>
+        <li>For latency, not errors: <strong>hedged requests</strong>. For idempotent reads, send a second copy if the first hasn't answered by the p95, and take whichever returns first. It costs about 5% more load and cuts the tail sharply.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Draw now</b>Three boxes in a chain with "×3" on each arrow, then "= 27 ×" circled. It makes the retry-storm point instantly.</li>
+        <li><b>Seniority signal</b>Timeout from a percentile, deadline propagation, retry budget, hedging.</li>
+        <li><b>Common mistake</b>Default client timeouts. Many HTTP clients default to no timeout or to 30-60 seconds.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="cb-title">
+    <p class="sd-fig-title" id="cb-title">Circuit breaker states</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Circuit breaker state diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 720 190" role="img" aria-label="Three states. Closed: calls flow and failures are counted; when the failure rate reaches 50 percent of the last 20 calls it moves to open. Open: calls fail immediately; after a 30 second cooldown it moves to half-open. Half-open: one trial call is allowed; success moves back to closed, failure moves back to open.">
+      <g class="sd-svc" transform="translate(24 64)"><rect width="160" height="56" rx="28"/><text class="sd-t" x="80" y="25">Closed</text><text class="sd-ts" x="80" y="42">calls flow, count fails</text></g>
+      <g class="sd-svc fail" transform="translate(280 64)"><rect width="160" height="56" rx="28"/><text class="sd-t" x="80" y="25">Open</text><text class="sd-ts" x="80" y="42">fail fast, fallback</text></g>
+      <g class="sd-svc focal" transform="translate(536 64)"><rect width="160" height="56" rx="28"/><text class="sd-t" x="80" y="25">Half-open</text><text class="sd-ts" x="80" y="42">one trial call</text></g>
+      <path class="sd-arrow" d="M184 84 H280"/>
+      <text class="sd-elabel mid" x="232" y="76">≥ 50% fail</text>
+      <path class="sd-arrow" d="M440 84 H536"/>
+      <text class="sd-elabel mid" x="488" y="76">after 30 s</text>
+      <path class="sd-arrow bad" d="M576 120 V148 H400 V120"/>
+      <text class="sd-elabel mid" x="488" y="142">trial fails</text>
+      <path class="sd-arrow" d="M656 120 V176 H104 V120"/>
+      <text class="sd-elabel mid" x="380" y="170">trial succeeds</text>
+    </svg>
+    </div>
+    <figcaption>Typical settings: a window of the last 20-100 calls, a minimum of 10 calls before judging, 50% failure (or slow-call) rate, 30-60 s open.</figcaption>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Rate limiting and load shedding</h3>
+      <p>A <strong>rate limiter</strong> protects us from any one client: a token bucket per API key, say 100 requests a second with bursts of 200, enforced at the gateway, with counters in Redis when there are many gateway nodes. It returns <strong>429</strong> with <code>Retry-After</code>. <strong>Load shedding</strong> protects us from total overload: when in-flight requests pass a concurrency limit, reject new ones immediately with 503, cheapest first, and drop low-priority traffic (batch jobs, prefetches) before user-facing requests. Adaptive limits, like Netflix's concurrency-limits library or Envoy's adaptive concurrency filter, find that limit automatically from latency, the way TCP congestion control does.</p>
+      <h3>Observability: knowing it's healthy</h3>
+      <p>For each service, the <strong>RED</strong> metrics: rate, errors, duration. For each resource, <strong>USE</strong>: utilisation, saturation, errors. Latency as <strong>histograms and percentiles</strong>, never averages, and never averaged across hosts. <strong>Structured logs</strong> with a trace ID, and <strong>distributed tracing</strong> with OpenTelemetry to find which hop is slow. For queues, consumer lag; for pools, active and waiting counts.</p>
+      <h3>SLIs, SLOs, error budgets</h3>
+      <p>An <strong>SLI</strong> is a ratio of good events to valid events, from the user's side: "checkout requests that return non-5xx within 300 ms". The <strong>SLO</strong> is the target, say 99.9% over 30 days. That leaves an <strong>error budget</strong> of 0.1%, about 43 minutes of full outage a month. When the budget is spent, we slow feature launches and fix reliability. The <strong>SLA</strong> is the contract with customers, with credits, and is always looser than the SLO. I alert on <strong>burn rate</strong>: page if we burn at 14.4 × the sustainable rate for an hour (2% of the monthly budget gone), confirmed over 5 minutes; open a ticket for slow burns.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>SLOs turn "is it reliable?" into a number the business agreed to.</li>
+        <li><b>Seniority signal</b>Burn-rate alerting with two windows, instead of "alert if error rate &gt; 1%".</li>
+        <li><b>Common mistake</b>An SLO of 100%, or alerting on CPU. Users feel latency and errors, not CPU.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. IN A DESIGN ===================== -->
+<section class="phase" id="p-use" aria-labelledby="h-use">
+  <div class="phase-head"><span class="phase-tag">3 · When I'd use it in a design</span><h2 id="h-use">The phase-7 checklist, with numbers</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>In an HLD round I walk the request path and say, per arrow: timeout, retries, fallback. Then the availability arithmetic, because it decides where redundancy goes:</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Assumptions: independent failures; 30-day month = 43,200 minutes.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Budget at 99.9%</td><td>0.001 × 43,200 min</td><td>43.2 min/month</td></tr>
+            <tr><td>Budget at 99.99%</td><td>0.0001 × 43,200 min</td><td>4.32 min/month</td></tr>
+            <tr><td>3 hard dependencies at 99.9% in series</td><td>0.999<sup>3</sup></td><td>≈ 99.7%</td></tr>
+            <tr><td>2 redundant copies at 99% each</td><td>1 - 0.01<sup>2</sup></td><td>99.99%</td></tr>
+            <tr class="total"><td>Page: burn rate 14.4 for 1 h</td><td>14.4 × 1 h ÷ 720 h</td><td>2% of budget</td></tr>
+            <tr><td>Page: burn rate 6 for 6 h</td><td>6 × 6 h ÷ 720 h</td><td>5% of budget</td></tr>
+            <tr><td>Ticket: burn rate 1 for 3 days</td><td>1 × 72 h ÷ 720 h</td><td>10% of budget</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>So a user-facing path can't depend on many things synchronously. I make dependencies <strong>soft</strong> wherever I can: recommendations have a cached fallback, analytics goes through a queue, and only payments and the database are on the critical path. Beyond the patterns, two structural tools: <strong>cell-based architecture</strong>, where each cell serves a slice of users with its own full stack, so a bad deploy or a poison request hits only one cell; and <strong>progressive delivery</strong>, canary at 1%, then 10%, with automatic rollback on SLO burn, because bad deploys are the most common cause of outages.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Series vs parallel availability tells the interviewer you size redundancy with numbers.</li>
+        <li><b>Draw now</b>Mark each arrow on the architecture with "300 ms · 2× · fallback" and circle the critical path.</li>
+        <li><b>Seniority signal</b>Cells and canaries: reliability through blast-radius control, not only per-call tricks.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. COMPARE ===================== -->
+<section class="phase" id="p-compare" aria-labelledby="h-compare">
+  <div class="phase-head"><span class="phase-tag">4 · Compare</span><h2 id="h-compare">Side by side</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Reliability patterns: what each protects against, a typical setting, and its cost.</caption>
+      <thead><tr><th scope="col">Pattern</th><th scope="col">Protects against</th><th scope="col">Typical setting</th><th scope="col">Cost or risk</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Timeout + deadline</th><td>Waiting forever on a slow call</td><td>≈ 2 × dependency p99.9; 1 s end-to-end</td><td>Too tight: false failures</td></tr>
+        <tr><th scope="row">Retry + backoff + jitter</th><td>Transient errors</td><td>≤ 2 retries, base 100 ms, cap 2 s, 10% budget</td><td><span class="mark bad">Load amplification</span> if unbounded</td></tr>
+        <tr><th scope="row">Hedged request</th><td>Tail latency</td><td>Second copy after p95</td><td>≈ 5% extra load; idempotent reads only</td></tr>
+        <tr class="pick"><th scope="row">Circuit breaker</th><td>Hammering a failing dependency</td><td>50% failures over 20 calls; open 30 s</td><td>Needs a fallback; flaps if tuned badly</td></tr>
+        <tr><th scope="row">Bulkhead</th><td>One dependency exhausting all threads</td><td>Pool or semaphore per dependency / tenant</td><td>Idle capacity in each pool</td></tr>
+        <tr><th scope="row">Rate limiting</th><td>One client overusing</td><td>Token bucket per key: 100/s, burst 200</td><td>Shared counter state at scale</td></tr>
+        <tr><th scope="row">Load shedding</th><td>Total overload</td><td>Concurrency limit; drop low priority first</td><td>Some users see 503s</td></tr>
+        <tr><th scope="row">Fallback / degradation</th><td>Optional feature down</td><td>Cached or default response</td><td>Stale or reduced experience</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="beat">
+    <div class="say">
+      <p>No single row is enough. A call path gets a timeout, a bounded retry, a breaker with a fallback and its own pool, and the edge adds rate limits and shedding.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Read the table as a checklist for each arrow on your architecture.</li>
+        <li><b>Seniority signal</b>Giving the setting and the risk of each pattern, not just its name.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. IN CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · In code</span><h2 id="h-code">Retry, breaker, bulkhead, token bucket, SLO maths</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Each primitive is small; the judgement is in the numbers. A fake clock makes the behaviour checkable: the retry never sleeps past its deadline, the breaker opens after 10 failures and closes after one good trial 30 seconds later, the bulkhead sheds the third concurrent call, and the token bucket allows a burst of 10, then 5 a second.</p>
+      <p class="stage">If asked to code, these two are the whole ask; the long file below adds the bulkhead, token bucket and SLO maths. (retry with full jitter (12 lines) and a 3-state breaker (about 25).)</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard: <code>retry_breaker.py</code> · runnable</figcaption>
+        <pre><code>import random
+import threading
+import time
+
+
+def retry(fn, attempts=3, base=0.1, cap=2.0, deadline=1.0):
+    """Capped exponential backoff with full jitter, inside one overall deadline."""
+    end = time.monotonic() + deadline
+    for n in range(attempts):
+        try:
+            return fn(timeout=end - time.monotonic())        # pass the time left down
+        except TimeoutError:
+            sleep = random.uniform(0, min(cap, base * 2 ** n))
+            if n == attempts - 1 or time.monotonic() + sleep &gt;= end:
+                raise
+            time.sleep(sleep)
+
+
+class CircuitOpen(Exception):
+    pass
+
+
+class Breaker:
+    """closed -&gt; open after 5 straight failures -&gt; after 30 s ONE probe decides."""
+
+    def __init__(self, threshold=5, cooldown=30.0):
+        self.threshold, self.cooldown = threshold, cooldown
+        self.state, self.fails, self.opened_at = "closed", 0, 0.0
+        self.lock = threading.Lock()
+
+    def call(self, fn):
+        with self.lock:
+            trial = self.state == "open" and time.monotonic() - self.opened_at &gt;= self.cooldown
+            if trial:
+                self.state = "probing"                       # only this caller gets through
+            elif self.state != "closed":
+                raise CircuitOpen()                          # open, or a probe in flight
+        try:
+            result = fn()
+        except Exception:
+            with self.lock:
+                self.fails += 1
+                if trial or self.fails &gt;= self.threshold:
+                    self.state, self.opened_at = "open", time.monotonic()
+            raise
+        with self.lock:
+            if trial or self.state == "closed":
+                self.state, self.fails = "closed", 0
+        return result
+
+
+if __name__ == "__main__":
+    b = Breaker(threshold=2, cooldown=0.0)
+    for _ in range(2):
+        try:
+            b.call(lambda: 1 / 0)
+        except ZeroDivisionError:
+            pass
+    assert b.state == "open" and b.call(lambda: "ok") == "ok" and b.state == "closed"
+    tries = []
+    def flaky(timeout):
+        tries.append(timeout)
+        if len(tries) &lt; 3:
+            raise TimeoutError
+        return "done"
+    assert retry(flaky, base=0.01) == "done" and all(t &lt;= 1.0 for t in tries)</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>resilience.py · runnable: <code>python3 resilience.py</code></figcaption>
+        <pre><code>"""Resilience primitives in one file: retry with capped exponential backoff + full jitter
+under a deadline, a circuit breaker, a bulkhead and a token bucket, plus SLO arithmetic.
+A fake clock makes every behaviour deterministic and testable."""
+from __future__ import annotations
+
+import random
+import threading
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Callable, TypeVar
+
+T = TypeVar("T")
+
+
+class FakeClock:
+    def __init__(self) -&gt; None:
+        self.t = 0.0
+
+    def now(self) -&gt; float:
+        return self.t
+
+    def sleep(self, s: float) -&gt; None:
+        self.t += s
+
+
+# ------------------------------------------------------------------ retry
+class Retryable(Exception):
+    """Timeouts, 503, 429: safe to retry IF the operation is idempotent."""
+
+
+def retry(fn: Callable[[float], T], *, clock: FakeClock, deadline_s: float, attempts: int = 3,
+          base_s: float = 0.1, cap_s: float = 2.0, rng: random.Random) -&gt; T:
+    """Full jitter: sleep = uniform(0, min(cap, base * 2^n)). Never sleep past the deadline.
+    fn receives the time left, so each attempt's timeout is min(its own timeout, remaining):
+    that is deadline propagation (send it on as a header, e.g. grpc-timeout)."""
+    end = clock.now() + deadline_s
+    for n in range(attempts):
+        try:
+            return fn(end - clock.now())
+        except Retryable:
+            if n == attempts - 1:
+                raise
+            delay = rng.uniform(0, min(cap_s, base_s * 2 ** n))
+            if clock.now() + delay &gt;= end:
+                raise                                 # no time left: fail fast, don't waste work
+            clock.sleep(delay)
+    raise AssertionError("unreachable")
+
+
+# ------------------------------------------------------------------ circuit breaker
+class State(Enum):
+    CLOSED = "closed"          # calls flow; failures counted
+    OPEN = "open"              # calls rejected immediately for cooldown_s
+    HALF_OPEN = "half_open"    # exactly one trial call decides; everyone else fails fast
+
+
+class CircuitOpen(Exception):
+    pass
+
+
+@dataclass
+class CircuitBreaker:
+    clock: FakeClock
+    window: int = 20                 # look at the last 20 calls
+    failure_rate: float = 0.5        # open at &gt;= 50% failures in the window
+    min_calls: int = 10              # but not before 10 calls
+    cooldown_s: float = 30.0
+    state: State = State.CLOSED
+    _results: list[bool] = field(default_factory=list)
+    _opened_at: float = 0.0
+    _trial_in_flight: bool = False
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def call(self, fn: Callable[[], T]) -&gt; T:
+        with self._lock:
+            if self.state is State.OPEN:
+                if self.clock.now() - self._opened_at &lt; self.cooldown_s:
+                    raise CircuitOpen("fail fast; serve a fallback")
+                self.state = State.HALF_OPEN
+            trial = self.state is State.HALF_OPEN
+            if trial:
+                if self._trial_in_flight:          # someone else is already probing
+                    raise CircuitOpen("trial in flight; fail fast")
+                self._trial_in_flight = True
+        try:
+            result = fn()
+        except Exception:
+            self._record(False, trial)
+            raise
+        self._record(True, trial)
+        return result
+
+    def _record(self, ok: bool, trial: bool) -&gt; None:
+        with self._lock:
+            if trial:                              # only the probe moves HALF_OPEN
+                self._trial_in_flight = False
+                self.state = State.CLOSED if ok else State.OPEN
+                self._opened_at = self.clock.now()
+                self._results.clear()
+                return
+            if self.state is not State.CLOSED:     # late result from before the trip
+                return
+            self._results = (self._results + [ok])[-self.window:]
+            fails = self._results.count(False)
+            if len(self._results) &gt;= self.min_calls and fails / len(self._results) &gt;= self.failure_rate:
+                self.state, self._opened_at = State.OPEN, self.clock.now()
+
+
+# ------------------------------------------------------------------ bulkhead
+class Bulkhead:
+    """At most `limit` concurrent calls to one dependency; the rest are rejected at once."""
+
+    def __init__(self, limit: int) -&gt; None:
+        self._sem = threading.BoundedSemaphore(limit)
+
+    def call(self, fn: Callable[[], T]) -&gt; T:
+        if not self._sem.acquire(blocking=False):
+            raise RuntimeError("bulkhead full: shed load")
+        try:
+            return fn()
+        finally:
+            self._sem.release()
+
+
+# ------------------------------------------------------------------ token bucket
+@dataclass
+class TokenBucket:
+    clock: FakeClock
+    rate: float                      # tokens added per second (sustained rate)
+    capacity: float                  # burst size
+    tokens: float = field(init=False, default=0.0)
+    last: float = field(init=False, default=0.0)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def __post_init__(self) -&gt; None:
+        self.tokens, self.last = self.capacity, self.clock.now()
+
+    def allow(self, cost: float = 1.0) -&gt; bool:
+        with self._lock:
+            now = self.clock.now()
+            self.tokens = min(self.capacity, self.tokens + (now - self.last) * self.rate)
+            self.last = now
+            if self.tokens &gt;= cost:
+                self.tokens -= cost
+                return True
+            return False             # caller returns 429 with Retry-After
+
+
+# ------------------------------------------------------------------ SLO arithmetic
+def error_budget_minutes(slo: float, days: int = 30) -&gt; float:
+    return (1 - slo) * days * 24 * 60
+
+
+def budget_used(burn_rate: float, hours: float, days: int = 30) -&gt; float:
+    """Fraction of the whole window's budget consumed by burning at `burn_rate` for `hours`."""
+    return burn_rate * hours / (days * 24)
+
+
+if __name__ == "__main__":
+    rng = random.Random(42)
+
+    # retry: fails twice, then succeeds; total sleep stays under the deadline
+    clock = FakeClock()
+    calls = iter([Retryable(), Retryable(), "ok"])
+
+    def flaky(timeout: float) -&gt; str:
+        assert 0 &lt; timeout &lt;= 1.0                           # each attempt gets the time left
+        r = next(calls)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    assert retry(flaky, clock=clock, deadline_s=1.0, rng=rng) == "ok"
+    assert 0 &lt;= clock.now() &lt;= 0.1 + 0.2                    # at most base + 2*base of sleep
+    jitter = [rng.uniform(0, min(2.0, 0.1 * 2 ** 3)) for _ in range(1000)]
+    assert 0 &lt;= min(jitter) &lt; 0.05 and 0.75 &lt; max(jitter) &lt;= 0.8   # spread over [0, 0.8]
+
+    # circuit breaker: 10 failures open it; it fails fast; after 30 s one success closes it
+    cb = CircuitBreaker(clock)
+
+    def down() -&gt; None:
+        raise TimeoutError
+
+    for _ in range(10):
+        try:
+            cb.call(down)
+        except TimeoutError:
+            pass
+    assert cb.state is State.OPEN
+    try:
+        cb.call(lambda: "never runs")
+        raise AssertionError("should fail fast")
+    except CircuitOpen:
+        pass
+    clock.sleep(30)
+    assert cb.call(lambda: "recovered") == "recovered" and cb.state is State.CLOSED
+
+    # half-open under load: 8 concurrent callers, only ONE reaches the dependency
+    for _ in range(10):
+        try:
+            cb.call(down)
+        except TimeoutError:
+            pass
+    assert cb.state is State.OPEN
+    clock.sleep(31)
+    probe_started, release, reached = threading.Event(), threading.Event(), []
+    outcomes: list[str] = []
+
+    def probe() -&gt; str:
+        reached.append(1)
+        probe_started.set()
+        release.wait()
+        return "up"
+
+    def caller() -&gt; None:
+        try:
+            outcomes.append(cb.call(probe))
+        except CircuitOpen:
+            outcomes.append("rejected")
+
+    first = threading.Thread(target=caller)
+    first.start()
+    probe_started.wait()                                   # the trial is now in flight
+    others = [threading.Thread(target=caller) for _ in range(7)]
+    for t in others:
+        t.start()
+    for t in others:
+        t.join()
+    release.set()
+    first.join()
+    assert len(reached) == 1 and outcomes.count("rejected") == 7 and "up" in outcomes
+    assert cb.state is State.CLOSED
+
+    # bulkhead: 2 slots; a third concurrent call is rejected immediately
+    bh, gate, started = Bulkhead(2), threading.Event(), threading.Barrier(3)
+
+    def slow() -&gt; None:
+        started.wait()
+        gate.wait()
+
+    ts = [threading.Thread(target=bh.call, args=(slow,)) for _ in range(2)]
+    for t in ts:
+        t.start()
+    started.wait()
+    try:
+        bh.call(lambda: None)
+        raise AssertionError("third call should be shed")
+    except RuntimeError:
+        pass
+    gate.set()
+    for t in ts:
+        t.join()
+
+    # token bucket: burst of 10, then 5 per second
+    tb_clock = FakeClock()
+    tb = TokenBucket(tb_clock, rate=5, capacity=10)
+    assert sum(tb.allow() for _ in range(15)) == 10
+    tb_clock.sleep(1.0)
+    assert sum(tb.allow() for _ in range(15)) == 5
+
+    # SLO maths
+    assert round(error_budget_minutes(0.999), 1) == 43.2
+    assert round(error_budget_minutes(0.9999), 2) == 4.32
+    assert round(budget_used(14.4, 1), 3) == 0.02           # page: 2% of budget in 1 hour
+    assert round(budget_used(6, 6), 3) == 0.05              # page: 5% in 6 hours
+    print("retry, breaker, bulkhead, token bucket, SLO maths: ok")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>"Full jitter" is one line: <code>uniform(0, min(cap, base * 2**n))</code>. Writing it from memory is a good signal.</li>
+        <li><b>Also mention</b>In production use a library (Resilience4j, Polly, Envoy policies) rather than hand-rolling; the point is knowing the settings.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>The service recovered, but it crashes again every time it comes back. Why?</summary><div class="ans"><p>A thundering herd: all the queued and retrying clients hit it at once when it returns, along with cold caches. Fixes: jittered backoff on clients, a circuit breaker that lets traffic back gradually through half-open trials, load shedding on the service so it serves what it can and rejects the rest fast, and warming caches before taking full traffic.</p></div></details>
+    <details><summary>Where should retries live: client, gateway or service?</summary><div class="ans"><p>At one layer only, usually the caller closest to the failing dependency, because it knows whether the operation is idempotent and has the most context. Outer layers should not retry the same failure. A retry budget at each layer caps the damage if someone gets it wrong.</p></div></details>
+    <details><summary>What's a good fallback when payments is down?</summary><div class="ans"><p>Accept the order as "payment pending", reserve the stock with a TTL, and finish the charge asynchronously from a queue when payments recovers, telling the user by email. For some businesses it's better to fail clearly. Either way the decision is a product one; my job is to make both possible and fast.</p></div></details>
+    <details><summary>Why not measure availability as uptime of the servers?</summary><div class="ans"><p>Because users don't experience servers. A server can be up and returning errors, or up and taking 10 seconds. Request-based SLIs, the share of good requests among valid ones, measured at the load balancer or the client, capture what users see, and they weight busy hours correctly.</p></div></details>
+    <details><summary>How do you test that these defences actually work?</summary><div class="ans"><p>Fault injection: add latency or errors to one dependency in staging, then carefully in production for a small share of traffic, and check that the breaker opens, the fallback serves and the SLO holds. Regular game days for zone loss. Load tests to find the real concurrency limit before the shedder is set.</p></div></details>
+    <details><summary>Token bucket or sliding window for rate limiting?</summary><div class="ans"><p>A token bucket allows controlled bursts and is O(1) per request with two numbers per key, so it's my default. A sliding-window counter is smoother at window edges and good for "N per minute" quotas. Fixed windows are simplest but allow double bursts at the boundary. At scale either lives in Redis with a Lua script so the check-and-decrement is atomic.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We'll add retries for reliability."</p><p class="yes">"At most 2 retries with full jitter, only on idempotent calls, within a 10% retry budget, at one layer."</p></li>
+    <li><p class="no">"Set a timeout of 30 seconds."</p><p class="yes">"Payments' p99.9 is 120 ms, so a 300 ms timeout, inside a 1-second deadline set at the edge."</p></li>
+    <li><p class="no">"Use a circuit breaker."</p><p class="yes">"A breaker per dependency: opens at 50% failures over 20 calls, fails fast to 'payment pending', probes after 30 seconds."</p></li>
+    <li><p class="no">"We need 99.99% uptime."</p><p class="yes">"Checkout SLO: 99.9% of requests succeed within 300 ms over 30 days, 43 minutes of budget; page at 14.4 × burn for an hour."</p></li>
+    <li><p class="no">"Monitor CPU and memory."</p><p class="yes">"RED metrics per service with p99 from histograms, consumer lag, pool saturation, and traces for the slow hop."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Slow dependencies cascade because in-flight requests equal rate times latency: 50 ms to 5 s is 100 times more threads.</li>
+      <li>Every call gets a timeout from the dependency's p99.9 and a propagated deadline.</li>
+      <li>Retries are few, jittered, budgeted at about 10%, idempotent and at one layer, or 3 layers turn one failure into 27.</li>
+      <li>Circuit breakers fail fast to a fallback, bulkheads cap each dependency's share, and the edge rate-limits and sheds load.</li>
+      <li>Health is an SLO on user-facing SLIs, 99.9% is 43 minutes a month, and alerts fire on error-budget burn rate.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="distributed-transactions.html"><small>← Previous</small><span class="title">Distributed transactions</span></a>
+  <a class="next" href="url-shortener.html"><small>Next →</small><span class="title">Design a URL shortener</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

@@ -1,0 +1,755 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Payment system · System design</title>
+<meta name="description" content="Design a payment system, answered as you would say it in a 45-minute system design interview: idempotency keys, the payment state machine, a double-entry ledger, PSP integration with webhooks, and daily reconciliation.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Payment system</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · HLD question 13 of 16</p>
+  <h1>Design a payment system</h1>
+  <p class="big-idea">Low traffic, zero tolerance: every request must be <em>safe to retry (idempotency keys)</em>, every cent must be <em>recorded twice and sum to zero (double-entry ledger)</em>, and every day we <em>prove it against the bank's records (reconciliation)</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: senior</span><span>Uses: <a href="distributed-transactions.html">idempotency and sagas</a>, <a href="messaging.html">outbox</a>, <a href="reliability.html">retries</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design the payment system for a large online marketplace: customers pay by card at checkout, we take a fee, and sellers get paid out.</p>
+    <p class="sd-q-meta">The trap is drawing a "call Stripe" box. The interviewer wants correctness under retries, timeouts and partial failure.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you make every step idempotent, and know what to do when an external call times out with an unknown result?</li>
+      <li>Can you model money correctly: integer minor units, a double-entry, append-only ledger, no balance updated in place?</li>
+      <li>Do you reconcile with the outside world, instead of assuming your records are right?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before I draw anything, let me clarify what "payment system" covers here. I'll assume we integrate with external payment service providers (PSPs) for card processing, and we don't store raw card numbers ourselves.</p>
+      <ul class="req">
+        <li><b>F1</b> Charge a customer at checkout (authorise and capture), including 3-D Secure when the bank asks for it.</li>
+        <li><b>F2</b> Refunds, full or partial.</li>
+        <li><b>F3</b> Record who owes what: customer paid, our fee, the seller's share. Pay sellers out daily.</li>
+        <li><b>F4</b> Reconcile daily with each PSP's settlement report.</li>
+        <li class="out"><b>—</b> Out of scope: building a card network or acquiring bank, currency exchange, tax, invoicing UI.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> Correctness: <span class="hl">never charge twice, never lose a payment</span>; every cent traceable.</li>
+        <li><b>N2</b> Scale: <strong>50 million payments a day</strong>, peaks of 5× during sales.</li>
+        <li><b>N3</b> Latency: checkout p99 under about <strong>2 seconds</strong>, mostly the PSP's time.</li>
+        <li><b>N4</b> Availability <strong>99.99%</strong> for taking payments; payouts and reports can lag.</li>
+        <li><b>N5</b> Compliance: PCI DSS scope kept small through tokenisation; an immutable audit trail kept 7 years.</li>
+      </ul>
+          <p class="stage">Five terms, in case payments are new to you:</p>
+      <dl class="sd-kv">
+        <dt>PSP</dt><dd>Payment service provider (the card processor we call): it talks to the card networks for us.</dd>
+        <dt>Acquirer</dt><dd>The bank on the merchant's side that receives card payments; the PSP usually works with it for us.</dd>
+        <dt>Authorise / capture</dt><dd>Authorise reserves the money on the card; capture actually takes it, often later, when the order ships.</dd>
+        <dt>Settlement file</dt><dd>The PSP's daily report of what it really paid out, net of fees; we reconcile our ledger against it.</dd>
+        <dt>PCI scope</dt><dd>Systems that touch raw card numbers must meet the PCI DSS rules; we keep cards out of our systems with PSP tokens.</dd>
+      </dl>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+  <ul>
+    <li><b>Why say this</b>Saying "we don't store card numbers" shrinks PCI scope and shows you know the real constraint.</li>
+    <li><b>Draw now</b>Requirements; underline "never charge twice, never lose a payment".</li>
+    <li><b>Seniority signal</b>Including reconciliation as a functional requirement, not an afterthought.</li>
+    <li><b>Common mistake</b>Treating availability and latency as the main concerns. Correctness is.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The numbers are small by internet standards, which is good news: I can choose correctness over throughput everywhere.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Assumptions: peak = 5 × average. About 6 ledger postings per payment (authorise, capture with fee split, payout). ≈ 200 B per posting, ≈ 300 B per idempotency record kept 24 h. Average basket 40 in the settlement currency.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Payments, average</td><td>50 M ÷ 86,400 s</td><td>≈ 580 /s</td></tr>
+            <tr><td>Payments, peak</td><td>579 × 5</td><td>≈ 2,900 /s</td></tr>
+            <tr><td>Ledger postings</td><td>50 M × 6</td><td>300 M /day</td></tr>
+            <tr><td>Ledger growth</td><td>300 M × 200 B</td><td>60 GB/day ≈ 22 TB/year</td></tr>
+            <tr class="total"><td>Ledger, 7-year retention</td><td>21.9 TB × 7</td><td>≈ 153 TB</td></tr>
+            <tr><td>Idempotency store</td><td>50 M × 300 B</td><td>≈ 15 GB (24 h window)</td></tr>
+            <tr><td>Money moved</td><td>50 M × 40</td><td>≈ 2 B per day</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>So: 2,900 transactions a second at peak fits a well-run relational database with sharding by merchant if needed. The ledger is the one store that only grows, about 22 TB a year, so it gets partitioned by month and old partitions move to cheaper storage. And at 2 billion a day, even a 0.01% error rate is 5,000 wrong payments a day, which is why reconciliation is a requirement.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+  <ul>
+    <li><b>Why say this</b>Low QPS lets you justify ACID databases and synchronous writes without apology.</li>
+    <li><b>Draw now</b>Small table. Write "0.01% = 5,000/day" next to it.</li>
+    <li><b>Seniority signal</b>Translating an error rate into a daily count of angry customers.</li>
+    <li><b>Common mistake</b>Reaching for Cassandra or eventual consistency for money "because scale".</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The API contract</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Every state-changing call takes an <strong>Idempotency-Key</strong>. The rule: the same key with the same body always returns the same result; the same key with a different body is an error. I store the key with a hash of the request and the final response.</p>
+<figure class="sd-code" data-lang="http">
+  <figcaption>Payments API, refunds, and the inbound PSP webhook</figcaption>
+  <pre><code>POST /v1/payments                                   // merchant server -&gt; us; never the browser directly
+Authorization: Bearer sk_live_…
+Idempotency-Key: ord_88213-attempt                  // same key + same body = same result, forever (24 h+)
+{ "amount": 10000, "currency": "EUR", "customer_id": "c9",
+  "payment_method": "pm_card_tok_51", "capture": "automatic", "metadata": { "order_id": "88213" } }
+
+HTTP/1.1 201 Created
+{ "payment_id": "pay_6f1c09ab2e", "status": "SUCCEEDED", "amount": 10000, "fee": 290 }
+HTTP/1.1 202 Accepted                               // 3-D Secure or a slow PSP: finish async
+{ "payment_id": "pay_6f1c09ab2e", "status": "REQUIRES_ACTION", "next_action": { "redirect_url": "…" } }
+HTTP/1.1 409 Conflict                               // same key still in flight: retry later
+HTTP/1.1 422 Unprocessable Entity                   // same key, different body: client bug
+
+POST /v1/payments/pay_6f1c09ab2e/refunds
+Idempotency-Key: refund-88213-1
+{ "amount": 2500 }
+
+POST /internal/psp-webhooks/acme                    // PSP -&gt; us: signed, retried, possibly out of order
+X-Signature: t=1764300000,v1=5b7e…
+{ "event_id": "evt_19", "type": "charge.succeeded", "psp_reference": "psp_001", "amount": 10000 }</code></pre>
+</figure>
+      <p>Amounts are <strong>integers in minor units</strong> (cents), never floats. The card number never touches our servers: the browser sends it to the PSP's hosted field and we get back a token, <code>pm_card_tok_51</code>. That keeps us in the smallest PCI scope.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+  <ul>
+    <li><b>Why say this</b>Idempotency keys and minor units are table stakes; saying them in the first minute of the API sets the tone.</li>
+    <li><b>Draw now</b>POST /payments with the Idempotency-Key header circled.</li>
+    <li><b>Seniority signal</b>409 for in-flight duplicates and 422 for key reuse with a different body.</li>
+    <li><b>Common mistake</b><code>"amount": 100.10</code> as a float, or relying on "the client won't retry".</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Schema and the choice of store</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Three tables carry the design. <strong>Payments</strong>: one row per intent, a state machine with a version column. <strong>Ledger postings</strong>: append-only, double-entry. <strong>Webhook events</strong>: dedupe for inbound events. All in Postgres with synchronous replication, because I need transactions across them.</p>
+<figure class="sd-code" data-lang="sql">
+  <figcaption>Schema: payment state machine, append-only ledger, webhook dedupe</figcaption>
+  <pre><code>CREATE TABLE payments (                    -- the state machine, one row per payment intent
+  payment_id     VARCHAR(20) PRIMARY KEY,
+  merchant_id    BIGINT      NOT NULL,
+  amount_minor   BIGINT      NOT NULL CHECK (amount_minor &gt; 0),
+  currency       CHAR(3)     NOT NULL,
+  status         VARCHAR(20) NOT NULL,     -- CREATED -&gt; AUTHORIZED -&gt; CAPTURED -&gt; (REFUNDED)
+                                           --          \-&gt; FAILED | REQUIRES_ACTION | UNKNOWN
+  psp            VARCHAR(16),
+  psp_reference  VARCHAR(64) UNIQUE,       -- the join key for webhooks and reconciliation
+  version        INT         NOT NULL,     -- transitions are UPDATE ... WHERE version = :v
+  created_at     TIMESTAMP   NOT NULL
+);
+
+CREATE TABLE ledger_postings (             -- append-only, immutable; corrections are new entries
+  posting_id   BIGSERIAL   PRIMARY KEY,
+  txn_id       UUID        NOT NULL,       -- all legs of one entry share it; legs sum to 0
+  account      VARCHAR(64) NOT NULL,       -- merchant:123, psp_receivable:acme, revenue:fees ...
+  amount_minor BIGINT      NOT NULL,       -- debit &gt; 0, credit &lt; 0
+  currency     CHAR(3)     NOT NULL,
+  payment_id   VARCHAR(20),
+  posted_at    TIMESTAMP   NOT NULL
+);
+CREATE INDEX postings_by_account ON ledger_postings (account, posted_at);
+
+CREATE TABLE webhook_events (              -- dedupe inbound events: PSPs deliver at least once
+  psp       VARCHAR(16) NOT NULL,
+  event_id  VARCHAR(64) NOT NULL,
+  received  TIMESTAMP   NOT NULL,
+  PRIMARY KEY (psp, event_id)
+);</code></pre>
+</figure>
+      <p>Why <strong>double-entry</strong>? Each business event is a set of postings that sum to zero: a capture of 100.00 debits "PSP receivable" by 100.00, credits the seller by 97.10 and credits our fee revenue by 2.90. Money can't appear or vanish; if the whole ledger doesn't sum to zero, we have a bug, and we know at once. Balances are <strong>sums over postings</strong>, cached in a projection, never a number we update in place. Mistakes are fixed with a new reversing entry, never by editing history.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+  <ul>
+    <li><b>Why say this</b>Double-entry is what separates a payments engineer from a CRUD engineer.</li>
+    <li><b>Draw now</b>A T-account: three legs, +100.00 / −97.10 / −2.90, "sum = 0".</li>
+    <li><b>Seniority signal</b>Immutable postings, balances as projections, reversals instead of edits.</li>
+    <li><b>Common mistake</b><code>UPDATE accounts SET balance = balance - 100</code> as the only record of money.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>I'll draw the synchronous charge path first, then the asynchronous parts that make it correct: webhooks, the ledger and reconciliation.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Payment system: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 456" role="img" aria-label="Checkout calls the payment API, which records the payment intent and idempotency key in the payment database, scores it with a risk service, and hands it to a payment executor that authorises and captures through an external PSP. The PSP sends signed webhooks to a webhook handler, which updates the executor's state machine. Payment state changes go through an outbox to Kafka and into a double-entry ledger service. A reconciliation job compares the PSP's daily settlement file with the ledger.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 176)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Checkout</text><text class="sd-ts" x="52" y="40">merchant server</text></g>
+        <g class="sd-lb" transform="translate(160 176)"><rect width="128" height="52" rx="6"/><text class="sd-t" x="64" y="23">Payment API</text><text class="sd-ts" x="64" y="40">auth · idem keys</text></g>
+        <g class="sd-store" transform="translate(160 300)"><path d="M0 12 V84 A64 12 0 0 0 128 84 V12"/><ellipse cx="64" cy="12" rx="64" ry="12"/><text class="sd-t" x="64" y="50">Payment DB</text><text class="sd-ts" x="64" y="66">Postgres · sync rep</text></g>
+        <path class="sd-arrow" d="M120 202 H160"/>
+        <path class="sd-arrow" d="M224 228 V300"/>
+        <text class="sd-elabel start" x="232" y="268">intent + key</text>
+        <g class="sd-num" transform="translate(140 190)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(212 264)"><circle r="9"/><text>2</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-svc" transform="translate(352 64)"><rect width="128" height="48" rx="6"/><text class="sd-t" x="64" y="21">Risk service</text><text class="sd-ts" x="64" y="37">score &lt; 100 ms</text></g>
+        <g class="sd-svc focal" transform="translate(352 176)"><rect width="136" height="52" rx="6"/><text class="sd-t" x="68" y="23">Payment executor</text><text class="sd-ts" x="68" y="40">state machine</text></g>
+        <path class="sd-arrow" d="M256 176 V88 H352"/>
+        <path class="sd-arrow focal" d="M288 202 H352"/>
+        <g class="sd-num" transform="translate(304 88)"><circle r="9"/><text>3</text></g>
+        <g class="sd-num" transform="translate(320 190)"><circle r="9"/><text>4</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-ext" transform="translate(744 176)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">PSP</text><text class="sd-ts" x="60" y="40">acquirer · networks</text></g>
+        <path class="sd-arrow focal" d="M488 202 H744"/>
+        <text class="sd-elabel mid" x="616" y="194">authorise · capture (idem key)</text>
+        <g class="sd-num" transform="translate(616 216)"><circle r="9"/><text>5</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-svc" transform="translate(552 64)"><rect width="128" height="48" rx="6"/><text class="sd-t" x="64" y="21">Webhook handler</text><text class="sd-ts" x="64" y="37">verify · dedupe</text></g>
+        <path class="sd-arrow async" d="M804 176 V88 H680"/>
+        <text class="sd-elabel end" x="796" y="138">signed event</text>
+        <path class="sd-arrow" d="M600 112 V150 H452 V176"/>
+        <text class="sd-elabel mid" x="528" y="144">advance state</text>
+        <g class="sd-num" transform="translate(744 88)"><circle r="9"/><text>6</text></g>
+      </g>
+      <g data-step="5">
+        <g class="sd-queue" transform="translate(352 392)"><rect width="136" height="44" rx="6"/><line x1="108" y1="8" x2="108" y2="36"/><line x1="118" y1="8" x2="118" y2="36"/><line x1="128" y1="8" x2="128" y2="36"/><text class="sd-t" x="52" y="20">Kafka</text><text class="sd-ts" x="52" y="35">payment events</text></g>
+        <g class="sd-svc" transform="translate(552 392)"><rect width="136" height="44" rx="6"/><text class="sd-t" x="68" y="20">Ledger service</text><text class="sd-ts" x="68" y="35">double-entry · append</text></g>
+        <g class="sd-svc" transform="translate(744 296)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Reconciliation</text><text class="sd-ts" x="60" y="40">daily · per PSP</text></g>
+        <path class="sd-arrow async" d="M224 396 V414 H352"/>
+        <text class="sd-elabel mid" x="290" y="406">outbox</text>
+        <path class="sd-arrow async" d="M488 414 H552"/>
+        <path class="sd-arrow async" d="M804 228 V296"/>
+        <text class="sd-elabel end" x="796" y="266">settlement file</text>
+        <path class="sd-arrow" d="M744 322 H620 V392"/>
+        <text class="sd-elabel mid" x="680" y="316">compare</text>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="API and intent"><b>API and intent.</b> (1) The merchant's server calls the payment API with an idempotency key. (2) Before doing anything else, the API stores the payment intent and claims the key in Postgres.</li>
+      <li data-title="Risk and executor"><b>Risk and executor.</b> (3) A risk service scores the payment (velocity, device, amount) in under 100 ms. (4) The executor owns the payment's state machine: CREATED, AUTHORIZED, CAPTURED, FAILED, UNKNOWN.</li>
+      <li data-title="PSP call"><b>PSP call.</b> (5) The executor calls the PSP with an idempotency key derived from ours, so our retries can't double-charge at the PSP either. It records the PSP reference on the payment row.</li>
+      <li data-title="Webhooks"><b>Webhooks.</b> (6) The PSP reports final outcomes (3-D Secure done, capture settled, chargebacks) by signed webhooks, delivered at least once and maybe out of order. The handler verifies the signature, dedupes by event id and advances the state machine only forward.</li>
+      <li data-title="Ledger and reconciliation"><b>Ledger and reconciliation.</b> Every state change writes an outbox row in the same transaction; a relay publishes it to Kafka and the ledger service turns it into balanced postings. Each day the reconciliation job matches the PSP's settlement file against the ledger.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async</li><li><i class="focal"></i>charge path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>The synchronous path is 1 to 5, and its latency is dominated by the PSP, typically 300 ms to 1.5 s. Everything after the PSP's answer that isn't needed to reply to checkout is <strong>asynchronous but durable</strong>: the outbox row commits with the state change, so the ledger can lag by seconds but can never miss an event.</p>
+      <p class="stage">I point at the PSP box.</p>
+      <p>In production I'd have at least two PSPs behind the executor, with routing by card type, country and cost, and failover when one degrades. That's also why the PSP reference lives on our payment row: our id is primary, theirs is a foreign key.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+  <ul>
+    <li><b>Why say this</b>Distinguishing "async but durable" (outbox) from "async and lossy" is the key architectural point.</li>
+    <li><b>Draw now</b>Build in the stepper's order; number the sync path 1-5, webhook 6.</li>
+    <li><b>Seniority signal</b>Multiple PSPs with routing and failover; our id as the primary key, not theirs.</li>
+    <li><b>Common mistake</b>Updating the ledger directly from the API handler, outside the transaction that changed the payment.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The hard parts are <strong>idempotency and unknown outcomes</strong>, <strong>the ledger</strong>, and <strong>reconciliation</strong>. I'll start with idempotency, because a payment system without it double-charges on the first network blip.</p>
+      <h3>Deep dive A: idempotency and the unknown outcome</h3>
+      <p>Every hop can retry: the browser, the merchant server, our API, our executor. So every hop needs a key. My protocol:</p>
+      <ol>
+        <li><strong>Claim the key</strong> with an insert on a unique (merchant, key) constraint, storing a hash of the request. A second caller with the same key sees the row: if a response is stored, replay it; if not, return 409 "in progress".</li>
+        <li><strong>Call the PSP</strong> with a derived key, so if we crash and retry, the PSP also dedupes.</li>
+        <li><strong>Store the state change, the stored response and an outbox event in one transaction</strong>, then reply. The ledger service applies the event from the outbox seconds later, idempotently by event id.</li>
+      </ol>
+<figure class="sd-code" data-lang="python" data-collapse="40">
+  <figcaption>ledger.py · runnable: <code>python3 ledger.py</code> (retries replay, key reuse fails, 20 concurrent retries charge once, the ledger is fed from the outbox and sums to zero)</figcaption>
+  <pre><code>"""Idempotent payment API, an outbox, and a double-entry ledger fed from it
+(SQLite standing in for Postgres; in production the ledger is its own service and DB)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import tempfile
+import threading
+import uuid
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE idempotency_keys (
+  merchant_id  TEXT NOT NULL,
+  key          TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  response     TEXT,                      -- NULL while the first attempt is still running
+  PRIMARY KEY (merchant_id, key)
+);
+CREATE TABLE outbox (                     -- written in the SAME transaction as the state change
+  event_id TEXT PRIMARY KEY,
+  payload  TEXT NOT NULL,
+  sent     INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE journal (                    -- ledger side: one row per business event
+  txn_id   TEXT PRIMARY KEY,              -- = outbox event_id, so a replayed event is a no-op
+  kind     TEXT NOT NULL,
+  ref      TEXT NOT NULL
+);
+CREATE TABLE postings (                   -- append-only; never UPDATE or DELETE
+  txn_id   TEXT    NOT NULL REFERENCES journal,
+  account  TEXT    NOT NULL,
+  amount   INTEGER NOT NULL               -- minor units; debit &gt; 0, credit &lt; 0
+);
+"""
+
+
+class InProgress(Exception):
+    """Same key, first attempt not finished: client should retry later (HTTP 409)."""
+
+
+class KeyReuse(Exception):
+    """Same key with a different body: a client bug (HTTP 422)."""
+
+
+class Ledger:
+    def __init__(self, path: str) -&gt; None:
+        self.path = path
+        with self._conn() as c:
+            c.executescript(SCHEMA)
+
+    def _conn(self) -&gt; sqlite3.Connection:
+        c = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        c.execute("PRAGMA journal_mode=WAL")
+        return c
+
+    @staticmethod
+    def post(c: sqlite3.Connection, txn: str, kind: str, ref: str, legs: list[tuple[str, int]]) -&gt; bool:
+        if sum(a for _, a in legs) != 0:
+            raise ValueError("unbalanced entry")     # the invariant of double-entry
+        cur = c.execute("INSERT OR IGNORE INTO journal VALUES (?, ?, ?)", (txn, kind, ref))
+        if cur.rowcount == 0:
+            return False                             # event already applied: idempotent consumer
+        c.executemany("INSERT INTO postings VALUES (?, ?, ?)", [(txn, acc, amt) for acc, amt in legs])
+        return True
+
+    def drain_outbox(self) -&gt; int:
+        """The relay + ledger consumer, collapsed into one loop. Runs seconds behind."""
+        c = self._conn()
+        try:
+            applied = 0
+            for event_id, payload in c.execute(
+                    "SELECT event_id, payload FROM outbox WHERE sent = 0 ORDER BY rowid").fetchall():
+                e = json.loads(payload)
+                c.execute("BEGIN IMMEDIATE")
+                applied += self.post(c, event_id, e["kind"], e["payment_id"],
+                                     [(acc, amt) for acc, amt in e["legs"]])
+                c.execute("UPDATE outbox SET sent = 1 WHERE event_id = ?", (event_id,))
+                c.execute("COMMIT")
+            return applied
+        finally:
+            c.close()
+
+    def charge(self, merchant: str, key: str, customer: str, amount: int, fee_bps: int = 290) -&gt; dict:
+        body = json.dumps({"customer": customer, "amount": amount}, sort_keys=True)
+        h = hashlib.sha256(body.encode()).hexdigest()
+        c = self._conn()
+        try:
+            # Step 1: claim the key. The PRIMARY KEY makes exactly one caller the winner.
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT request_hash, response FROM idempotency_keys "
+                            "WHERE merchant_id = ? AND key = ?", (merchant, key)).fetchone()
+            if row:
+                c.execute("COMMIT")
+                if row[0] != h:
+                    raise KeyReuse(key)
+                if row[1] is None:
+                    raise InProgress(key)
+                return json.loads(row[1])        # replay the stored response
+            c.execute("INSERT INTO idempotency_keys VALUES (?, ?, ?, NULL)", (merchant, key, h))
+            c.execute("COMMIT")
+
+            # Step 2: call the PSP here with idempotency key f"{merchant}:{key}" (omitted).
+            payment_id = "pay_" + uuid.uuid4().hex[:10]
+            fee = amount * fee_bps // 10_000
+
+            # Step 3: state change + outbox event + stored response in ONE transaction.
+            # The ledger applies the event later, from the outbox.
+            c.execute("BEGIN IMMEDIATE")
+            event = {"kind": "capture", "payment_id": payment_id, "legs": [
+                ("psp_receivable", amount),           # the PSP owes us the gross amount
+                (f"merchant:{merchant}", -(amount - fee)),
+                ("revenue:fees", -fee),
+            ]}
+            c.execute("INSERT INTO outbox (event_id, payload) VALUES (?, ?)",
+                      (uuid.uuid4().hex, json.dumps(event)))
+            resp = {"payment_id": payment_id, "status": "SUCCEEDED", "amount": amount, "fee": fee}
+            c.execute("UPDATE idempotency_keys SET response = ? WHERE merchant_id = ? AND key = ?",
+                      (json.dumps(resp), merchant, key))
+            c.execute("COMMIT")
+            return resp
+        finally:
+            c.close()
+
+    def balance(self, account: str) -&gt; int:
+        c = self._conn()
+        try:
+            return c.execute("SELECT COALESCE(SUM(amount), 0) FROM postings WHERE account = ?",
+                             (account,)).fetchone()[0]
+        finally:
+            c.close()
+
+    def trial_balance(self) -&gt; int:
+        c = self._conn()
+        try:
+            return c.execute("SELECT COALESCE(SUM(amount), 0) FROM postings").fetchone()[0]
+        finally:
+            c.close()
+
+
+if __name__ == "__main__":
+    led = Ledger(str(Path(tempfile.mkdtemp()) / "ledger.db"))
+    first = led.charge("m1", "k-1", "c9", 10_000)
+    again = led.charge("m1", "k-1", "c9", 10_000)            # client retried after a timeout
+    assert first == again, "retry returns the original response"
+    try:
+        led.charge("m1", "k-1", "c9", 99_999)
+        raise AssertionError("key reuse with a different body must fail")
+    except KeyReuse:
+        pass
+
+    # 20 threads retry the same request at once: exactly one charge, everyone else replays or waits.
+    outcomes: list[str] = []
+    def retry() -&gt; None:
+        try:
+            outcomes.append(led.charge("m1", "k-2", "c9", 5_000)["payment_id"])
+        except InProgress:
+            outcomes.append("in-progress")
+    ts = [threading.Thread(target=retry) for _ in range(20)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    ids = {o for o in outcomes if o != "in-progress"}
+    assert len(ids) == 1, ids
+    assert led.balance("merchant:m1") == 0                    # the ledger lags until the relay runs
+    assert led.drain_outbox() == 2
+    c = led._conn()
+    c.execute("UPDATE outbox SET sent = 0")                   # relay crashed before marking: redeliver
+    c.close()
+    assert led.drain_outbox() == 0                            # replays are no-ops
+    assert led.balance("merchant:m1") == -(10_000 - 290) - (5_000 - 145)
+    assert led.trial_balance() == 0, "every entry balances, so the whole ledger sums to zero"
+    print("ok: merchant m1 is owed", -led.balance("merchant:m1"), "minor units; ledger sums to 0")</code></pre>
+</figure>
+      <p>The nastiest case is a <strong>timeout from the PSP</strong>. We don't know whether the card was charged. I never treat a timeout as failure. The payment goes to <code>UNKNOWN</code>, and a recovery worker queries the PSP by our idempotency key until it learns the truth: then it completes the payment or marks it failed. If the claim row stays in progress too long because our process died, the same worker picks it up from its last recorded step.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 25-31</span></p>
+  <ul>
+    <li><b>Why say this</b>"A timeout is unknown, not failed" is the sentence interviewers listen for.</li>
+    <li><b>Draw now</b>Three boxes: claim key → call PSP → commit result + ledger. A red "timeout?" arrow to UNKNOWN.</li>
+    <li><b>Seniority signal</b>Keys at every hop, request hashing to catch reuse, recovery workers for stuck claims.</li>
+    <li><b>Common mistake</b>Retrying the charge on timeout without an idempotency key at the PSP: the classic double charge.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: the ledger</h3>
+      <p>The ledger is the source of truth for money; the payments table is the source of truth for workflow. They're linked by payment id. Rules I'd enforce in code and in the database:</p>
+      <ul>
+        <li><strong>Append-only.</strong> No UPDATE or DELETE grants on postings. Corrections are reversing entries with a reason.</li>
+        <li><strong>Balanced.</strong> Each entry's legs sum to zero per currency; checked before insert, and a nightly job checks that the whole ledger sums to zero.</li>
+        <li><strong>Accounts model obligations.</strong> PSP receivable (the PSP owes us), seller payable (we owe the seller), fee revenue, refunds, chargebacks. A payout is an entry that moves seller payable to a bank-transfer account.</li>
+        <li><strong>Balances are projections.</strong> A per-merchant balance row is updated in the same ledger transaction as the postings, for fast reads, and can be rebuilt from the postings at any time.</li>
+        <li><strong>No hot house accounts.</strong> Fee revenue and PSP receivable are touched by every payment, about 2,900 a second at peak, so one balance row for each would be a lock hot spot. I split each into 32 sub-accounts (pick one by payment id) and sum them when reading, or derive those balances asynchronously from the postings. Only per-merchant balances are kept synchronously.</li>
+      </ul>
+      <p>For multi-currency, every posting carries its currency and entries balance per currency; an FX conversion is its own entry with two currency legs and an FX account.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 31-34</span></p>
+  <ul>
+    <li><b>Why say this</b>These four rules are exactly how real ledgers are built; each one prevents a known class of bug.</li>
+    <li><b>Draw now</b>Accounts as columns: PSP receivable, seller payable, fees; arrows for capture and payout.</li>
+    <li><b>Seniority signal</b>Balance as a rebuildable projection; per-currency balancing.</li>
+    <li><b>Common mistake</b>Mixing the workflow state and the money record in one mutable row.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: reconciliation</h3>
+      <p>Our records can be wrong: a lost webhook, a bug, a PSP-side reversal we never heard about. So every day each PSP sends a <strong>settlement file</strong>: every transaction it settled, with gross amount and fee. A job matches it line by line against our ledger by PSP reference.</p>
+<figure class="sd-code" data-lang="python" data-collapse="30">
+  <figcaption>reconcile.py · runnable: <code>python3 reconcile.py</code></figcaption>
+  <pre><code>"""Daily reconciliation: our ledger vs the PSP's settlement file, matched by PSP reference."""
+from __future__ import annotations
+
+import csv
+import io
+from dataclasses import dataclass
+from enum import Enum
+
+
+class Break(Enum):
+    MISSING_AT_PSP = "we recorded it, PSP did not settle it"
+    MISSING_IN_LEDGER = "PSP settled it, we have no record"
+    AMOUNT_MISMATCH = "both have it, amounts differ"
+    FEE_MISMATCH = "fee differs from the contract rate"
+
+
+@dataclass(frozen=True)
+class Mismatch:
+    ref: str
+    kind: Break
+    ours: int | None
+    theirs: int | None
+
+
+def reconcile(ledger: dict[str, tuple[int, int]], settlement_csv: str,
+              fee_tolerance: int = 1) -&gt; tuple[int, list[Mismatch]]:
+    """ledger: psp_ref -&gt; (gross, expected_fee). Returns (matched count, exceptions)."""
+    theirs: dict[str, tuple[int, int]] = {}
+    for row in csv.DictReader(io.StringIO(settlement_csv)):
+        theirs[row["psp_reference"]] = (int(row["gross_minor"]), int(row["fee_minor"]))
+
+    matched, out = 0, []
+    for ref in sorted(ledger.keys() | theirs.keys()):
+        a, b = ledger.get(ref), theirs.get(ref)
+        if b is None:
+            out.append(Mismatch(ref, Break.MISSING_AT_PSP, a[0], None))
+        elif a is None:
+            out.append(Mismatch(ref, Break.MISSING_IN_LEDGER, None, b[0]))
+        elif a[0] != b[0]:
+            out.append(Mismatch(ref, Break.AMOUNT_MISMATCH, a[0], b[0]))
+        elif abs(a[1] - b[1]) &gt; fee_tolerance:
+            out.append(Mismatch(ref, Break.FEE_MISMATCH, a[1], b[1]))
+        else:
+            matched += 1
+    return matched, out
+
+
+if __name__ == "__main__":
+    ours = {
+        "psp_001": (10_000, 290),
+        "psp_002": (5_000, 145),
+        "psp_003": (7_500, 218),    # captured late in the day: settles tomorrow
+        "psp_004": (2_000, 58),
+    }
+    file = """psp_reference,gross_minor,fee_minor,settled_on
+psp_001,10000,290,2026-11-27
+psp_002,5000,145,2026-11-27
+psp_004,2500,73,2026-11-27
+psp_009,1200,35,2026-11-27
+"""
+    matched, breaks = reconcile(ours, file)
+    for e in breaks:
+        print(f"{e.ref}: {e.kind.value} (ours={e.ours}, theirs={e.theirs})")
+    assert matched == 2
+    assert [(e.ref, e.kind) for e in breaks] == [
+        ("psp_003", Break.MISSING_AT_PSP),
+        ("psp_004", Break.AMOUNT_MISMATCH),
+        ("psp_009", Break.MISSING_IN_LEDGER),
+    ]
+    print("ok:", matched, "matched,", len(breaks), "to the exceptions queue")</code></pre>
+</figure>
+      <p>Each mismatch type has an owner. <strong>Missing at PSP</strong> is often timing (captured at 23:59, settles tomorrow), so it ages for a day before alerting. <strong>Missing in ledger</strong> is serious: money moved and we have no record, usually a lost webhook; we create the entry from the PSP's data and fix the cause. <strong>Amount or fee mismatch</strong> goes to finance with both values. The target is that the exceptions queue is near zero every day; a trend upwards is an incident.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 34-38</span></p>
+  <ul>
+    <li><b>Why say this</b>Reconciliation is how payments teams sleep at night. Very few candidates bring it up unprompted.</li>
+    <li><b>Seniority signal</b>Classifying breaks and giving each a timer and an owner.</li>
+    <li><b>Common mistake</b>"We trust the webhooks." They are at-least-once, and sometimes never.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Failures, worst first.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">PSP times out</th><td>Unknown whether the customer was charged</td><td>State UNKNOWN; recovery worker queries the PSP by idempotency key; never blind-retry without the key</td></tr>
+            <tr><th scope="row">PSP outage</th><td>Payments fail</td><td>Route to a second PSP; circuit breaker per PSP; tell checkout to show "try again" quickly instead of hanging</td></tr>
+            <tr><th scope="row">Webhook lost or out of order</th><td>Payment stuck or state regresses</td><td>State machine only moves forward; polling for stale payments; daily reconciliation catches the rest</td></tr>
+            <tr><th scope="row">Our DB primary fails</th><td>New payments stop</td><td>Synchronous replica, failover under a minute; idempotency keys make client retries safe across the failover</td></tr>
+            <tr><th scope="row">Kafka or ledger consumer down</th><td>Ledger lags</td><td>Outbox keeps events durably; consumer catches up idempotently by event id</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs: I chose <strong>synchronous replication</strong> for the payment database, which adds a few milliseconds per write but means an acknowledged payment survives a node loss. <strong>Eventual consistency between payments and ledger</strong> (seconds, via the outbox) instead of one giant transaction, so the ledger can be its own service. And <strong>a saga, not two-phase commit</strong>, across us and the PSP, because the PSP will never join our transaction: each step has a compensating action (void, refund).</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+  <ul>
+    <li><b>Why say this</b>The timeout row is the one they will probe; lead with it.</li>
+    <li><b>Seniority signal</b>Saga with compensations instead of 2PC across company boundaries.</li>
+    <li><b>Common mistake</b>Proposing 2PC with the PSP.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up: every call carries an idempotency key that we claim first and replay on retry, and we pass a derived key to the PSP. A payment is a forward-only state machine; a PSP timeout means UNKNOWN, resolved by a recovery worker. Every state change writes an outbox event in the same transaction, and the ledger turns it into balanced, append-only postings. Each day we reconcile the PSP's settlement file against the ledger and work the exceptions queue to zero.</p>
+      <p>Next: payouts to sellers with their own idempotent batch runs, multi-PSP routing by cost and approval rate, and chargeback handling.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+  <ul>
+    <li><b>Why say this</b>Three words to land: idempotency, ledger, reconciliation.</li>
+    <li><b>Common mistake</b>Ending on the happy path. Close with the timeout and reconciliation story.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why authorise and capture separately?</summary><div class="ans"><p>An authorisation reserves the money on the card without moving it; capture takes it. A marketplace captures when the order ships, or a booking site after seats are confirmed. If something fails in between, we void the authorisation and the customer is never charged. Authorisations expire, typically after about 7 days for cards.</p></div></details>
+    <details><summary>How long do you keep idempotency keys?</summary><div class="ans"><p>At least as long as clients might retry: 24 hours is common, and I'd keep 7 days to be safe at 15 GB a day. After that the payment itself still exists, and a merchant-provided order id can act as a second, permanent dedupe key.</p></div></details>
+    <details><summary>How do you handle a refund that fails?</summary><div class="ans"><p>A refund is its own idempotent operation with its own state machine. If the PSP rejects it (for example the card is closed), it goes to an exceptions queue and finance pays the customer another way. The ledger only records the refund once the PSP confirms it.</p></div></details>
+    <details><summary>How do you pay out sellers?</summary><div class="ans"><p>A daily payout job sums each seller's payable balance from the ledger, minus a reserve for refunds and chargebacks, and creates one payout per seller with an idempotency key of seller plus date. Each payout is an entry from seller payable to bank transfer, and bank confirmations are reconciled like PSP files.</p></div></details>
+    <details><summary>Would you use a NoSQL database for the ledger?</summary><div class="ans"><p>Not as the system of record. I need multi-row atomic writes, unique constraints for idempotency and strong consistency, and 2,900 writes a second doesn't need NoSQL. If the ledger outgrows one Postgres, I'd shard by account or move to a distributed SQL database with serializable transactions, such as CockroachDB or Spanner.</p></div></details>
+    <details><summary>How do you prevent fraud?</summary><div class="ans"><p>A synchronous risk score before authorising: velocity per card and device, amount versus history, mismatched countries, plus 3-D Secure for risky payments, which also shifts chargeback liability to the issuer. Asynchronously, models retrain on chargeback outcomes.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"If the PSP call fails we retry it."</p><p class="yes">"A timeout is an unknown outcome: the payment goes to UNKNOWN and a worker asks the PSP by our idempotency key before doing anything else."</p></li>
+    <li><p class="no">"We update the user's balance."</p><p class="yes">"Balances are projections over an append-only, double-entry ledger whose legs sum to zero; corrections are reversing entries."</p></li>
+    <li><p class="no">"We store the amount as a decimal."</p><p class="yes">"Integers in minor units with an ISO currency code, and entries balance per currency."</p></li>
+    <li><p class="no">"We use 2PC between our DB and the PSP."</p><p class="yes">"It's a saga: authorise, capture on fulfilment, and void or refund as the compensations, because an external PSP won't join our transaction."</p></li>
+    <li><p class="no">"The webhooks tell us what happened."</p><p class="yes">"Webhooks are at-least-once and unordered, so we dedupe by event id, only move state forward, and reconcile daily against the settlement file."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Only 2,900 payments a second at peak, so every choice favours correctness: Postgres, synchronous replication, transactions.</li>
+      <li>Every call carries an idempotency key: claim it with a unique insert, replay the stored response on retry, and pass a derived key to the PSP.</li>
+      <li>A payment is a forward-only state machine; a PSP timeout is UNKNOWN, resolved by querying the PSP, never by a blind retry.</li>
+      <li>Money lives in an append-only, double-entry ledger fed by an outbox; every entry sums to zero and balances are rebuildable projections.</li>
+      <li>Each day the PSP's settlement file is matched against the ledger, and every break type has an owner and a deadline.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="ticket-booking.html"><small>← Previous</small><span class="title">Design a ticket booking system</span></a>
+  <a class="next" href="web-crawler.html"><small>Next →</small><span class="title">Design a web crawler</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

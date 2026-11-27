@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deep learning &amp; generative AI · Visual notes</title>
+<meta name="description" content="From a single neuron to Transformers, large language models and image generators. Each topic is one picture you can play with.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html">Machine learning</a>
+    <a href="../dl/index.html" aria-current="page" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../index.html">Home</a></li><li aria-current="page">Deep learning &amp; generative AI</li></ol></nav>
+<main id="main">
+<header class="hero">
+  <p class="kicker">Subject 2 of 2 · 17 topics</p>
+  <h1>Deep learning &amp; generative AI</h1>
+  <p class="big-idea">From a single neuron to Transformers, large language models and image generators. Each topic is one picture you can play with.</p>
+  <div class="hero-meta"><span>Topics are in learning order. Each page ends with a step-by-step worked example, a formula map and the common mistakes.</span></div>
+</header>
+<div class="page">
+<section class="group" aria-labelledby="g-neural-network-basics">
+  <div class="group-head"><h2 id="g-neural-network-basics">Neural network basics</h2><p>How a network computes, measures error and learns.</p></div>
+  <ul class="cards">
+    <li><a class="card" href="neuron-mlp.html">
+      <svg class="thumb" viewBox="0 0 120 72" role="img" aria-label="Thumbnail for Neurons, perceptron &amp; MLP"><circle cx="18" cy="14" r="5" class="node"/><line x1="23" y1="14" x2="55" y2="36" class="edge"/><circle cx="18" cy="36" r="5" class="node"/><line x1="23" y1="36" x2="55" y2="36" class="edge"/><circle cx="18" cy="58" r="5" class="node"/><line x1="23" y1="58" x2="55" y2="36" class="edge"/><circle cx="60" cy="36" r="9" class="node focal"/><line x1="69" y1="36" x2="100" y2="36" class="edge"/><circle cx="104" cy="36" r="4" class="f-accent"/></svg>
+      <span class="card-num">01 / 17</span>
+      <span class="card-title">Neurons, perceptron &amp; MLP</span>
+      <p class="card-desc">One neuron draws a line; layers of them draw anything.</p>
+    </a></li>
+    <li><a class="card" href="activations.html">
+      <svg class="thumb" viewBox="0 0 120 72" role="img" aria-label="Thumbnail for Activation functions"><line x1="10" y1="40" x2="110" y2="40" class="ax"/><line x1="60" y1="6" x2="60" y2="66" class="ax"/><path d="M10 40 L60 40 L100 8" class="curve s-accent"/><path d="M10 62 C50 62 70 18 110 18" class="curve thin s-blue"/></svg>
+      <span class="card-num">02 / 17</span>
+      <span class="card-title">Activation functions</span>
+      <p class="card-desc">The bend that lets networks learn curves.</p>
+    </a></li>
+    <li><a class="card" href="loss-functions.html">
+      <svg class="thumb" viewBox="0 0 120 72" role="img" aria-label="Thumbnail for Loss functions"><path d="M10 8 C30 50 46 62 60 62 C74 62 90 50 110 8" class="curve thin s-blue"/><path d="M10 30 L60 62 L110 30" class="curve thin s-violet"/><path d="M14 4 C20 48 50 62 110 64" class="curve s-accent"/></svg>
+      <span class="card-num">03 / 17</span>
+      <span class="card-title">Loss functions</span>
+      <p class="card-desc">Ways to score a wrong answer.</p>
+    </a></li>
+    <li><a class="card" href="backprop.html">
+      <svg class="thumb" viewBox="0 0 120 72" role="img" aria-label="Thumbnail for Backpropagation &amp; vanishing gradients"><rect x="8" y="28" width="22" height="16" rx="3" class="node"/><rect x="49" y="28" width="22" height="16" rx="3" class="node"/><rect x="90" y="28" width="22" height="16" rx="3" class="node focal"/><path d="M30 32 L49 32 M71 32 L90 32" class="edge"/><path d="M90 42 Q80 60 71 42 M49 42 Q40 60 30 42" class="curve thin dashed s-accent"/></svg>
+      <span class="card-num">04 / 17</span>
+      <span class="card-title">Backpropagation &amp; vanishing gradients</span>
+      <p class="card-desc">Pass blame backwards with the chain rule.</p>
+    </a></li>
+    <li><a class="card" href="optimizers.html">
+      <svg class="thumb" viewBox="0 0 120 72" role="img" aria-label="Thumbnail for Optimizers: SGD, momentum, RMSProp, Adam"><ellipse cx="60" cy="36" rx="52" ry="18" class="f-none s-line thin"/><ellipse cx="60" cy="36" rx="26" ry="8" class="f-none s-line thin"/><path d="M12 30 L22 46 L32 26 L42 44 L52 30" class="curve thin s-muted"/><path d="M12 30 C30 40 44 38 60 36" class="curve s-accent"/></svg>
+      <span class="card-num">05 / 17</span>
+      <span class="card-title">Optimizers: SGD, momentum, RMSProp, Adam</span>
+      <p class="card-desc">Different ways to walk downhill.</p>
+    </a></li>
+    <li><a class="card" href="regularization-normalization.html">
+      <svg class="thumb" viewBox="0 0 120 72" role="img" aria-label="Thumbnail for Regularization, dropout &amp; normalization"><circle cx="20" cy="26" r="5" class="node"/><circle cx="20" cy="46" r="5" class="node"/><circle cx="40" cy="26" r="5" class="node soft"/><circle cx="40" cy="46" r="5" class="node"/><circle cx="60" cy="26" r="5" class="node"/><circle cx="60" cy="46" r="5" class="node"/><circle cx="80" cy="26" r="5" class="node"/><circle cx="80" cy="46" r="5" class="node soft"/><circle cx="100" cy="26" r="5" class="node"/><circle cx="100" cy="46" r="5" class="node"/><path d="M35 21 l10 10 m0 -10 l-10 10 M75 41 l10 10 m0 -10 l-10 10" class="curve thin s-red"/></svg>
+      <span class="card-num">06 / 17</span>
+      <span class="card-title">Regularization, dropout &amp; normalization</span>
+      <p class="card-desc">Stop memorising and keep signals well-scaled.</p>
+    </a></li>
+  </ul>
+</section>
+<section class="group" aria-labelledby="g-vision-convolutional-networks">
+  <div class="group-head"><h2 id="g-vision-convolutional-networks">Vision: convolutional networks</h2><p>Seeing with small sliding filters.</p></div>
+  <ul class="cards">
+    <li><a class="card" href="convolution.html">
+      <svg class="thumb" viewBox="0 0 120 72" role="img" aria-label="Thumbnail for Convolution, padding, stride &amp; pooling"><rect x="10" y="8" width="10" height="10" class="fs-accent s-accent thin"/><rect x="20" y="8" width="10" height="10" class="fs-accent s-accent thin"/><rect x="30" y="8" width="10" height="10" class="fs-accent s-accent thin"/><rect x="40" y="8" width="10" height="10" class="f-none s-line thin"/><rect x="50" y="8" width="10" height="10" class="f-none s-line thin"/><rect x="60" y="8" width="10" height="10" class="f-none s-line thin"/><rect x="10" y="18" width="10" height="10" class="fs-accent s-accent thin"/><rect x="20" y="18" width="10" height="10" class="fs-accent s-accent thin"/><rect x="30" y="18" width="10" height="10" class="fs-accent s-accent thin"/><rect x="40" y="18" width="10" height="10" class="f-none s-line thin"/><rect x="50" y="18" width="10" height="10" class="f-none s-line thin"/><rect x="60" y="18" width="10" height="10" class="f-none s-line thin"/><rect x="10" y="28" width="10" height="10" class="fs-accent s-accent thin"/><rect x="20" y="28" width="10" height="10" class="fs-accent s-accent thin"/><rect x="30" y="28" width="10" height="10" class="fs-accent s-accent thin"/><rect x="40" y="28" width="10" height="10" class="f-none s-line thin"/><rect x="50" y="28" width="10" height="10" class="f-none s-line thin"/><rect x="60" y="28" width="10" height="10" class="f-none s-line thin"/><rect x="10" y="38" width="10" height="10" class="f-none s-line thin"/><rect x="20" y="38" width="10" height="10" class="f-none s-line thin"/><rect x="30" y="38" width="10" height="10" class="f-none s-line thin"/><rect x="40" y="38" width="10" height="10" class="f-none s-line thin"/><rect x="50" y="38" width="10" height="10" class="f-none s-line thin"/><rect x="60" y="38" width="10" height="10" class="f-none s-line thin"/><rect x="10" y="48" width="10" height="10" class="f-none s-line thin"/><rect x="20" y="48" width="10" height="10" class="f-none s-line thin"/><rect x="30" y="48" width="10" height="10" class="f-none s-line thin"/><rect x="40" y="48" width="10" height="10" class="f-none s-line thin"/><rect x="50" y="48" width="10" height="10" class="f-none s-line thin"/><rect x="60" y="48" width="10" height="10" class="f-none s-line thin"/><rect x="10" y="58" width="10" height="10" class="f-none s-line thin"/><rect x="20" y="58" width="10" height="10" class="f-none s-line thin"/><rect x="30" y="58" width="10" height="10" class="f-none s-line thin"/><rect x="40" y="58" width="10" height="10" class="f-none s-line thin"/><rect x="50" y="58" width="10" height="10" class="f-none s-line thin"/><rect x="60" y="58" width="10" height="10" class="f-none s-line thin"/><line x1="40" y1="23" x2="84" y2="30" class="curve thin dashed s-accent"/><rect x="84" y="24" width="12" height="12" class="f-accent"/></svg>
+      <span class="card-num">07 / 17</span>
+      <span class="card-title">Convolution, padding, stride &amp; pooling</span>
+      <p class="card-desc">A small window slides over the image, multiplying and adding.</p>
+    </a></li>
+    <li><a class="card" href="cnn-architectures.html">
+      <svg class="thumb" viewBox="0 0 120 72" role="img" aria-label="Thumbnail for CNN architectures, transfer learning &amp; detection"><rect x="10" y="16" width="12" height="40" class="node"/><rect x="30" y="19" width="11" height="34" class="node"/><rect x="50" y="22" width="10" height="28" class="node"/><rect x="70" y="25" width="9" height="22" class="node"/><rect x="90" y="28" width="8" height="16" class="node"/><path d="M16 14 C40 -2 80 -2 98 24" class="curve thin s-accent"/></svg>
+      <span class="card-num">08 / 17</span>
+      <span class="card-title">CNN architectures, transfer learning &amp; detection</span>
+      <p class="card-desc">From LeNet to ResNet, reusing models, and finding objects.</p>
+    </a></li>
+  </ul>
+</section>
+<section class="group" aria-labelledby="g-sequences">
+  <div class="group-head"><h2 id="g-sequences">Sequences</h2><p>Networks with memory.</p></div>
+  <ul class="cards">
+    <li><a class="card" href="rnn-lstm.html">
+      <svg class="thumb" viewBox="0 0 120 72" role="img" aria-label="Thumbnail for RNNs, LSTM &amp; GRU"><rect x="10" y="26" width="20" height="20" rx="4" class="node"/><rect x="38" y="26" width="20" height="20" rx="4" class="node"/><rect x="66" y="26" width="20" height="20" rx="4" class="node focal"/><rect x="94" y="26" width="20" height="20" rx="4" class="node"/><line x1="30" y1="36" x2="38" y2="36" class="edge"/><line x1="58" y1="36" x2="66" y2="36" class="edge"/><line x1="86" y1="36" x2="94" y2="36" class="edge"/></svg>
+      <span class="card-num">09 / 17</span>
+      <span class="card-title">RNNs, LSTM &amp; GRU</span>
+      <p class="card-desc">Read one word at a time and carry a memory along.</p>
+    </a></li>
+  </ul>
+</section>
+<section class="group" aria-labelledby="g-language-and-transformers">
+  <div class="group-head"><h2 id="g-language-and-transformers">Language & Transformers</h2><p>Words as vectors, and attention.</p></div>
+  <ul class="cards">
+    <li><a class="card" href="word-embeddings.html">
+      <svg class="thumb" viewBox="0 0 120 72" role="img" aria-label="Thumbnail for Word embeddings"><line x1="22" y1="56" x2="46" y2="22" class="curve thin s-blue"/><line x1="70" y1="56" x2="94" y2="22" class="curve thin s-blue"/><circle cx="22" cy="56" r="3" class="f-ink2"/><circle cx="46" cy="22" r="3" class="f-ink2"/><circle cx="70" cy="56" r="3" class="f-ink2"/><circle cx="94" cy="22" r="4" class="f-accent"/><text x="14" y="68" class="lbl-mono">man</text><text x="36" y="16" class="lbl-mono">king</text></svg>
+      <span class="card-num">10 / 17</span>
+      <span class="card-title">Word embeddings</span>
+      <p class="card-desc">Words become points; similar words sit close.</p>
+    </a></li>
+    <li><a class="card" href="attention.html">
+      <svg class="thumb" viewBox="0 0 120 72" role="img" aria-label="Thumbnail for Attention: queries, keys, values"><rect x="8" y="56" width="18" height="10" rx="2" class="node"/><rect x="30" y="56" width="18" height="10" rx="2" class="node"/><rect x="52" y="56" width="18" height="10" rx="2" class="node focal"/><rect x="74" y="56" width="18" height="10" rx="2" class="node"/><rect x="96" y="56" width="18" height="10" rx="2" class="node"/><path d="M53 56 Q35.0 32 17 56" class="curve s-accent" stroke-opacity="0.3" stroke-width="1"/><path d="M53 56 Q46.0 26 39 56" class="curve s-accent" stroke-opacity="0.6" stroke-width="2"/><path d="M53 56 Q68.0 26 83 56" class="curve s-accent" stroke-opacity="0.9" stroke-width="3"/><path d="M53 56 Q79.0 32 105 56" class="curve s-accent" stroke-opacity="0.3" stroke-width="1"/></svg>
+      <span class="card-num">11 / 17</span>
+      <span class="card-title">Attention: queries, keys, values</span>
+      <p class="card-desc">Each word decides which other words to look at.</p>
+    </a></li>
+    <li><a class="card" href="transformer.html">
+      <svg class="thumb" viewBox="0 0 120 72" role="img" aria-label="Thumbnail for The Transformer"><rect x="30" y="8" width="60" height="16" rx="3" class="node"/><rect x="30" y="30" width="60" height="16" rx="3" class="node focal"/><rect x="30" y="52" width="60" height="14" rx="3" class="node soft"/><path d="M24 59 L24 16 L30 16" class="curve thin s-muted"/></svg>
+      <span class="card-num">12 / 17</span>
+      <span class="card-title">The Transformer</span>
+      <p class="card-desc">Attention, stacked, with positions added in.</p>
+    </a></li>
+    <li><a class="card" href="tokenization-decoding.html">
+      <svg class="thumb" viewBox="0 0 120 72" role="img" aria-label="Thumbnail for Tokenization &amp; decoding"><rect x="12" y="16" width="14" height="46" class="f-accent"/><rect x="32" y="32" width="14" height="30" class="f-line"/><rect x="52" y="44" width="14" height="18" class="f-line"/><rect x="72" y="50" width="14" height="12" class="f-line"/><rect x="92" y="54" width="14" height="8" class="f-line"/><line x1="8" y1="62" x2="112" y2="62" class="ax"/></svg>
+      <span class="card-num">13 / 17</span>
+      <span class="card-title">Tokenization &amp; decoding</span>
+      <p class="card-desc">Chop text into pieces, then pick the next piece.</p>
+    </a></li>
+  </ul>
+</section>
+<section class="group" aria-labelledby="g-large-language-models-in-practice">
+  <div class="group-head"><h2 id="g-large-language-models-in-practice">Large language models in practice</h2><p>Training, adapting and using LLMs.</p></div>
+  <ul class="cards">
+    <li><a class="card" href="pretraining-finetuning.html">
+      <svg class="thumb" viewBox="0 0 120 72" role="img" aria-label="Thumbnail for Pretraining (BERT/GPT/T5), finetuning &amp; LoRA"><rect x="10" y="14" width="44" height="44" class="node"/><text x="32" y="40" text-anchor="middle" class="lbl-math">W</text><rect x="68" y="14" width="10" height="44" class="fs-accent s-accent thin"/><rect x="84" y="14" width="28" height="10" class="fs-accent s-accent thin"/><text x="60" y="40" text-anchor="middle" class="lbl-sm">+</text></svg>
+      <span class="card-num">14 / 17</span>
+      <span class="card-title">Pretraining (BERT/GPT/T5), finetuning &amp; LoRA</span>
+      <p class="card-desc">Learn from huge text, then adapt cheaply.</p>
+    </a></li>
+    <li><a class="card" href="prompting-rag-agents.html">
+      <svg class="thumb" viewBox="0 0 120 72" role="img" aria-label="Thumbnail for Prompting, RAG &amp; agents"><rect x="6" y="28" width="22" height="16" rx="3" class="node"/><rect x="38" y="28" width="22" height="16" rx="3" class="node"/><rect x="70" y="28" width="22" height="16" rx="3" class="node"/><rect x="100" y="26" width="16" height="20" rx="3" class="node focal"/><path d="M28 36 L38 36 M60 36 L70 36 M92 36 L100 36" class="edge"/><path d="M49 28 Q49 10 81 10 Q81 20 81 28" class="curve thin dashed s-accent"/></svg>
+      <span class="card-num">15 / 17</span>
+      <span class="card-title">Prompting, RAG &amp; agents</span>
+      <p class="card-desc">Ask well, look things up, use tools.</p>
+    </a></li>
+  </ul>
+</section>
+<section class="group" aria-labelledby="g-generative-and-efficient-models">
+  <div class="group-head"><h2 id="g-generative-and-efficient-models">Generative & efficient models</h2><p>Making new images and text, and making models small.</p></div>
+  <ul class="cards">
+    <li><a class="card" href="generative-models.html">
+      <svg class="thumb" viewBox="0 0 120 72" role="img" aria-label="Thumbnail for Generative AI: VAE, GAN, diffusion"><circle cx="14" cy="12" r="1.8" class="f-muted"/><circle cx="23" cy="17" r="1.8" class="f-muted"/><circle cx="32" cy="22" r="1.8" class="f-muted"/><circle cx="41" cy="27" r="1.8" class="f-muted"/><circle cx="22" cy="32" r="1.8" class="f-muted"/><circle cx="31" cy="37" r="1.8" class="f-muted"/><circle cx="40" cy="42" r="1.8" class="f-muted"/><circle cx="21" cy="47" r="1.8" class="f-muted"/><circle cx="30" cy="52" r="1.8" class="f-muted"/><circle cx="39" cy="57" r="1.8" class="f-muted"/><circle cx="20" cy="14" r="1.8" class="f-muted"/><circle cx="29" cy="19" r="1.8" class="f-muted"/><circle cx="38" cy="24" r="1.8" class="f-muted"/><circle cx="19" cy="29" r="1.8" class="f-muted"/><path d="M48 36 L68 36" class="edge"/><circle cx="92" cy="36" r="16" class="fs-accent s-accent thin"/><circle cx="87" cy="32" r="2" class="f-accent"/><circle cx="97" cy="32" r="2" class="f-accent"/></svg>
+      <span class="card-num">16 / 17</span>
+      <span class="card-title">Generative AI: VAE, GAN, diffusion</span>
+      <p class="card-desc">Three ways to turn noise into new data.</p>
+    </a></li>
+    <li><a class="card" href="compression-multimodal.html">
+      <svg class="thumb" viewBox="0 0 120 72" role="img" aria-label="Thumbnail for Small models, compression &amp; multimodal"><rect x="10" y="42" width="8" height="20" class="f-line"/><rect x="10" y="46" width="8" height="2" class="f-accent"/><rect x="20" y="28" width="8" height="34" class="f-line"/><rect x="20" y="30" width="8" height="2" class="f-accent"/><rect x="30" y="16" width="8" height="46" class="f-line"/><rect x="30" y="14" width="8" height="2" class="f-accent"/><rect x="40" y="34" width="8" height="28" class="f-line"/><rect x="40" y="30" width="8" height="2" class="f-accent"/><rect x="50" y="48" width="8" height="14" class="f-line"/><rect x="50" y="46" width="8" height="2" class="f-accent"/><rect x="68" y="10" width="11" height="11" class="f-accent"/><rect x="80" y="10" width="11" height="11" class="fs-blue"/><rect x="92" y="10" width="11" height="11" class="fs-blue"/><rect x="104" y="10" width="11" height="11" class="fs-blue"/><rect x="68" y="22" width="11" height="11" class="fs-blue"/><rect x="80" y="22" width="11" height="11" class="f-accent"/><rect x="92" y="22" width="11" height="11" class="fs-blue"/><rect x="104" y="22" width="11" height="11" class="fs-blue"/><rect x="68" y="34" width="11" height="11" class="fs-blue"/><rect x="80" y="34" width="11" height="11" class="fs-blue"/><rect x="92" y="34" width="11" height="11" class="f-accent"/><rect x="104" y="34" width="11" height="11" class="fs-blue"/><rect x="68" y="46" width="11" height="11" class="fs-blue"/><rect x="80" y="46" width="11" height="11" class="fs-blue"/><rect x="92" y="46" width="11" height="11" class="fs-blue"/><rect x="104" y="46" width="11" height="11" class="f-accent"/></svg>
+      <span class="card-num">17 / 17</span>
+      <span class="card-title">Small models, compression &amp; multimodal</span>
+      <p class="card-desc">Fewer bits, fewer weights, and images meeting text.</p>
+    </a></li>
+  </ul>
+</section>
+</div>
+</main>
+<footer class="site-foot">Free, open-source visual notes. Works offline: open any page by double-clicking it.</footer>
+</body>
+</html>

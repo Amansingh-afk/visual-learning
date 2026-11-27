@@ -1,0 +1,475 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Replication · System design</title>
+<meta name="description" content="Database replication for system design interviews: leader-follower, multi-leader and leaderless quorums, replication lag, failover and read-your-writes.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Replication</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · Fundamentals 5 of 10</p>
+  <h1>Replication: leaders, followers, quorums and lag</h1>
+  <p class="big-idea">Replication buys availability and read scale, and charges you in <em>lag and conflicts</em>. The design question is always: which reads can be stale, and what happens to writes during a failover?</p>
+  <div class="hero-meta"><span>Concept question · ≈ 10 min of talk</span><span>Level: mid to senior</span><span>Uses: <a href="databases.html">databases</a>, <a href="cap-consistency.html">consistency</a>, <a href="kv-store.html">KV store</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">How does database replication work? Compare leader-follower, multi-leader and leaderless replication. What is replication lag, what problems does it cause users, and how do you guarantee a user reads their own writes?</p>
+    <p class="sd-q-meta">Asked directly, and as the follow-up to "add read replicas" in any HLD answer.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know sync vs async replication and what each loses on failover?</li>
+      <li>Can you explain quorums (W + R &gt; N) and their limits, and where multi-leader conflicts come from?</li>
+      <li>Can you fix lag-induced bugs (read-your-writes, monotonic reads) with a concrete mechanism, not "read from the leader"?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar" aria-label="Talk time for this topic, about 10 minutes">
+  <span class="sd-label"><span>Talk time</span><span>≈ 10 min</span></span>
+  <ol>
+    <li style="--m:1.5"><a href="#p-answer"><span class="tb-n">1</span><span class="tb-name">The answer</span><span class="tb-min">1.5</span></a></li>
+    <li style="--m:4.5"><a href="#p-how"><span class="tb-n">2</span><span class="tb-name">How it works</span><span class="tb-min">4.5</span></a></li>
+    <li style="--m:2"><a href="#p-use"><span class="tb-n">3</span><span class="tb-name">In a design</span><span class="tb-min">2</span></a></li>
+    <li style="--m:1"><a href="#p-compare"><span class="tb-n">4</span><span class="tb-name">Compare</span><span class="tb-min">1</span></a></li>
+    <li style="--m:1"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">In code</span><span class="tb-min">1</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. THE ANSWER ===================== -->
+<section class="phase" id="p-answer" aria-labelledby="h-answer">
+  <div class="phase-head"><span class="phase-tag">1 · The answer</span><h2 id="h-answer">The crisp version</h2><span class="phase-time">≈ 1.5 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Replication keeps copies of the same data on several machines, for three reasons: <strong>survive failures</strong>, <strong>scale reads</strong>, and <strong>serve users from nearby</strong>. There are three topologies:</p>
+      <ul>
+        <li><strong>Leader-follower</strong> (Postgres, MySQL, MongoDB replica sets): one leader takes all writes and ships its log to followers. Simple, no write conflicts. The leader limits write throughput, and failover is the hard part.</li>
+        <li><strong>Multi-leader</strong>: a leader in each region accepts writes and they replicate to each other asynchronously. Local write latency everywhere, but concurrent writes to the same record <strong>conflict</strong>, and someone has to resolve them.</li>
+        <li><strong>Leaderless</strong> (Dynamo-style: Cassandra, ScyllaDB, Riak): the client or a coordinator writes to N replicas and waits for W acknowledgements, and reads from R. With <strong>W + R &gt; N</strong>, every read set overlaps the latest write set.</li>
+      </ul>
+      <p>With asynchronous replication, followers run behind the leader, usually by milliseconds and sometimes by seconds. That <strong>replication lag</strong> causes the classic bugs: I update my profile, refresh, and see the old one. <span class="hl">I fix that with a read-your-writes token: the client carries the log position of its last write, and only a replica that has applied it may serve its reads.</span></p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Three reasons, three topologies, one named problem with one named fix: complete in 90 seconds.</li>
+        <li><b>Seniority signal</b>The LSN token instead of "always read from the leader".</li>
+        <li><b>Common mistake</b>Calling DynamoDB leaderless. Its partitions use a Paxos-elected leader; the Dynamo paper's design is the leaderless one.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. HOW IT WORKS ===================== -->
+<section class="phase" id="p-how" aria-labelledby="h-how">
+  <div class="phase-head"><span class="phase-tag">2 · How it works</span><h2 id="h-how">Three topologies, sync vs async, and failover</h2><span class="phase-time">≈ 4.5 min</span></div>
+
+  <figure class="sd-fig" data-stepper id="topo" aria-labelledby="topo-title">
+    <p class="sd-fig-title" id="topo-title">Three replication topologies, one per step</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Replication topologies diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 290" role="img" aria-label="Step 1, leader-follower: all writes go to one leader, which ships its log synchronously to a standby and asynchronously to two read replicas that serve reads. Step 2, multi-leader: users in Europe and the US write to a leader in their own region, the two leaders replicate to each other asynchronously and must resolve conflicts, and each leader has a local follower. Step 3, leaderless: a coordinator sends each write to three replicas and waits for two acknowledgements; reads also ask two replicas, so with W plus R greater than N every read overlaps the latest write; a down replica gets the write later through hinted handoff.">
+      <g data-only="1">
+        <g class="sd-client" transform="translate(16 40)"><rect width="110" height="52" rx="6"/><text class="sd-t" x="55" y="23">Writes</text><text class="sd-ts" x="55" y="40">all clients</text></g>
+        <g class="sd-svc focal" transform="translate(240 40)"><rect width="150" height="52" rx="6"/><text class="sd-t" x="75" y="23">Leader</text><text class="sd-ts" x="75" y="40">all writes · WAL</text></g>
+        <g class="sd-svc" transform="translate(640 16)"><rect width="168" height="52" rx="6"/><text class="sd-t" x="84" y="23">Sync standby</text><text class="sd-ts" x="84" y="40">other zone · failover</text></g>
+        <g class="sd-svc" transform="translate(640 112)"><rect width="168" height="52" rx="6"/><text class="sd-t" x="84" y="23">Read replica</text><text class="sd-ts" x="84" y="40">async · lag ms to s</text></g>
+        <g class="sd-svc" transform="translate(640 208)"><rect width="168" height="52" rx="6"/><text class="sd-t" x="84" y="23">Read replica</text><text class="sd-ts" x="84" y="40">async · other region</text></g>
+        <g class="sd-client" transform="translate(16 208)"><rect width="110" height="52" rx="6"/><text class="sd-t" x="55" y="23">Reads</text><text class="sd-ts" x="55" y="40">may be stale</text></g>
+        <path class="sd-arrow focal" d="M126 66 H240"/>
+        <path class="sd-arrow" d="M390 66 H560 V42 H640"/>
+        <text class="sd-elabel mid" x="476" y="58">WAL, sync</text>
+        <path class="sd-arrow async" d="M560 66 V138 H640"/>
+        <path class="sd-arrow async" d="M560 138 V218 H640"/>
+        <text class="sd-elabel start" x="568" y="104">async</text>
+        <path class="sd-arrow" d="M126 244 H640"/>
+        <path class="sd-arrow" d="M600 244 V148 H640"/>
+        <text class="sd-elabel mid" x="360" y="236">reads spread over replicas</text>
+      </g>
+      <g data-only="2">
+        <g class="sd-zone" transform="translate(168 12)"><rect width="250" height="264" rx="8"/><text x="10" y="18">Region EU</text></g>
+        <g class="sd-zone" transform="translate(462 12)"><rect width="250" height="264" rx="8"/><text x="10" y="18">Region US</text></g>
+        <g class="sd-client" transform="translate(16 56)"><rect width="110" height="52" rx="6"/><text class="sd-t" x="55" y="23">EU users</text><text class="sd-ts" x="55" y="40">write locally</text></g>
+        <g class="sd-client" transform="translate(754 56)"><rect width="110" height="52" rx="6"/><text class="sd-t" x="55" y="23">US users</text><text class="sd-ts" x="55" y="40">write locally</text></g>
+        <g class="sd-svc focal" transform="translate(212 56)"><rect width="160" height="52" rx="6"/><text class="sd-t" x="80" y="23">Leader EU</text><text class="sd-ts" x="80" y="40">accepts writes</text></g>
+        <g class="sd-svc focal" transform="translate(508 56)"><rect width="160" height="52" rx="6"/><text class="sd-t" x="80" y="23">Leader US</text><text class="sd-ts" x="80" y="40">accepts writes</text></g>
+        <g class="sd-svc" transform="translate(212 184)"><rect width="160" height="52" rx="6"/><text class="sd-t" x="80" y="23">Follower EU</text><text class="sd-ts" x="80" y="40">local reads</text></g>
+        <g class="sd-svc" transform="translate(508 184)"><rect width="160" height="52" rx="6"/><text class="sd-t" x="80" y="23">Follower US</text><text class="sd-ts" x="80" y="40">local reads</text></g>
+        <path class="sd-arrow" d="M126 82 H212"/>
+        <path class="sd-arrow" d="M754 82 H668"/>
+        <path class="sd-arrow async both bad" d="M372 82 H508"/>
+        <text class="sd-elabel mid" x="440" y="74">async ≈ 100 ms</text>
+        <text class="sd-elabel mid" x="440" y="100">conflicts!</text>
+        <path class="sd-arrow async" d="M292 108 V184"/>
+        <path class="sd-arrow async" d="M588 108 V184"/>
+      </g>
+      <g data-only="3">
+        <g class="sd-client" transform="translate(16 110)"><rect width="110" height="52" rx="6"/><text class="sd-t" x="55" y="23">Client</text><text class="sd-ts" x="55" y="40">put(k, v)</text></g>
+        <g class="sd-svc focal" transform="translate(220 110)"><rect width="160" height="52" rx="6"/><text class="sd-t" x="80" y="23">Coordinator</text><text class="sd-ts" x="80" y="40">any node · N=3</text></g>
+        <g class="sd-svc" transform="translate(600 20)"><rect width="168" height="52" rx="6"/><text class="sd-t" x="84" y="23">Replica A</text><text class="sd-ts" x="84" y="40">ack ✓</text></g>
+        <g class="sd-svc" transform="translate(600 110)"><rect width="168" height="52" rx="6"/><text class="sd-t" x="84" y="23">Replica B</text><text class="sd-ts" x="84" y="40">ack ✓ → W=2 met</text></g>
+        <g class="sd-svc fail" transform="translate(600 200)"><rect width="168" height="52" rx="6"/><text class="sd-t" x="84" y="23">Replica C</text><text class="sd-ts" x="84" y="40">down: hinted handoff</text></g>
+        <path class="sd-arrow" d="M126 136 H220"/>
+        <path class="sd-arrow focal" d="M380 136 H480 V46 H600"/>
+        <path class="sd-arrow focal" d="M480 136 H600"/>
+        <path class="sd-arrow bad" d="M480 136 V226 H600"/>
+        <text class="sd-elabel mid" x="540" y="128">write to all N</text>
+        <g class="sd-note" transform="translate(16 222)"><rect width="370" height="40" rx="3"/><text x="8" y="16">W=2, R=2, N=3: 2 + 2 &gt; 3, so a read of 2 replicas</text><text x="8" y="32">always includes one with the latest version.</text></g>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Leader-follower"><b>Leader-follower.</b> One writer, so no conflicts. A synchronous standby in another zone makes failover lossless; async replicas scale reads but lag.</li>
+      <li data-title="Multi-leader"><b>Multi-leader.</b> Each region writes locally in a few ms, then leaders exchange changes asynchronously. Two users editing the same record in two regions produce a conflict that must be resolved.</li>
+      <li data-title="Leaderless quorums"><b>Leaderless.</b> Writes go to all N replicas and succeed after W acks; reads ask R replicas and take the newest version. A missed write is repaired later by hinted handoff, read repair and anti-entropy.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync</li><li><i class="async"></i>async</li><li><i class="focal"></i>write path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Sync, async, semi-sync</h3>
+      <p><strong>Asynchronous</strong>: the leader commits and replies, then ships the change. Fastest, and the leader never waits for a slow follower, but if the leader dies, the last few hundred milliseconds of writes may never have left it. <strong>Synchronous</strong>: commit waits for a follower to confirm, so no acknowledged write is lost, at the cost of one extra round trip, about 1 ms across zones, and a stall if that follower is slow. In practice I use <strong>one synchronous standby plus async replicas</strong>: MySQL semi-sync, or Postgres <code>synchronous_standby_names = 'ANY 1 (s1, s2)'</code>, so any one of two standbys can confirm and a single slow standby doesn't stall writes.</p>
+      <p>Two settings decide whether "no acknowledged write is lost" is actually true. In MySQL, semi-sync must use <code>AFTER_SYNC</code> (lossless) mode; the older <code>AFTER_COMMIT</code> mode can show a commit to other readers and then lose it on failover. And MySQL silently falls back to async when no replica answers within <code>rpl_semi_sync_source_timeout</code> (10 seconds by default), so I alert on that fallback, or set a very long timeout so writes stop instead. In Postgres, <code>synchronous_commit</code> must be <code>on</code> (or <code>remote_apply</code>, if reads on the standby must see the write); <code>local</code> or <code>off</code> make it async again.</p>
+
+      <h3>Failover, and why it is the hard part</h3>
+      <ol>
+        <li><strong>Detect</strong> the leader is dead: a heartbeat timeout, typically 10-30 seconds. Too short and a GC pause triggers a needless failover; too long and writes are down longer.</li>
+        <li><strong>Choose</strong> the most up-to-date follower, by consensus in a tool like Patroni (backed by etcd) or Orchestrator, not by a script on one box.</li>
+        <li><strong>Fence</strong> the old leader so it can't accept writes if it comes back: revoke its lease, bump an epoch number that storage checks, or cut its power (STONITH). Without fencing you get <strong>split brain</strong>: two leaders, diverging data.</li>
+        <li><strong>Redirect</strong> clients: update DNS, a virtual IP or the proxy's target.</li>
+      </ol>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Draw now</b>Leader box, three follower boxes, one solid arrow labelled "sync" and two dashed "async".</li>
+        <li><b>Seniority signal</b>Fencing and epochs. Anyone can say "promote a replica"; few say how to stop the old leader writing.</li>
+        <li><b>Common mistake</b>Claiming async failover loses nothing. It loses whatever hadn't shipped.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>What lag does to users, and the fixes</h3>
+      <ul>
+        <li><strong>Read-your-writes</strong>: after my write, I must see it. Fix: the write returns the leader's log position (LSN in Postgres: the log sequence number, a position in the write-ahead log; GTID in MySQL); the client sends it on reads; the router sends the read to a replica whose replay position is at least that, or to the leader. Postgres exposes <code>pg_last_wal_replay_lsn()</code>; MySQL has <code>WAIT_FOR_EXECUTED_GTID_SET</code>. The cheap version: read your own data from the leader for 10 seconds after a write.</li>
+        <li><strong>Monotonic reads</strong>: I must not see newer data, then older. Fix: pin a user's reads to one replica (hash the user ID), or reuse the same position token.</li>
+        <li><strong>Consistent prefix</strong>: I must not see an answer before its question. Fix: keep causally related writes in the same partition, so they replicate in order.</li>
+      </ul>
+      <h3>Conflicts and quorum limits</h3>
+      <p>Multi-leader and leaderless systems both accept concurrent writes to one key. Resolution options: <strong>last-writer-wins</strong> by timestamp (simple, but clock skew silently drops writes), <strong>version vectors</strong> to detect true concurrency and keep both versions for the app to merge, or <strong>CRDTs</strong> such as counters and sets that merge automatically. Often the best fix is avoiding conflicts: give each user a <strong>home region</strong> that owns their writes.</p>
+      <p>And quorums aren't magic: with a <strong>sloppy quorum</strong> (writing to stand-in nodes during a partition) the overlap guarantee is gone, and a write that fails after reaching one replica isn't rolled back. W + R &gt; N gives fresh reads in the normal case, not linearizability.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>The three session guarantees, each with a one-line fix, is what "deep knowledge of replication" sounds like.</li>
+        <li><b>Seniority signal</b>LWW plus clock skew loses data; home-region ownership avoids conflicts entirely.</li>
+        <li><b>If short on time</b>Read-your-writes with the LSN token, and LWW's risk. Skip consistent prefix.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="ryw-title">
+    <p class="sd-fig-title" id="ryw-title">Read-your-writes with a log position token</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Sequence diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 720 330" role="img" aria-label="Sequence: the client updates its profile through the router; the leader commits at log position 105 and the router returns that position as a token. The client then reads with the token; the router asks a follower for its replayed position, which is only 103, so the router reads from the leader instead and returns the fresh profile.">
+      <g class="sd-client" transform="translate(16 8)"><rect width="110" height="34" rx="6"/><text class="sd-t" x="55" y="22">Client</text></g>
+      <g class="sd-svc focal" transform="translate(206 8)"><rect width="120" height="34" rx="6"/><text class="sd-t" x="60" y="22">Router</text></g>
+      <g class="sd-store" transform="translate(406 4)"><path d="M0 8 V34 A60 8 0 0 0 120 34 V8"/><ellipse cx="60" cy="8" rx="60" ry="8"/><text class="sd-t" x="60" y="31">Leader</text></g>
+      <g class="sd-store" transform="translate(586 4)"><path d="M0 8 V34 A60 8 0 0 0 120 34 V8"/><ellipse cx="60" cy="8" rx="60" ry="8"/><text class="sd-t" x="60" y="31">Follower</text></g>
+      <line class="sd-lifeline" x1="71" y1="44" x2="71" y2="322"/>
+      <line class="sd-lifeline" x1="266" y1="44" x2="266" y2="322"/>
+      <line class="sd-lifeline" x1="466" y1="46" x2="466" y2="322"/>
+      <line class="sd-lifeline" x1="646" y1="46" x2="646" y2="322"/>
+      <path class="sd-arrow" d="M71 72 H266"/><text class="sd-elabel mid" x="168" y="66">PUT /profile</text>
+      <path class="sd-arrow" d="M266 98 H466"/><text class="sd-elabel mid" x="366" y="92">UPDATE … COMMIT</text>
+      <path class="sd-arrow reply" d="M466 124 H266"/><text class="sd-elabel mid" x="366" y="118">ok, LSN 105</text>
+      <path class="sd-arrow reply" d="M266 150 H71"/><text class="sd-elabel mid" x="168" y="144">200, token = 105</text>
+      <path class="sd-arrow focal" d="M71 194 H266"/><text class="sd-elabel mid" x="168" y="188">GET /profile, min LSN 105</text>
+      <path class="sd-arrow" d="M266 220 H646"/><text class="sd-elabel mid" x="556" y="214">replayed LSN?</text>
+      <path class="sd-arrow reply bad" d="M646 246 H266"/><text class="sd-elabel mid" x="556" y="240">103: behind</text>
+      <path class="sd-arrow" d="M266 272 H466"/><text class="sd-elabel mid" x="366" y="266">read from leader</text>
+      <path class="sd-arrow reply focal" d="M266 302 H71"/><text class="sd-elabel mid" x="168" y="296">fresh profile</text>
+      <g class="sd-num" transform="translate(84 72)"><circle r="8"/><text>1</text></g>
+      <g class="sd-num" transform="translate(84 194)"><circle r="8"/><text>2</text></g>
+      <g class="sd-num" transform="translate(280 220)"><circle r="8"/><text>3</text></g>
+      <g class="sd-num" transform="translate(280 272)"><circle r="8"/><text>4</text></g>
+    </svg>
+    </div>
+    <figcaption>Most of the time the follower has caught up (lag is usually milliseconds) and serves the read; the leader only takes reads from users who wrote in the last moment.</figcaption>
+  </figure>
+</section>
+
+<!-- ===================== 3. IN A DESIGN ===================== -->
+<section class="phase" id="p-use" aria-labelledby="h-use">
+  <div class="phase-head"><span class="phase-tag">3 · When I'd use it in a design</span><h2 id="h-use">Choosing per data set</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul>
+        <li><strong>Most OLTP data</strong> (users, orders, payments): leader-follower in one region. Sync standby in a second zone for zero data loss, async read replicas for read scale. For payments, reads that decide money go to the leader.</li>
+        <li><strong>Global, write-anywhere, high-volume data that tolerates merging</strong> (shopping cart, presence, counters, telemetry): leaderless with tunable consistency, such as Cassandra at <code>LOCAL_QUORUM</code> per region.</li>
+        <li><strong>Global users who mostly edit their own data</strong> (profiles, settings, documents): multi-region with a <strong>home region per user</strong>. Writes go to the home region; other regions hold async copies for reads. No conflicts, local reads everywhere.</li>
+        <li><strong>Collaborative data</strong> where conflicts are the point (shared documents, offline-first apps): CRDTs or operational transformation, which are designed to merge.</li>
+        <li><strong>Strongly consistent global data</strong> (a ledger, inventory across regions): consensus replication, Raft or Paxos per shard, as in Spanner, CockroachDB or etcd. A write costs a majority round trip, which across regions is tens of milliseconds.</li>
+      </ul>
+      <p>And I always state the <strong>RPO and RTO</strong>: with a sync standby (lossless semi-sync with an alert on fallback, or Postgres <code>synchronous_commit = on</code>), RPO is zero and RTO is the 30-60 seconds of detection plus promotion; otherwise RPO is the lag; with only async cross-region copies, RPO is the lag, usually under a second.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>RPO (data you can lose) and RTO (time to recover) are the words reliability reviews use.</li>
+        <li><b>Seniority signal</b>The home-region pattern: it gets multi-region writes without conflict resolution.</li>
+        <li><b>Common mistake</b>Active-active multi-leader for a bank balance. Money needs one owner per account.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. COMPARE ===================== -->
+<section class="phase" id="p-compare" aria-labelledby="h-compare">
+  <div class="phase-head"><span class="phase-tag">4 · Compare</span><h2 id="h-compare">Side by side</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Replication topologies. The accent row is the default for transactional data.</caption>
+      <thead><tr><th scope="col">Topology</th><th scope="col">Writes</th><th scope="col">Conflicts</th><th scope="col">Failover</th><th scope="col">Read freshness</th><th scope="col">Examples</th></tr></thead>
+      <tbody>
+        <tr class="pick"><th scope="row">Leader-follower</th><td>One leader</td><td><span class="mark good">None</span></td><td><span class="mark meh">Detect, promote, fence</span></td><td>Leader fresh; followers lag</td><td>Postgres, MySQL, MongoDB</td></tr>
+        <tr><th scope="row">Multi-leader</th><td>Leader per region</td><td><span class="mark bad">Yes</span>: LWW, merge, CRDT</td><td>Other region keeps writing</td><td>Local is fresh; remote lags ≈ 100 ms+</td><td>MySQL multi-primary, Postgres BDR, CouchDB</td></tr>
+        <tr><th scope="row">Leaderless</th><td>Any replica, W acks</td><td><span class="mark meh">Yes</span>: versions, LWW</td><td><span class="mark good">None needed</span></td><td>Tunable with W, R</td><td>Cassandra, ScyllaDB, Riak</td></tr>
+        <tr><th scope="row">Consensus (Raft/Paxos)</th><td>Leader + majority</td><td><span class="mark good">None</span></td><td><span class="mark good">Automatic election</span></td><td>Linearizable if reads go via the leader</td><td>etcd, Spanner, CockroachDB</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Commit modes for leader-follower.</caption>
+      <thead><tr><th scope="col">Mode</th><th scope="col">Commit waits for</th><th scope="col">Extra latency</th><th scope="col">Data lost on leader crash</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Async</th><td>Leader's own WAL fsync</td><td><span class="mark good">None</span></td><td><span class="mark bad">Unshipped writes</span></td></tr>
+        <tr class="pick"><th scope="row">Semi-sync / quorum sync</th><td>Any 1 of k standbys</td><td>≈ 1 RTT in region (≈ 1 ms)</td><td><span class="mark good">None</span> (if fenced, AFTER_SYNC, and fallback to async is alerted or blocked)</td></tr>
+        <tr><th scope="row">Fully sync</th><td>All standbys</td><td>Slowest standby</td><td><span class="mark good">None</span>, but stalls when one is slow</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="beat">
+    <div class="say">
+      <p>My default is the accent rows: one leader, one synchronous standby among two, async replicas for reads, and a consensus system only for the small data that must be linearizable.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Say the RPO next to whichever row you pick: zero with a sync standby, the lag without one.</li>
+        <li><b>Seniority signal</b>Mentioning consensus replication as a fourth option, and its cross-region write cost.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. IN CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · In code</span><h2 id="h-code">Quorum overlap and a read-your-writes router</h2><span class="phase-time">≈ 1 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Two claims I make above, checked by brute force: every write set and read set overlap exactly when W + R &gt; N, and an LSN token makes a lagging follower safe to read from.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>replication.py · runnable: <code>python3 replication.py</code></figcaption>
+        <pre><code>"""Two replication ideas you can check by brute force:
+1. Leaderless quorums: with W + R &gt; N every read set overlaps every write set.
+2. Read-your-writes over async followers: route by the client's last-write LSN."""
+from __future__ import annotations
+
+import itertools
+import threading
+from dataclasses import dataclass, field
+
+
+# ------------------------------------------------------------------ 1. quorums
+@dataclass
+class Versioned:
+    version: int = 0
+    value: str | None = None
+
+
+def stale_read_possible(n: int, w: int, r: int) -&gt; bool:
+    """Try every write set of size W and read set of size R. Can a read miss the write?"""
+    for write_set in itertools.combinations(range(n), w):
+        replicas = [Versioned() for _ in range(n)]
+        for i in write_set:
+            replicas[i] = Versioned(1, "new")
+        for read_set in itertools.combinations(range(n), r):
+            newest = max((replicas[i] for i in read_set), key=lambda v: v.version)
+            if newest.value != "new":
+                return True
+    return False
+
+
+# ---------------------------------------------- 2. leader + async followers + RYW
+@dataclass
+class Node:
+    name: str
+    applied_lsn: int = 0
+    data: dict[str, str] = field(default_factory=dict)
+
+
+class Cluster:
+    """Leader assigns a log sequence number (LSN) per write; followers apply the log later."""
+
+    def __init__(self, followers: int) -&gt; None:
+        self.leader = Node("leader")
+        self.followers = [Node(f"f{i}") for i in range(followers)]
+        self.log: list[tuple[int, str, str]] = []
+        self._lock = threading.Lock()
+
+    def write(self, key: str, value: str) -&gt; int:
+        with self._lock:
+            lsn = len(self.log) + 1
+            self.log.append((lsn, key, value))
+            self.leader.data[key] = value
+            self.leader.applied_lsn = lsn
+            return lsn                              # returned to the client as a token
+
+    def replicate(self, follower: Node, upto: int) -&gt; None:
+        """Async shipping: apply log entries up to `upto` (simulates lag)."""
+        with self._lock:
+            for lsn, key, value in self.log[follower.applied_lsn:upto]:
+                follower.data[key] = value
+                follower.applied_lsn = lsn
+
+
+class ReadRouter:
+    """Read-your-writes: serve from any follower that has applied the client's last LSN,
+    otherwise fall back to the leader. Same token gives monotonic reads."""
+
+    def __init__(self, cluster: Cluster) -&gt; None:
+        self.cluster = cluster
+
+    def read(self, key: str, min_lsn: int = 0) -&gt; tuple[str, str | None]:
+        for f in self.cluster.followers:
+            if f.applied_lsn &gt;= min_lsn:
+                return f.name, f.data.get(key)
+        return "leader", self.cluster.leader.data.get(key)
+
+
+if __name__ == "__main__":
+    table = {(n, w, r): stale_read_possible(n, w, r) for n, w, r in
+             [(3, 2, 2), (3, 1, 3), (3, 3, 1), (3, 1, 1), (3, 2, 1), (5, 3, 3), (5, 2, 3)]}
+    for (n, w, r), stale in table.items():
+        print(f"N={n} W={w} R={r}  W+R&gt;N={w + r &gt; n!s:5}  stale read possible: {stale}")
+        assert stale == (w + r &lt;= n)
+
+    c = Cluster(followers=2)
+    router = ReadRouter(c)
+    c.write("name", "Ada")
+    c.replicate(c.followers[0], 1)
+    c.replicate(c.followers[1], 1)
+    token = c.write("name", "Ada Lovelace")          # client keeps token = LSN 2
+    c.replicate(c.followers[1], 2)                   # only f1 has caught up
+
+    who, val = router.read("name")                   # no token: may be stale
+    assert (who, val) == ("f0", "Ada")
+    who, val = router.read("name", min_lsn=token)    # with token: never stale
+    assert (who, val) == ("f1", "Ada Lovelace")
+    token = c.write("name", "A. Lovelace")           # nobody has LSN 3 yet
+    assert router.read("name", min_lsn=token) == ("leader", "A. Lovelace")
+    print("read-your-writes router ok")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>The pigeonhole argument (two sets of sizes W and R in N items must share one if W + R &gt; N) is the whole proof. Say it in one sentence.</li>
+        <li><b>Also mention</b>Common settings: N=3 with W=2, R=2; or W=1, R=3 for fast writes; W=3, R=1 for fast reads.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Replica lag suddenly jumps to minutes. Why, and what do you do?</summary><div class="ans"><p>Usual causes: a big batch write or migration on the leader, a long-running query on the replica blocking replay, or a replica that's under-provisioned for I/O. Meanwhile I take lagging replicas out of the read pool automatically when lag exceeds a threshold, say 5 seconds, so users don't see stale data, and throttle the batch job.</p></div></details>
+    <details><summary>How does statement-based replication differ from row-based?</summary><div class="ans"><p>Statement-based ships the SQL text, which is compact but breaks with non-deterministic functions like <code>NOW()</code> or <code>RAND()</code>. Row-based (MySQL's default) ships the changed rows, which is deterministic and what CDC tools such as Debezium read. Postgres ships physical WAL for replicas and offers logical decoding for row-level change streams.</p></div></details>
+    <details><summary>How do you avoid split brain?</summary><div class="ans"><p>Leadership must come from a majority, from a consensus store such as etcd or ZooKeeper, so two leaders can't both hold the lease. Then every write carries the leader's epoch, and storage or followers reject a lower epoch: a fencing token. A leader that can't renew its lease within its timeout stops accepting writes on its own.</p></div></details>
+    <details><summary>Can I read from replicas for a "check then write" flow?</summary><div class="ans"><p>No. A stale read can approve something the leader would reject, like spending a balance that was already spent. The check must happen on the leader inside the write transaction, ideally as a conditional update. Replicas are for reads that only display data.</p></div></details>
+    <details><summary>What are read repair and anti-entropy?</summary><div class="ans"><p>In leaderless systems, read repair fixes a stale replica when a read notices it returned an older version. Anti-entropy is a background job that compares replicas using Merkle trees, hashes over key ranges, so two replicas find which ranges differ by exchanging a few hashes instead of all the data. Cassandra's repair does this and should run more often than the tombstone grace period, 10 days by default.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"Add read replicas to scale."</p><p class="yes">"Async read replicas for display reads; anything a user just wrote is read with an LSN token, so it's never stale."</p></li>
+    <li><p class="no">"If the primary dies we promote a replica."</p><p class="yes">"Patroni detects within about 30 seconds, promotes the sync standby so RPO is zero, and fences the old primary by epoch."</p></li>
+    <li><p class="no">"Multi-master so every region can write."</p><p class="yes">"Each user has a home region that owns their writes, so there are no conflicts; other regions serve async copies."</p></li>
+    <li><p class="no">"Quorums make it strongly consistent."</p><p class="yes">"W=2, R=2 of 3 gives fresh reads normally, but with sloppy quorums and LWW it isn't linearizable."</p></li>
+    <li><p class="no">"Last write wins is fine."</p><p class="yes">"LWW by wall clock silently drops a write under clock skew; for a cart I'd merge, for a counter I'd use a CRDT."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Replication gives availability, read scale and locality; leader-follower, multi-leader and leaderless trade simplicity against write locality.</li>
+      <li>One synchronous standby plus async replicas gives zero data loss on failover with about 1 ms extra per commit.</li>
+      <li>Failover is detect, elect by consensus, fence with an epoch, redirect; without fencing you get split brain.</li>
+      <li>Lag breaks read-your-writes and monotonic reads; fix with an LSN token and per-user replica pinning.</li>
+      <li>Concurrent writers need conflict handling: LWW loses data, version vectors or CRDTs merge, and a home region avoids conflicts.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="databases.html"><small>← Previous</small><span class="title">Databases: SQL vs NoSQL</span></a>
+  <a class="next" href="sharding.html"><small>Next →</small><span class="title">Partitioning and sharding</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

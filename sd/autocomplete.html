@@ -1,0 +1,603 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Search autocomplete · System design</title>
+<meta name="description" content="Design search autocomplete (typeahead), answered as you would say it in a 45-minute system design interview: requirements, estimates, the trie with precomputed top-k, the offline and streaming pipelines, serving and caching.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Search autocomplete</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · HLD question 8 of 16</p>
+  <h1>Design search autocomplete</h1>
+  <p class="big-idea">Every keystroke is a request with a 100 ms budget, so nothing can be computed at query time: <em>precompute the top 10 completions for every prefix offline, serve them from memory, and add a small streaming layer for what's trending right now</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: mid to senior</span><span>Uses: <a href="caching.html">caching and CDN</a>, <a href="messaging.html">streams</a>, <a href="back-of-envelope.html">estimation</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design the autocomplete for a search box. As the user types, show the 10 most likely completions, ranked by popularity, and keep them reasonably up to date.</p>
+    <p class="sd-q-meta">Looks like a data-structures question; it's really about splitting work between an offline pipeline and a tiny, fast serving path.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you choose a structure that answers in O(prefix length): a trie with top-k cached at each node, or a prefix table?</li>
+      <li>Do you separate the offline build (aggregation, decay, filtering) from serving, and swap index versions safely?</li>
+      <li>Do you use every layer to cut load and latency: client debounce, browser cache, CDN, in-memory replicas?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before I draw anything, a few questions that change the design: what we rank by, how fresh it must be, and whether it's personal.</p>
+      <ul class="req">
+        <li><b>F1</b> For a typed prefix, return the <strong>top 10 completions</strong>, prefix match only.</li>
+        <li><b>F2</b> Rank by <strong>popularity of past searches</strong>, weighted towards recent days.</li>
+        <li><b>F3</b> Trending queries show up within <strong>about 15 minutes</strong>; the rest can update daily.</li>
+        <li><b>F4</b> Never suggest offensive, unsafe or personal queries.</li>
+        <li class="out"><b>—</b> Out of scope for now: spelling correction and personal history. I'll mention where they plug in.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> <strong>100 million daily users</strong>, 5 searches each.</li>
+        <li><b>N2</b> End-to-end <strong>under 100 ms</strong> so suggestions keep up with typing; that leaves about <strong>10 ms on the server</strong>.</li>
+        <li><b>N3</b> Highly available, but <span class="hl">slightly stale suggestions are fine</span>: if the pipeline breaks, yesterday's suggestions are still good.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>"How fresh?" decides between a daily batch and a streaming layer. Ask it explicitly.</li>
+        <li><b>Draw now</b>Requirements and the latency budget: 100 ms total, 10 ms server.</li>
+        <li><b>Seniority signal</b>Raising content safety (F4) unprompted.</li>
+        <li><b>Common mistake</b>Treating this as a search engine. Autocomplete ranks past queries, not documents.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The two numbers I need are requests per second and the size of the index, because together they say whether the index fits in one machine's memory.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Typed query ≈ 20 characters; with a 100 ms debounce, ≈ 6 requests per search. Peak = 3 × average. 30% of requests answered by the browser cache or CDN. Index keeps 100 M distinct queries; ≈ 5 new prefix nodes per query after sharing, prefixes capped at 20 characters; ≈ 60 B per node when packed (top-10 query ids as 4-byte ints + compact edges); 24 B per query string.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Searches per day</td><td>100 M × 5</td><td>500 M</td></tr>
+            <tr><td>Suggest requests per day</td><td>500 M × 6</td><td>3 billion</td></tr>
+            <tr><td>Requests, average</td><td>3 B ÷ 86,400</td><td>≈ 35,000 /s</td></tr>
+            <tr><td>Requests, peak</td><td>34,722 × 3</td><td>≈ 104,000 /s</td></tr>
+            <tr><td>Reaching our servers, peak</td><td>104,167 × 70%</td><td>≈ 73,000 /s</td></tr>
+            <tr><td>Prefix nodes</td><td>100 M queries × 5</td><td>500 M</td></tr>
+            <tr class="total"><td>Index in memory, packed</td><td>500 M × 60 B + 100 M × 24 B</td><td>≈ 32 GB</td></tr>
+            <tr><td>… with naive objects</td><td>500 M × 100-150 B + 2.4 GB</td><td>≈ 50-80 GB</td></tr>
+            <tr><td>Query log</td><td>500 M searches × 100 B</td><td>50 GB / day</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The key result: <strong>the whole index is about 32 GB packed (arrays or an FST), or 50-80 GB as naive objects with child pointers; either fits in RAM on a 128-256 GB machine</strong>. In my head: 500 million nodes × 60 bytes is 30 GB, plus 2.4 GB of query strings. I don't need to shard it; I replicate it. At 73,000 requests a second and roughly 25,000 lookups a second per node, 3 nodes would do. I'll run 9, three per zone, for headroom and zone failure. Only submitted searches are logged, not keystrokes, so the pipeline handles 50 GB a day.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>"It fits in RAM, so replicate, don't shard" is the decision this estimate exists to make.</li>
+        <li><b>Draw now</b>The table; circle 32 GB and 73,000/s.</li>
+        <li><b>Seniority signal</b>Counting debounced requests per search, and the share absorbed by caches.</li>
+        <li><b>Common mistake</b>Counting one request per keystroke and concluding you need a huge sharded cluster.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The API contract</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>One GET, designed to be cacheable: the prefix is normalised, lowercased and trimmed, so identical prefixes share cache entries, and there is no user id in the URL.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>Suggest API</figcaption>
+        <pre><code>GET /v1/suggest?q=wea&amp;locale=en-IN&amp;n=10
+HTTP/1.1 200 OK
+Cache-Control: public, max-age=300            // short prefixes are cached at the CDN
+ETag: "idx-2026-11-27.3"
+{ "prefix": "wea",
+  "suggestions": ["weather", "weather tomorrow", "weather radar", "..."],
+  "index_version": "2026-11-27.3" }
+
+// logged separately when the user actually searches or clicks a suggestion
+POST /v1/search-events
+{ "query": "weather tomorrow", "source": "suggestion", "position": 2, "locale": "en-IN" }</code></pre>
+      </figure>
+      <p>The client debounces by about 100 ms, cancels the previous request when a new key arrives, and keeps a small in-memory cache, so backspacing costs nothing.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>A cacheable URL is the cheapest scaling decision in the whole design.</li>
+        <li><b>Seniority signal</b>Logging which suggestion was clicked and at which position: the feedback loop for ranking.</li>
+        <li><b>Common mistake</b>Putting the user id or a session token in the URL, which makes every response uncacheable.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Logs, aggregates and the index</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Three forms of the same data, each built from the one before:</p>
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>Raw log, daily aggregate (data lake tables) and the serving index</figcaption>
+        <pre><code>-- 1. raw events (Kafka -&gt; data lake, Parquet, partitioned by day)
+CREATE TABLE search_events (event_time TIMESTAMP, query TEXT, locale TEXT, user_hash TEXT);
+
+-- 2. daily aggregate: one row per query per locale per day
+CREATE TABLE query_counts (
+  day DATE, locale TEXT, query TEXT,
+  searches BIGINT, distinct_users BIGINT,
+  PRIMARY KEY (day, locale, query)
+);
+
+-- 3. serving index: not a table. A versioned binary snapshot per locale:
+--    trie nodes, each holding the ids of its top-10 completions,
+--    plus a table of query strings. Built daily, ~32 GB, loaded into RAM.</code></pre>
+      </figure>
+      <p><code>distinct_users</code> is there for privacy: a query only enters the index if at least 50 different users searched it, so a rare query containing someone's name or phone number never becomes a suggestion.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>It shows the pipeline has stages, and the privacy threshold is a strong product detail.</li>
+        <li><b>Draw now</b>Three boxes in a row: events → daily counts → index snapshot.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>Two halves: a <strong>serving path</strong> on top that only reads, and a <strong>data pipeline</strong> underneath that builds what it reads.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Search autocomplete: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 440" role="img" aria-label="The browser debounces keystrokes and calls a CDN, which forwards misses to suggest servers holding the whole index in memory. The search service logs submitted queries to Kafka. A daily batch job aggregates, decays and filters counts and writes a versioned index snapshot to object storage, which suggest servers load and swap atomically. A streaming job computes trending queries into a small overlay that suggest servers merge in.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 60)"><rect width="112" height="52" rx="6"/><text class="sd-t" x="56" y="23">Browser / app</text><text class="sd-ts" x="56" y="40">debounce 100 ms</text></g>
+        <g class="sd-lb" transform="translate(176 60)"><rect width="128" height="52" rx="6"/><text class="sd-t" x="64" y="23">CDN</text><text class="sd-ts" x="64" y="40">short prefixes · 5 min</text></g>
+        <g class="sd-svc focal" transform="translate(360 60)"><rect width="150" height="52" rx="6"/><text class="sd-t" x="75" y="23">Suggest servers ×9</text><text class="sd-ts" x="75" y="40">whole index in RAM</text></g>
+        <path class="sd-arrow focal" d="M128 80 H176"/>
+        <path class="sd-arrow focal" d="M304 80 H360"/>
+        <path class="sd-arrow reply" d="M360 100 H304"/>
+        <path class="sd-arrow reply" d="M176 100 H128"/>
+        <text class="sd-elabel mid" x="332" y="128">top 10</text>
+        <g class="sd-num" transform="translate(152 80)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(332 80)"><circle r="9"/><text>2</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-svc" transform="translate(16 330)"><rect width="128" height="52" rx="6"/><text class="sd-t" x="64" y="23">Search service</text><text class="sd-ts" x="64" y="40">submitted queries</text></g>
+        <g class="sd-queue" transform="translate(176 334)"><rect width="128" height="44" rx="6"/><line x1="100" y1="8" x2="100" y2="36"/><line x1="110" y1="8" x2="110" y2="36"/><line x1="120" y1="8" x2="120" y2="36"/><text class="sd-t" x="50" y="20">Kafka</text><text class="sd-ts" x="50" y="35">search events</text></g>
+        <path class="sd-arrow async" d="M144 356 H176"/>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc" transform="translate(360 350)"><rect width="150" height="52" rx="6"/><text class="sd-t" x="75" y="23">Batch builder</text><text class="sd-ts" x="75" y="40">Spark · daily</text></g>
+        <g class="sd-store" transform="translate(744 340)"><path d="M0 10 V62 A60 10 0 0 0 120 62 V10"/><ellipse cx="60" cy="10" rx="60" ry="10"/><text class="sd-t" x="60" y="42">Snapshots</text><text class="sd-ts" x="60" y="58">object store</text></g>
+        <path class="sd-arrow async" d="M304 362 H330 V376 H360"/>
+        <path class="sd-arrow" d="M510 376 H744"/>
+        <text class="sd-elabel mid" x="627" y="368">write index v2026-11-27</text>
+        <path class="sd-arrow async" d="M804 340 V36 H435 V60"/>
+        <text class="sd-elabel mid" x="620" y="28">load, warm, swap atomically</text>
+      </g>
+      <g data-step="4">
+        <g class="sd-svc" transform="translate(360 240)"><rect width="150" height="52" rx="6"/><text class="sd-t" x="75" y="23">Stream job</text><text class="sd-ts" x="75" y="40">Flink · 5-min windows</text></g>
+        <g class="sd-cache" transform="translate(580 140)"><rect width="150" height="52" rx="6"/><text class="sd-t" x="75" y="23">Trending overlay</text><text class="sd-ts" x="75" y="40">≈ 10k queries · Redis</text></g>
+        <path class="sd-arrow async" d="M304 350 H330 V266 H360"/>
+        <path class="sd-arrow async" d="M510 266 H655 V192"/>
+        <path class="sd-arrow async" d="M580 166 H435 V112"/>
+        <text class="sd-elabel mid" x="508" y="158">poll every 10 s</text>
+      </g>
+      <g data-step="5">
+        <g class="sd-note" transform="translate(16 220)"><rect width="300" height="56" rx="3"/><text x="8" y="17">filters before indexing: ≥ 50 distinct users,</text><text x="8" y="33">blocklist and safety classifier,</text><text x="8" y="49">no emails, phone numbers or card numbers</text></g>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Serve from memory"><b>Serve from memory.</b> (1) The client sends the debounced prefix; the CDN answers 1-2 character prefixes from its cache. (2) Misses reach a suggest server, which walks the prefix in its in-memory trie and returns the precomputed top 10, in about 1 ms.</li>
+      <li data-title="Log what users search"><b>Log what users search.</b> The search service emits an event for every submitted search and clicked suggestion to Kafka. Keystrokes are not logged.</li>
+      <li data-title="Daily batch build"><b>Daily batch build.</b> A Spark job aggregates 30 days of counts with time decay, applies the filters, builds a trie per locale with the top 10 cached at every node, and writes a versioned snapshot. Suggest servers download it, warm it, and swap the pointer atomically.</li>
+      <li data-title="Trending overlay"><b>Trending overlay.</b> A Flink job counts queries in 5-minute windows and flags ones growing much faster than their baseline. About 10,000 trending queries go into a small overlay that suggest servers poll every 10 seconds and merge with the snapshot's list.</li>
+      <li data-title="Safety filters"><b>Safety filters.</b> Before anything enters the index or the overlay: a minimum of 50 distinct users, a blocklist plus a classifier for offensive content, and pattern filters for personal data.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / reply</li><li><i class="focal"></i>keystroke path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>The serving path has no database in it at all. A suggest server is a process with a 32 GB data structure in RAM and an HTTP handler. That's why it can answer in about a millisecond, and why a failed pipeline only means slightly older suggestions.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>"No database on the serving path" is the cleanest summary of the design.</li>
+        <li><b>Draw now</b>Serving on top, pipeline below, the snapshot arrow closing the loop on the right.</li>
+        <li><b>Seniority signal</b>Atomic snapshot swap with warm-up, and a separate fast path for trends.</li>
+        <li><b>Common mistake</b>Updating the trie in place on every search; it needs locks on the hot path and lets a spam burst into suggestions immediately.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The three areas worth going deep on: <strong>the data structure</strong>, <strong>the ranking pipeline and freshness</strong>, and <strong>serving latency</strong>. Data structure first?</p>
+      <h3>Deep dive A: the data structure</h3>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-26</span></p>
+      <ul>
+        <li><b>Why say this</b>Interviewers often start here; having the table ready shows you've compared options.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Ways to answer "top 10 completions of a prefix". The accent row is the choice.</caption>
+      <thead><tr><th scope="col">Structure</th><th scope="col">Lookup</th><th scope="col">Memory</th><th scope="col">Updates</th><th scope="col">Notes</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Trie, search the subtree per request</th><td><span class="mark bad">O(subtree)</span>: millions of nodes under "a"</td><td>Small</td><td>Easy</td><td>Too slow for short prefixes</td></tr>
+        <tr class="pick"><th scope="row">Trie with top-k at every node</th><td><span class="mark good">O(prefix length)</span></td><td>≈ 32 GB</td><td>Rebuild offline</td><td>Fits in RAM; one walk, no sorting at query time</td></tr>
+        <tr><th scope="row">Prefix → top-k table (KV store)</th><td><span class="mark good">O(1)</span></td><td>More: every prefix is a full key</td><td>Rebuild offline</td><td>Easy to shard in Redis or Cassandra; good if the index outgrows one machine</td></tr>
+        <tr><th scope="row">Search engine completion (edge n-grams)</th><td><span class="mark meh">Fast</span></td><td>Large</td><td>Near real time</td><td>Fuzzy matching built in; fine at smaller scale</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <p>I'll take the <strong>trie with the top 10 stored at every node</strong>. Building it bottom-up is one pass: each node's list is the best 10 of its own query and its children's lists. Lookup walks one node per character and returns the stored list, so "w" costs the same as "weather tom".</p>
+      <p class="stage">The one idea to write: every prefix node keeps its own top 10, so a lookup is a walk, never a sort. (about 18 lines: insert updates the top 10 along the path.)</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard: <code>trie_core.py</code> · runnable</figcaption>
+        <pre><code>K = 10
+
+
+class Node:
+    __slots__ = ("kids", "top")
+
+    def __init__(self):
+        self.kids, self.top = {}, []                 # top: up to K (score, query), best first
+
+
+def insert(root: Node, query: str, score: int) -&gt; None:
+    """Offline build: add the query to the top-K list of every prefix node on its path."""
+    node = root
+    for ch in query:
+        node = node.kids.setdefault(ch, Node())
+        node.top = sorted(node.top + [(score, query)], reverse=True)[:K]
+
+
+def suggest(root: Node, prefix: str) -&gt; list[str]:
+    node = root
+    for ch in prefix:                                # O(prefix length), no sorting at query time
+        node = node.kids.get(ch)
+        if node is None:
+            return []
+    return [q for _, q in node.top]
+
+
+if __name__ == "__main__":
+    root = Node()
+    for q, s in [("weather", 90), ("web mail", 40), ("wells fargo", 60), ("weather today", 70)]:
+        insert(root, q, s)
+    assert suggest(root, "we") == ["weather", "weather today", "wells fargo", "web mail"]
+    assert suggest(root, "wea") == ["weather", "weather today"] and suggest(root, "x") == []</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>trie.py · runnable: <code>python3 trie.py</code></figcaption>
+        <pre><code>"""Autocomplete index: a trie with the top-k completions precomputed at every node,
+built offline from decayed query counts, plus a small trending overlay at read time."""
+from __future__ import annotations
+
+import heapq
+import math
+from dataclasses import dataclass, field
+
+K = 10
+MAX_PREFIX = 20                   # prefixes longer than this fall back to search
+
+
+def decayed_score(daily_counts: list[int], half_life_days: float = 7.0) -&gt; float:
+    """daily_counts[0] is today. Each day back weighs 2^(-d / half_life)."""
+    lam = math.log(2) / half_life_days
+    return sum(c * math.exp(-lam * d) for d, c in enumerate(daily_counts))
+
+
+@dataclass
+class TrieNode:
+    children: dict[str, "TrieNode"] = field(default_factory=dict)
+    top: list[tuple[float, str]] = field(default_factory=list)   # best first, at most K
+
+
+class Index:
+    """Immutable after build: the serving fleet loads a snapshot and swaps it atomically."""
+
+    def __init__(self, scores: dict[str, float], k: int = K) -&gt; None:
+        self.k = k
+        self.root = TrieNode()
+        for q, s in scores.items():
+            self._insert(q, s)
+        self._fill(self.root)
+
+    def _insert(self, query: str, score: float) -&gt; None:
+        node = self.root
+        for ch in query[:MAX_PREFIX]:
+            node = node.children.setdefault(ch, TrieNode())
+        node.top.append((score, query))    # leaf-level candidates; merged upward in _fill
+
+    def _fill(self, node: TrieNode) -&gt; list[tuple[float, str]]:
+        cands = list(node.top)
+        for child in node.children.values():
+            cands.extend(self._fill(child))
+        node.top = heapq.nsmallest(self.k, cands, key=lambda t: (-t[0], t[1]))
+        return node.top
+
+    def suggest(self, prefix: str, n: int = K) -&gt; list[str]:
+        node = self.root
+        for ch in prefix.lower()[:MAX_PREFIX]:
+            node = node.children.get(ch)
+            if node is None:
+                return []
+        return [q for _, q in node.top[:n]]   # O(len(prefix)): no subtree walk at query time
+
+
+def with_trending(index: Index, trending: dict[str, float], prefix: str, n: int = K) -&gt; list[str]:
+    """Merge the snapshot's list with a small streaming overlay (last ~15 min)."""
+    node: TrieNode | None = index.root
+    for ch in prefix.lower()[:MAX_PREFIX]:
+        node = node.children.get(ch) if node else None
+    snap = node.top if node else []
+    fresh = [(s, q) for q, s in trending.items() if q.startswith(prefix.lower())]
+    best: dict[str, float] = {}
+    for s, q in list(snap) + fresh:
+        best[q] = max(best.get(q, 0.0), s)
+    return [q for q, _ in sorted(best.items(), key=lambda t: (-t[1], t[0]))[:n]]
+
+
+if __name__ == "__main__":
+    counts = {
+        "weather": [900, 950, 920, 910, 905, 930, 940],
+        "weather tomorrow": [400, 380, 390, 410, 395, 400, 405],
+        "web series": [300, 280, 250, 200, 150, 120, 100],
+        "webinar": [50, 60, 55, 50, 45, 40, 50],
+        "wedding dresses": [120, 130, 125, 140, 135, 130, 128],
+        "world cup": [10, 10, 10, 10, 10, 2_000, 2_500],   # big last week, faded
+    }
+    scores = {q: decayed_score(c) for q, c in counts.items()}
+    assert scores["weather"] &gt; scores["world cup"] &gt; scores["web series"]
+
+    idx = Index(scores, k=3)
+    assert idx.suggest("we") == ["weather", "weather tomorrow", "web series"]
+    assert idx.suggest("web") == ["web series", "webinar"]
+    assert idx.suggest("WEA") == ["weather", "weather tomorrow"]
+    assert idx.suggest("xyz") == []
+    assert idx.suggest("") == ["weather", "world cup", "weather tomorrow"]
+
+    # A breaking query appears in the overlay before the next snapshot build.
+    trending = {"webb telescope images": 5_000.0}
+    assert with_trending(idx, trending, "web")[0] == "webb telescope images"
+    print("ok:", idx.suggest("we"), {q: round(s) for q, s in scores.items()})</code></pre>
+      </figure>
+      <p>Two memory tricks keep it at about 32 GB: nodes store 4-byte query ids instead of strings, and single-child chains are merged into one node with a string label, a radix tree, which removes most nodes in long tails.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 26-31</span></p>
+      <ul>
+        <li><b>Why say this</b>"Top-k cached at each node" trades memory for O(prefix) lookups: say both halves of that trade.</li>
+        <li><b>Draw now</b>A small trie w → we → wea, each node with its top-3 list beside it.</li>
+        <li><b>Seniority signal</b>Ids instead of strings, and radix compression.</li>
+        <li><b>Common mistake</b>A heap over the subtree at query time; it's correct but blows the latency budget for short prefixes.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: ranking and freshness</h3>
+      <p>The score of a query is its daily counts with <strong>exponential decay</strong>: weight 2<sup>-d/7</sup> for a count d days ago, a 7-day half-life. A 30-day-old count is worth about 5% of today's, so last month's news fades but evergreen queries stay. I count distinct users more than raw searches, so one bot searching 10,000 times can't push a query up.</p>
+      <p>The daily build covers the long term. For "this happened 10 minutes ago", the Flink job keeps 5-minute counts and compares each query with its usual rate; a query growing, say, 20 times faster than its baseline with enough distinct users becomes trending. The overlay is tiny, about 10,000 queries, and suggest servers merge it into the snapshot list at request time, as in <code>with_trending</code> above.</p>
+      <p>Index versions are immutable. Each server downloads the new snapshot, loads it next to the old one, runs a few hundred canary lookups, then swaps a pointer. Rollback is swapping back. While both are loaded a server needs about 64 GB, which sets the machine size.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 31-35</span></p>
+      <ul>
+        <li><b>Why say this</b>Batch plus speed layer is the standard answer to "how fresh?". The decay formula shows you can make "recent" precise.</li>
+        <li><b>Seniority signal</b>Distinct users against bots, and blue/green index swaps with rollback.</li>
+        <li><b>Common mistake</b>Ranking by all-time counts, so old queries never leave.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: serving under 100 ms</h3>
+      <ul>
+        <li><strong>Client:</strong> 100 ms debounce, cancel stale requests, cache responses per prefix for the session. That alone removes most requests.</li>
+        <li><strong>CDN:</strong> one- and two-character prefixes are only about 1,300 keys per locale for letters and digits, and they're the most requested. Cached at the edge for 5 minutes, they never reach us.</li>
+        <li><strong>Server:</strong> full replicas, so any node answers any prefix; no hot shard for "a" or "s", which is the problem with sharding by first letter. A node is behind an L7 load balancer in each zone.</li>
+        <li><strong>Locales:</strong> one index per language and region. Latin-script queries are normalised (case, accents); for other scripts we index the script and a transliteration.</li>
+        <li><strong>Personalisation</strong> without breaking caching: the server returns global suggestions; the client blends in the user's own recent searches locally.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+      <ul>
+        <li><b>Why say this</b>Walking the layers from client to server shows where each millisecond and each request goes.</li>
+        <li><b>Seniority signal</b>Explaining why sharding by first letter creates hot shards, and personalising on the client to keep the cache.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Batch build fails</th><td>No new index today</td><td>Servers keep yesterday's version; alert; suggestions are a day older, nothing breaks</td></tr>
+            <tr><th scope="row">Bad index (bug or attack)</th><td>Wrong or offensive suggestions everywhere</td><td>Canary checks before swap; instant rollback; a kill list checked at serve time</td></tr>
+            <tr><th scope="row">Manipulation by bots</th><td>A spam query trends</td><td>Distinct-user counts, bot filtering on events, minimum thresholds, human review for trending</td></tr>
+            <tr><th scope="row">Suggest server down</th><td>Fewer replicas</td><td>Stateless apart from the snapshot; 9 replicas over 3 zones; new nodes load the snapshot in minutes</td></tr>
+            <tr><th scope="row">Index outgrows RAM</th><td>Can't load on one machine</td><td>Move to a sharded prefix table, sharded by hash of the whole prefix to avoid hot letters</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs I chose: <strong>staleness for speed</strong>, with daily rebuilds plus a small trending overlay instead of live updates; <strong>memory for latency</strong>, caching the top 10 at every node; and <strong>replication over sharding</strong> while the index fits in one machine, which keeps every node identical and simple to operate.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>The kill list and rollback show you've thought about the worst day: something offensive in every search box.</li>
+        <li><b>Seniority signal</b>Saying when you'd change the design (index outgrows RAM) and to what.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up: a daily Spark job turns 30 days of search logs into a decayed, filtered score per query and builds a trie with the top 10 at every node, about 32 GB per locale. Nine suggest servers hold it in RAM and answer in about a millisecond, behind a CDN that serves short prefixes and a client that debounces. A Flink job feeds a small trending overlay merged at request time. Snapshots are versioned and swapped atomically with rollback.</p>
+      <p>Next I'd add typo tolerance (an edit-distance-1 lookup when a prefix has few results) and learn the ranking from click-through on suggestions.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>The recap goes from data to index to serving, each with its number.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How do you handle typos?</summary><div class="ans"><p>If a prefix has fewer than 10 results, try prefixes within edit distance 1, a few dozen variants, and merge results with a penalty. A dedicated approach is a symmetric-delete index, which precomputes deletions so fuzzy lookup stays a hash lookup. It's a second, smaller index next to the trie.</p></div></details>
+    <details><summary>How would you personalise suggestions?</summary><div class="ans"><p>Keep the server response global so it stays cacheable. The client stores the user's last 100 searches locally and puts matching ones first. For stronger personalisation, a separate uncached call returns user-specific items, and the client merges both lists.</p></div></details>
+    <details><summary>Why not update the trie in real time?</summary><div class="ans"><p>Updating means locking or copying nodes on a path serving 73,000 reads a second, and recomputing top-10 lists up the tree. It also lets manipulation in instantly. Rebuilding offline and swapping keeps serving lock-free; the trending overlay covers the few queries that need minutes, not a day.</p></div></details>
+    <details><summary>What if the index grows to 500 GB?</summary><div class="ans"><p>Switch to a prefix-to-top-k table in a sharded store, sharded by a hash of the whole prefix so "a" and "s" don't make hot shards. Each lookup is still one key read, about a millisecond inside a zone, and short prefixes stay cached at the CDN.</p></div></details>
+    <details><summary>How do you support multiple languages?</summary><div class="ans"><p>One index per locale, chosen from the request's locale. Normalisation depends on the script: lowercasing and accent folding for Latin, transliteration for scripts users often type in Latin letters. Each locale's index is smaller, so several fit on one server.</p></div></details>
+    <details><summary>How do you measure if autocomplete is good?</summary><div class="ans"><p>Click-through rate on suggestions, the share of searches that came from a suggestion, keystrokes saved per search, and the position of the clicked suggestion. New ranking ideas go through A/B tests on those metrics.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"Use a trie."</p><p class="yes">"A trie with the top 10 precomputed at every node: one walk of the prefix, about 1 ms, no sorting at query time."</p></li>
+    <li><p class="no">"Shard the trie by first letter."</p><p class="yes">"The index is about 32 GB, so every server holds all of it; sharding by first letter would make 's' a hot shard."</p></li>
+    <li><p class="no">"Update counts on every search."</p><p class="yes">"Daily rebuild from decayed counts with a 7-day half-life, plus a 5-minute trending overlay merged at request time."</p></li>
+    <li><p class="no">"Cache it in Redis."</p><p class="yes">"Client debounce and cache, CDN for 1-2 character prefixes, and the index itself in the suggest servers' RAM: no database on the keystroke path."</p></li>
+    <li><p class="no">"Rank by popularity."</p><p class="yes">"Rank by decayed distinct-user counts, with a 50-user minimum and safety filters before anything is indexed."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>500 million searches a day become about 104,000 suggest requests a second at peak after a 100 ms debounce.</li>
+      <li>A trie with the top 10 at every node answers in O(prefix length), and the whole index is about 32 GB, so it fits in RAM.</li>
+      <li>Nine full-replica suggest servers behind a CDN that caches 1-2 character prefixes; no database on the keystroke path.</li>
+      <li>A daily Spark job builds the index from 30 days of decayed counts with privacy and safety filters, and servers swap snapshots atomically.</li>
+      <li>A Flink job finds trending queries every 5 minutes and feeds a small overlay merged at request time.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="chat.html"><small>← Previous</small><span class="title">Design a chat / messaging app</span></a>
+  <a class="next" href="video-streaming.html"><small>Next →</small><span class="title">Design a video streaming platform</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

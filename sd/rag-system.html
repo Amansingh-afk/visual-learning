@@ -1,0 +1,806 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Enterprise RAG · System design</title>
+<meta name="description" content="Design an enterprise RAG / document Q&amp;A system, answered as you would say it in a 45-minute round: ingestion, chunking, embeddings, hybrid search, reranking, per-user ACLs, citations, freshness and evaluation.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+<style>
+.sd-spine{margin:1.6rem 0 .75rem;padding:14px 18px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--radius);background:var(--surface)}
+.sd-spine ol{margin:.5rem 0 .7rem;padding-left:1.5rem}
+.sd-spine li{margin:.25rem 0}
+.sd-spine .ph{font-size:.72rem;font-weight:600;color:var(--muted);margin-left:.35rem;white-space:nowrap}
+.sd-spine .depth-note{font-size:.9rem;color:var(--muted);margin:0}
+.sd-words{margin:.5rem 0 .6rem;padding:8px 12px;list-style:none;border:1px dashed var(--line-strong);border-radius:var(--radius-sm);font-size:.88rem;color:var(--ink-2)}
+.sd-words li{margin:.2rem 0}
+.sd-words b{color:var(--ink)}
+.sd-words-label{display:block;font-size:.72rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-top:.4rem}
+.depth-rule{display:flex;align-items:center;gap:12px;margin:1.25rem 0 1.5rem;font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.depth-rule::before,.depth-rule::after{content:"";flex:1;border-top:1px dashed var(--line-strong)}
+.nd{font-size:.72rem;font-weight:600;color:var(--gold);background:var(--gold-soft);border-radius:var(--radius-sm);padding:1px 6px}
+.depth-tag{font-size:.68rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border:1px solid var(--line-strong);border-radius:var(--radius-sm);padding:1px 6px;margin-left:.4rem;vertical-align:middle}
+.sd-push{list-style:none;padding:0;margin:0;display:grid;gap:12px}
+.sd-push li{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);padding:12px 16px}
+.sd-push .pq{font-weight:650;margin:0 0 .35rem}
+.sd-push .pa{margin:0;color:var(--ink-2)}
+svg .sd-dot>circle{fill:var(--surface);stroke:var(--line-strong);stroke-width:1.25}
+svg .sd-dot.focal>circle{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.5}
+</style>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Enterprise RAG</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · AI-era design 3 of 16</p>
+  <h1>Design an enterprise RAG / document Q&amp;A system</h1>
+  <p class="big-idea">The model is the easy part. Quality and safety come from <em>retrieval: the right chunks, only the ones this user may see, fresh, and cited</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: mid to senior</span><span>Uses: <a href="vector-database.html">vector databases</a>, <a href="messaging.html">queues</a>, <a href="web-crawler.html">crawling</a>, <a href="caching.html">caching</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design an assistant that answers employees' questions from the company's internal documents: wikis, drives, tickets and PDFs. Answers must cite their sources, and nobody may see content they don't have access to.</p>
+    <p class="sd-q-meta">The most common applied-AI design question. The trap is drawing "embed, vector DB, LLM" and stopping there.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you treat retrieval as a search problem: parsing, chunking, hybrid search, reranking?</li>
+      <li>Do you enforce permissions at retrieval time, and keep the index fresh when documents and access change?</li>
+      <li>Can you say how you'd know it works: citations, an eval set, and metrics for retrieval and answers?</li>
+    </ul>
+  </div>
+</section>
+
+<section class="sd-sec" id="spine" aria-labelledby="h-spine">
+  <div class="sd-spine">
+    <span class="sd-label" id="h-spine">The spine: the 12 lines to actually say, in order</span>
+    <span class="sd-words-label">Words you need first</span>
+    <ul class="sd-words">
+      <li><b>Embedding</b>: a model turns text into about 1,024 numbers. Similar meaning gives nearby vectors.</li>
+      <li><b>BM25</b>: classic keyword scoring. It rewards rare query words that appear in a chunk.</li>
+      <li><b>Bi-encoder vs cross-encoder</b>: embed query and chunk separately (fast, can be indexed) vs read them together (more accurate, about 2 ms a pair, so only on the top 50).</li>
+      <li><b>Hallucination</b>: a claim the sources don't support. We measure it as faithfulness.</li>
+    </ul>
+    <ol>
+      <li>Scope: answer from internal documents, with citations and per-user permissions, for about 50,000 employees. <span class="ph">clarify</span></li>
+      <li>Targets: first token under 2 seconds, new documents searchable in 5 minutes, revoked access within 1 minute. <span class="ph">clarify</span></li>
+      <li>10 million documents become about 80 million chunks; at 1,024 dimensions in int8, that's about 80 GB of vectors. <span class="ph">estimate</span></li>
+      <li>Two paths: an ingestion pipeline that keeps the index fresh, and a query path that answers. <span class="ph">design</span></li>
+      <li>Connectors turn source changes into events on Kafka; workers parse, chunk, embed and upsert. <span class="ph">design</span></li>
+      <li>Chunks follow document structure, about 500 tokens, with the heading path and the document's ACL attached. <span class="ph">design</span></li>
+      <li>A query runs keyword and vector search in parallel, both filtered by the user's groups. <span class="ph">deep dive</span></li>
+      <li>I merge the two lists with reciprocal rank fusion, then a cross-encoder reranks the top 50 down to 8. <span class="ph">deep dive</span></li>
+      <li>The prompt numbers the sources; the model must cite them, and I check every citation before showing it. <span class="ph">deep dive</span></li>
+      <li>Permissions filter inside the search, never after it, and are re-checked right before the prompt. <span class="ph">deep dive</span></li>
+      <li>Quality is measured: a golden set for recall@k and LLM-judged faithfulness, gating every change. <span class="ph">deep dive</span></li>
+      <li>The weak spots are parsing quality and ACL sync, so those get the most monitoring. <span class="ph">trade-offs</span></li>
+    </ol>
+    <p class="depth-note">Everything below the spine is depth. Say the spine first, then open the part the interviewer digs into.</p>
+  </div>
+</section>
+
+<p class="depth-rule">Depth below</p>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Let me scope it. RAG means retrieval-augmented generation: find relevant text, then let the model answer from it.</p>
+      <ul class="req">
+        <li><b>F1</b> Ask a question in natural language; get a streamed answer with numbered citations that link to the source.</li>
+        <li><b>F2</b> Sources: wiki, shared drives, tickets, PDFs and slides. Read-only connectors.</li>
+        <li><b>F3</b> <span class="hl">A user only gets answers from documents they can open in the source system.</span></li>
+        <li><b>F4</b> Say "I don't know" when the documents don't contain the answer.</li>
+        <li><b>F5</b> Thumbs up or down on each answer, for evaluation.</li>
+        <li class="out"><b>—</b> Out of scope: writing back to sources, actions and tools (that's an <a href="ai-agent-platform.html">agent platform</a>), images inside documents.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> First token under <strong>2 s at p95</strong>; retrieval itself under 300 ms.</li>
+        <li><b>N2</b> Freshness: new or edited documents searchable within <strong>5 minutes</strong>.</li>
+        <li><b>N3</b> Revoked access respected within <strong>1 minute</strong>. Deleted documents gone within 1 minute.</li>
+        <li><b>N4</b> About 50,000 employees and 10 million documents.</li>
+      </ul>
+      <p class="stage">Interviewer: "Good. Permissions are the thing our security team will ask about."</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>F3 and N3 are what make it "enterprise". Saying them first frames the whole design.</li>
+        <li><b>Draw now</b>Two lanes on the board: "ingest" on top, "query" below.</li>
+        <li><b>Seniority signal</b>Different freshness targets for content (5 min) and for access revocation (1 min).</li>
+        <li><b>Common mistake</b>Forgetting "I don't know". Without it the model invents answers.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Corpus size, index memory, query load</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The corpus decides the index. The queries are few but each one is expensive.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Assumptions: 8 chunks of about 500 tokens per document; embedding size 1,024; HNSW graph with M = 16; 20 questions per employee per day; peak = 3 × average. Embedding prices and GPU speed are rough 2026 ranges.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Chunks</td><td>10 M docs × 8</td><td>80 M</td></tr>
+            <tr><td>Tokens to embed once</td><td>80 M × 500</td><td>40 B</td></tr>
+            <tr><td>One-time embedding cost, API</td><td>40,000 × $0.02-0.13 per 1 M tokens</td><td>≈ $800-5,200</td></tr>
+            <tr><td>Or self-hosted</td><td>40 B ÷ ≈ 30,000 tokens/s per GPU</td><td>≈ 15 GPU-days</td></tr>
+            <tr><td>Vectors, float32</td><td>80 M × 1,024 × 4 B</td><td>≈ 330 GB</td></tr>
+            <tr class="total"><td>Vectors, int8</td><td>80 M × 1,024 × 1 B</td><td>≈ 82 GB</td></tr>
+            <tr><td>HNSW links</td><td>80 M × 2M × 4 B</td><td>≈ 10 GB</td></tr>
+            <tr><td>Daily churn, 1% of docs</td><td>100 k docs × 8 × 500</td><td>≈ 400 M tokens/day</td></tr>
+            <tr><td>Questions</td><td>50 k × 20 ÷ 86,400</td><td>≈ 12 /s, peak ≈ 35 /s</td></tr>
+            <tr><td>Prompt tokens</td><td>1 M questions × (8 chunks × 500 + 500)</td><td>≈ 4.5 B tokens/day</td></tr>
+            <tr><td>LLM input cost (rough range)</td><td>4.5 B × $0.5-3 per 1 M tokens</td><td>≈ $2-14 k/day</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>So: the index fits in memory on a few nodes, about 90 GB with int8 vectors and the graph. Re-embedding everything is days of GPU work, not months.</p>
+      <p>35 questions a second is low. The cost is the LLM: 4.5 billion prompt tokens a day, roughly $2,000 to $14,000 depending on the model. That's why I keep only 8 chunks, not 30.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>"82 GB fits in RAM" decides the vector store. "4.5 B prompt tokens" decides how many chunks you send.</li>
+        <li><b>Draw now</b>Three numbers: 80 M chunks, ≈ 90 GB index, 35 q/s.</li>
+        <li><b>Seniority signal</b>Saying re-embedding is affordable, so changing the embedding model is a planned migration, not a disaster.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">Ask, stream, cite, rate</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The user identity comes from single sign-on. The client never sends its own groups.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>Q&amp;A API (streams over SSE)</figcaption>
+        <pre><code>POST /v1/ask
+Authorization: Bearer &lt;SSO token&gt;
+{ "question": "How many vacation days carry over?", "conversation_id": "c_12" }
+
+event: sources
+data: [{"n":1,"doc_id":"hr-12","title":"Leave policy &gt; Carry-over","url":"..."}]
+event: token
+data: {"t":"Up to 5 days carry over [1]."}
+event: done
+data: {"answer_id":"a_93","citations_valid":true}
+
+POST /v1/answers/a_93/feedback   { "rating": "down", "reason": "outdated" }
+POST /internal/connectors/{source}/events      // webhooks from source systems</code></pre>
+      </figure>
+      <p>I send the sources first, so the UI can show them while the answer streams.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>Server-side identity is the first line of the permission story.</li>
+        <li><b>Seniority signal</b>The feedback endpoint with a reason: it feeds the eval set.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Documents, chunks, and permissions on every chunk</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Source of truth for metadata is Postgres. The search index holds a copy of each chunk with its vector and its ACL.</p>
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>Metadata (Postgres) and the index document shape</figcaption>
+        <pre><code>CREATE TABLE documents (
+  doc_id        TEXT PRIMARY KEY,         -- source + native id
+  source        TEXT, url TEXT, title TEXT,
+  content_hash  TEXT,                     -- skip re-embedding if unchanged
+  acl_groups    TEXT[],                   -- principals allowed to read, from the source
+  updated_at    TIMESTAMPTZ, deleted BOOLEAN DEFAULT false
+);
+CREATE TABLE chunks (
+  chunk_id      TEXT PRIMARY KEY,         -- doc_id#n
+  doc_id        TEXT REFERENCES documents,
+  heading_path  TEXT,                     -- "Leave policy &gt; Carry-over"
+  text_hash     TEXT,
+  embed_model   TEXT                      -- e.g. "embed-v3@1024"; re-embed on change
+);
+
+-- Search index document (OpenSearch: one record per chunk)
+-- { chunk_id, doc_id, heading_path, text, vector[1024] int8, acl_groups[], updated_at }</code></pre>
+      </figure>
+      <p>The ACL is copied onto each chunk, so search can filter in one step. An ACL change is a metadata update on the doc's chunks. No re-embedding.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>Denormalising the ACL onto chunks is the key data decision. Say why: filtering inside the search.</li>
+        <li><b>Seniority signal</b><code>embed_model</code> on each chunk, so a model upgrade is a tracked migration.</li>
+        <li><b>Common mistake</b>Storing only vectors. You need the text, the heading and the ACL beside them.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture: an ingest lane and a query lane</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>Two lanes meet at the search index. Ingestion keeps it fresh; the query lane reads it. <span class="hl">Both lanes carry permissions.</span></p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Enterprise RAG: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 460" role="img" aria-label="Top lane: source systems send changes to connectors, which publish events on Kafka; ingest workers parse, chunk and call an embedding model, then upsert chunks with vectors and ACLs into a search index that supports BM25 and HNSW. Bottom lane: a user asks through the Q and A API; the RAG orchestrator resolves the user's groups from a cache, runs a hybrid query with an ACL filter against the index, sends the top 50 to a reranker, builds a prompt with numbered sources for the LLM, and streams the cited answer back. Traces and feedback go asynchronously to an evaluation store.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 300)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Employee</text><text class="sd-ts" x="52" y="40">web · chat app</text></g>
+        <g class="sd-lb" transform="translate(156 300)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Q&amp;A API</text><text class="sd-ts" x="60" y="40">SSO · rate limits</text></g>
+        <path class="sd-arrow" d="M120 320 H156"/>
+        <g class="sd-num" transform="translate(138 308)"><circle r="9"/><text>1</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-ext" transform="translate(16 30)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Sources</text><text class="sd-ts" x="60" y="40">wiki · drive · tickets</text></g>
+        <g class="sd-svc" transform="translate(172 30)"><rect width="130" height="52" rx="6"/><text class="sd-t" x="65" y="23">Connectors</text><text class="sd-ts" x="65" y="40">webhooks · polling</text></g>
+        <g class="sd-queue" transform="translate(338 34)"><rect width="130" height="44" rx="6"/><line x1="102" y1="8" x2="102" y2="36"/><line x1="112" y1="8" x2="112" y2="36"/><line x1="122" y1="8" x2="122" y2="36"/><text class="sd-t" x="50" y="20">Kafka</text><text class="sd-ts" x="50" y="35">doc changes</text></g>
+        <g class="sd-svc" transform="translate(504 30)"><rect width="150" height="52" rx="6"/><text class="sd-t" x="75" y="23">Ingest workers</text><text class="sd-ts" x="75" y="40">parse · chunk · embed</text></g>
+        <g class="sd-svc" transform="translate(700 30)"><rect width="160" height="52" rx="6"/><text class="sd-t" x="80" y="23">Embedding model</text><text class="sd-ts" x="80" y="40">GPU · batched</text></g>
+        <g class="sd-store" transform="translate(700 170)"><path d="M0 12 V80 A80 12 0 0 0 160 80 V12"/><ellipse cx="80" cy="12" rx="80" ry="12"/><text class="sd-t" x="80" y="44">Search index</text><text class="sd-ts" x="80" y="60">OpenSearch</text><text class="sd-ts" x="80" y="74">BM25 + HNSW + ACL</text></g>
+        <path class="sd-arrow async" d="M136 56 H172"/>
+        <path class="sd-arrow async" d="M302 56 H338"/>
+        <path class="sd-arrow async" d="M468 56 H504"/>
+        <path class="sd-arrow both" d="M654 56 H700"/>
+        <path class="sd-arrow" d="M579 82 V200 H700"/>
+        <text class="sd-elabel mid" x="640" y="194">upsert chunks</text>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc focal" transform="translate(316 290)"><rect width="160" height="72" rx="6"/><text class="sd-t" x="80" y="26">RAG orchestrator</text><text class="sd-ts" x="80" y="44">rewrite · retrieve</text><text class="sd-ts" x="80" y="59">rerank · prompt</text></g>
+        <g class="sd-cache" transform="translate(316 400)"><rect width="160" height="48" rx="6"/><text class="sd-t" x="80" y="20">User groups</text><text class="sd-ts" x="80" y="36">from IdP · cached</text></g>
+        <path class="sd-arrow focal" d="M276 320 H316"/>
+        <path class="sd-arrow" d="M396 362 V400"/>
+        <path class="sd-arrow focal" d="M476 304 H600 V240 H700"/>
+        <text class="sd-elabel mid" x="540" y="298">hybrid + ACL filter</text>
+        <g class="sd-num" transform="translate(296 308)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(410 382)"><circle r="9"/><text>3</text></g>
+        <g class="sd-num" transform="translate(600 270)"><circle r="9"/><text>4</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-svc" transform="translate(520 390)"><rect width="150" height="52" rx="6"/><text class="sd-t" x="75" y="23">Reranker</text><text class="sd-ts" x="75" y="40">cross-encoder · GPU</text></g>
+        <g class="sd-svc" transform="translate(700 300)"><rect width="160" height="52" rx="6"/><text class="sd-t" x="80" y="23">LLM</text><text class="sd-ts" x="80" y="40">via LLM gateway</text></g>
+        <path class="sd-arrow" d="M476 350 H500 V416 H520"/>
+        <text class="sd-elabel end" x="494" y="394">top 50</text>
+        <path class="sd-arrow focal" d="M476 326 H700"/>
+        <text class="sd-elabel mid" x="580" y="342">prompt + 8 sources</text>
+        <path class="sd-arrow reply focal" d="M316 344 H296 V380 H68 V352"/>
+        <text class="sd-elabel mid" x="180" y="374">answer + [1][2]</text>
+        <g class="sd-num" transform="translate(500 400)"><circle r="9"/><text>5</text></g>
+        <g class="sd-num" transform="translate(660 326)"><circle r="9"/><text>6</text></g>
+        <g class="sd-num" transform="translate(180 392)"><circle r="9"/><text>7</text></g>
+      </g>
+      <g data-step="5">
+        <g class="sd-store" transform="translate(16 404)"><path d="M0 8 V44 A120 8 0 0 0 240 44 V8"/><ellipse cx="120" cy="8" rx="120" ry="8"/><text class="sd-t" x="120" y="28">Traces + feedback</text><text class="sd-ts" x="120" y="42">eval sets · dashboards</text></g>
+        <path class="sd-arrow async" d="M316 356 H304 V428 H256"/>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Query entry"><b>Query entry.</b> (1) The employee asks. The API checks SSO and per-user limits.</li>
+      <li data-title="Ingest lane"><b>Ingest lane.</b> Connectors turn source changes into Kafka events. Workers parse, chunk and embed, then upsert chunks with vectors and ACLs into the index.</li>
+      <li data-title="Retrieve"><b>Retrieve.</b> (2) The orchestrator takes the question. (3) It looks up the user's groups. (4) It runs BM25 and vector search in one request, filtered by those groups.</li>
+      <li data-title="Rerank + generate"><b>Rerank and generate.</b> (5) A cross-encoder rescores the top 50. (6) The best 8 go into a numbered prompt. (7) The cited answer streams back.</li>
+      <li data-title="Measure"><b>Measure.</b> Every query's retrieved chunks, prompt, answer and feedback are logged. They feed the eval set and the dashboards.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / reply</li><li><i class="focal"></i>hot path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Latency budget for one question: groups lookup 5 ms, hybrid search about 50 ms, rerank 50 to 100 ms.</p>
+      <p>Then the LLM's first token, about 0.5 to 1 s for a 4,500-token prompt. That lands under the 2-second target.</p>
+      <p>For the index I'll take <strong>OpenSearch</strong>: BM25 and HNSW vectors in one engine, so one query, one ACL filter. At 80 GB that's a few nodes.</p>
+      <p>A dedicated vector store like Qdrant or Milvus is faster for pure vector search. But then I'd run two systems and keep two ACL copies in sync. Postgres with pgvector is great below about 10 million chunks.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>One engine for both searches avoids an ACL consistency problem between two indexes. That's a real reason.</li>
+        <li><b>Draw now</b>The two lanes; number the query path 1-7.</li>
+        <li><b>Seniority signal</b>Giving a size where pgvector stops being the easy answer.</li>
+        <li><b>Common mistake</b>One box "vector DB" with no keyword search. Codes, names and IDs need exact matching.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">Retrieval quality, permissions, and evaluation</h2><span class="phase-time">min 25-38</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Three hard parts: <strong>ingestion and chunking</strong>, <strong>retrieval with permissions</strong>, and <strong>how we know it works</strong>. Which first? <span class="stage">No preference: start with ingestion, because bad chunks can't be fixed later.</span></p>
+      <h3>Deep dive A: parsing, chunking and freshness <span class="depth-tag">depth</span></h3>
+      <p><strong>Parsing</strong> is where most quality is lost. PDFs have columns, tables and headers on every page. I use layout-aware parsers, like Apache Tika or Docling, plus OCR for scans.</p>
+      <p><strong>Chunking</strong> follows structure. Split on headings first, then into windows of about 300 to 800 tokens with 10 to 15% overlap.</p>
+      <p>Each chunk keeps its heading path, like "Leave policy > Carry-over". I put that path in the embedded text too, so a chunk that says "5 days" still knows what it's about.</p>
+      <p><strong>Freshness.</strong> Connectors use webhooks where sources offer them, and polling of change lists where they don't. Each change is a Kafka event keyed by document id, so updates to one document stay in order.</p>
+      <p>A worker hashes the content. Unchanged text skips embedding. An ACL-only change updates metadata in seconds. A delete removes the doc's chunks at once.</p>
+      <p>Changing the embedding model means re-embedding all 40 billion tokens. I build a new index beside the old one, run evals, then switch an alias. About 15 GPU-days, so it's planned, not frequent.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-30</span></p>
+      <ul>
+        <li><b>Why say this</b>Interviewers know parsing and chunking decide quality. Saying it first earns trust.</li>
+        <li><b>Draw now</b>A document split into heading sections, then windows with overlap, each tagged with its path and ACL.</li>
+        <li><b>Seniority signal</b>Separate fast paths for content changes, ACL changes and deletes.</li>
+        <li><b>Common mistake</b>Fixed 1,000-character chunks that cut tables and sentences in half.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: hybrid retrieval with permissions <span class="depth-tag">depth</span></h3>
+      <p>Vector search finds meaning: "PTO" matches "vacation". Keyword search finds exact strings: error codes, product names, ticket ids. Each misses what the other finds, so I run both.</p>
+      <p>Their scores aren't comparable, so I merge by rank with <strong>reciprocal rank fusion</strong>: each list gives 1 / (60 + rank), summed per chunk.</p>
+      <p>Then a <strong>cross-encoder reranker</strong> reads the question and each chunk together. It's too slow for millions of chunks but fine for 50, about 50 to 100 ms on a GPU.</p>
+      <p>Here's the core I'd write first:</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard version: <code>retrieve.py</code> · 24 lines, runnable</figcaption>
+        <pre><code>def rrf(rankings: list[list[str]], k: int = 60) -&gt; list[str]:
+    """Reciprocal rank fusion: merge ranked lists without comparing their raw scores."""
+    score: dict[str, float] = {}
+    for ranking in rankings:
+        for rank, chunk_id in enumerate(ranking, start=1):
+            score[chunk_id] = score.get(chunk_id, 0.0) + 1.0 / (k + rank)
+    return sorted(score, key=score.get, reverse=True)
+
+
+def retrieve(query, user_groups, bm25, vectors, acl, rerank, k=8):
+    allowed = lambda cid: bool(acl[cid] &amp; user_groups)       # permission check BEFORE ranking
+    lexical = bm25.search(query, top=100, allow=allowed)      # exact words: codes, names, IDs
+    semantic = vectors.search(query, top=100, allow=allowed)  # meaning: "PTO" ~ "vacation"
+    fused = rrf([lexical, semantic])[:50]
+    return rerank(query, fused)[:k]                           # cross-encoder on 50, keep 8
+
+
+def build_prompt(question: str, chunks: list[dict]) -&gt; str:
+    sources = "\n".join(f"[{i}] ({c['title']}) {c['text']}" for i, c in enumerate(chunks, 1))
+    return ("Answer only from the sources. Cite like [2]. If they do not contain the answer, "
+            f"say you don't know.\n\nSources:\n{sources}\n\nQuestion: {question}")
+
+
+assert rrf([["a", "b", "c"], ["c", "a"]])[:2] == ["a", "c"]</code></pre>
+      </figure>
+      <p><strong>Permissions</strong> filter <em>inside</em> both searches, not after. If I took the top 100 and then removed forbidden ones, a user with narrow access could get zero results. Worse, the ranking would leak that hidden documents exist.</p>
+      <p>The user's groups come from the identity provider, cached for about 5 minutes. Right before building the prompt, I re-check each chunk's document against a fast ACL cache. That catches revocations newer than the index, within the 1-minute target.</p>
+      <p>Two cases they'll probe. A folder share change can touch millions of chunks. So chunks carry an ACL id per document or folder, not raw groups, and a share change updates one mapping. Big fan-outs that still need chunk updates run as an async bulk job, with the live re-check covering the gap.</p>
+      <p>And a user in thousands of nested groups makes a huge filter. I resolve nesting once at the identity provider, flatten and cache it, and filter on the ACL ids that user can read, with a cap and a fallback to post-check if they exceed it.</p>
+      <p>I never cache answers across users. A cached answer is keyed by the question and a hash of the user's groups.</p>
+      <details class="more">
+        <summary>Full runnable file: <code>rag_system.py</code> (222 lines)</summary>
+        <figure class="sd-code" data-lang="python" data-collapse="60">
+          <figcaption>rag_system.py · runnable: <code>python3 rag_system.py</code> (FakeEmbedder and FakeLLM, no network)</figcaption>
+          <pre><code>"""Enterprise RAG core, offline: structure-aware chunking, incremental ingestion by content
+hash, BM25 + dense hybrid search with ACL filtering, RRF fusion, a rerank hook, a prompt with
+numbered sources, citation checking and a recall@k eval. FakeEmbedder / FakeLLM are stubs."""
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+
+WORD = re.compile(r"[a-z0-9]+")
+
+
+def words(text: str) -&gt; list[str]:
+    return WORD.findall(text.lower())
+
+
+@dataclass(frozen=True)
+class Chunk:
+    chunk_id: str
+    doc_id: str
+    title: str                 # heading path, e.g. "Leave policy &gt; Carry-over"
+    text: str
+    groups: frozenset[str]     # ACL copied from the source document at ingest time
+
+
+def chunk_document(doc_id: str, title: str, body: str, groups: frozenset[str],
+                   max_words: int = 60, overlap: int = 10) -&gt; list[Chunk]:
+    """Split on headings first, then into windows of max_words with some overlap.
+    Real systems count tokens (300-800), not words; the shape is the same."""
+    chunks, section = [], title
+    for block in re.split(r"\n(?=# )", body.strip()):
+        lines = block.strip().splitlines()
+        if lines and lines[0].startswith("# "):
+            section, lines = f"{title} &gt; {lines[0][2:]}", lines[1:]
+        toks = " ".join(lines).split()
+        step = max_words - overlap
+        for start in range(0, max(1, len(toks)), step):
+            piece = " ".join(toks[start:start + max_words])
+            if piece:
+                cid = f"{doc_id}#{len(chunks)}"
+                chunks.append(Chunk(cid, doc_id, section, piece, groups))
+            if start + max_words &gt;= len(toks):
+                break
+    return chunks
+
+
+class FakeEmbedder:
+    """Deterministic 'embedding': hashed bag of words with a tiny synonym table, L2-normalised.
+    A real model (768-1,024 dims) learns the synonyms; this stub hard-codes a few."""
+    SYN = {"pto": "vacation", "holiday": "vacation", "leave": "vacation", "laptop": "device"}
+
+    def __init__(self, dims: int = 64) -&gt; None:
+        self.dims = dims
+
+    def embed(self, text: str) -&gt; list[float]:
+        v = [0.0] * self.dims
+        for w in words(text):
+            w = self.SYN.get(w, w)
+            h = int.from_bytes(hashlib.blake2b(w.encode(), digest_size=4).digest(), "big")
+            v[h % self.dims] += 1.0
+        n = math.sqrt(sum(x * x for x in v)) or 1.0
+        return [x / n for x in v]
+
+
+class BM25:
+    def __init__(self, k1: float = 1.2, b: float = 0.75) -&gt; None:
+        self.k1, self.b = k1, b
+        self.tf: dict[str, Counter] = {}
+        self.df: Counter = Counter()
+
+    def add(self, cid: str, text: str) -&gt; None:
+        self.tf[cid] = Counter(words(text))
+        self.df.update(set(self.tf[cid]))
+
+    def remove(self, cid: str) -&gt; None:
+        self.df.subtract(set(self.tf.pop(cid)))
+
+    def search(self, query: str, top: int, allow) -&gt; list[str]:
+        n = len(self.tf)
+        avg = sum(sum(c.values()) for c in self.tf.values()) / max(1, n)
+        scores = {}
+        for cid, tf in self.tf.items():
+            if not allow(cid):
+                continue
+            dl, s = sum(tf.values()), 0.0
+            for q in set(words(query)):
+                if q in tf:
+                    idf = math.log(1 + (n - self.df[q] + 0.5) / (self.df[q] + 0.5))
+                    s += idf * tf[q] * (self.k1 + 1) / (tf[q] + self.k1 * (1 - self.b + self.b * dl / avg))
+            if s &gt; 0:
+                scores[cid] = s
+        return sorted(scores, key=scores.get, reverse=True)[:top]
+
+
+class VectorIndex:
+    """Brute-force cosine. In production: HNSW in pgvector / Qdrant / Milvus with a filter."""
+
+    def __init__(self, embedder: FakeEmbedder) -&gt; None:
+        self.embedder = embedder
+        self.vecs: dict[str, list[float]] = {}
+
+    def add(self, cid: str, text: str) -&gt; None:
+        self.vecs[cid] = self.embedder.embed(text)
+
+    def remove(self, cid: str) -&gt; None:
+        self.vecs.pop(cid, None)
+
+    def search(self, query: str, top: int, allow) -&gt; list[str]:
+        q = self.embedder.embed(query)
+        scored = [(sum(a * b for a, b in zip(q, v)), cid) for cid, v in self.vecs.items() if allow(cid)]
+        return [cid for s, cid in sorted(scored, reverse=True)[:top] if s &gt; 0.1]
+
+
+def rrf(rankings: list[list[str]], k: int = 60) -&gt; list[str]:
+    score: dict[str, float] = {}
+    for ranking in rankings:
+        for rank, cid in enumerate(ranking, start=1):
+            score[cid] = score.get(cid, 0.0) + 1.0 / (k + rank)
+    return sorted(score, key=lambda c: (-score[c], c))
+
+
+@dataclass
+class RagIndex:
+    embedder: FakeEmbedder = field(default_factory=FakeEmbedder)
+    chunks: dict[str, Chunk] = field(default_factory=dict)
+    doc_hash: dict[str, str] = field(default_factory=dict)
+    doc_chunks: dict[str, list[str]] = field(default_factory=dict)
+
+    def __post_init__(self) -&gt; None:
+        self.bm25, self.vectors = BM25(), VectorIndex(self.embedder)
+
+    def upsert(self, doc_id: str, title: str, body: str, groups: set[str]) -&gt; str:
+        """Called by connectors on change events. Unchanged content costs no embedding call."""
+        h = hashlib.sha256((title + body + ",".join(sorted(groups))).encode()).hexdigest()
+        if self.doc_hash.get(doc_id) == h:
+            return "unchanged"
+        self.delete(doc_id)
+        for c in chunk_document(doc_id, title, body, frozenset(groups)):
+            self.chunks[c.chunk_id] = c
+            self.bm25.add(c.chunk_id, f"{c.title} {c.text}")
+            self.vectors.add(c.chunk_id, f"{c.title} {c.text}")
+            self.doc_chunks.setdefault(doc_id, []).append(c.chunk_id)
+        self.doc_hash[doc_id] = h
+        return "indexed"
+
+    def delete(self, doc_id: str) -&gt; None:
+        for cid in self.doc_chunks.pop(doc_id, []):
+            self.bm25.remove(cid)
+            self.vectors.remove(cid)
+            del self.chunks[cid]
+        self.doc_hash.pop(doc_id, None)
+
+    def retrieve(self, query: str, user_groups: set[str], k: int = 3, rerank=None) -&gt; list[Chunk]:
+        allow = lambda cid: bool(self.chunks[cid].groups &amp; user_groups)
+        fused = rrf([self.bm25.search(query, 100, allow), self.vectors.search(query, 100, allow)])[:50]
+        if rerank:
+            fused = rerank(query, [self.chunks[c] for c in fused])
+        return [self.chunks[c] for c in fused[:k]]
+
+
+def overlap_rerank(query: str, cands: list[Chunk]) -&gt; list[str]:
+    """Stand-in for a cross-encoder (e.g. a bge-reranker class model) scoring (query, chunk)."""
+    q = set(words(query))
+    return [c.chunk_id for c in sorted(cands, key=lambda c: -len(q &amp; set(words(c.title + " " + c.text))))]
+
+
+def build_prompt(question: str, chunks: list[Chunk]) -&gt; str:
+    src = "\n".join(f"[{i}] ({c.title}) {c.text}" for i, c in enumerate(chunks, 1))
+    return ("Answer only from the sources. Cite like [2]. If they do not contain the answer, "
+            f"say you don't know.\n\nSources:\n{src}\n\nQuestion: {question}")
+
+
+class FakeLLM:
+    """Answers with the first source sentence and cites it. Deterministic."""
+
+    def complete(self, prompt: str) -&gt; str:
+        m = re.search(r"\[1\] \([^)]*\) ([^.]*\.)", prompt)
+        return f"{m.group(1)} [1]" if m else "I don't know."
+
+
+def check_citations(answer: str, n_sources: int) -&gt; bool:
+    cited = [int(x) for x in re.findall(r"\[(\d+)\]", answer)]
+    return bool(cited) and all(1 &lt;= c &lt;= n_sources for c in cited)
+
+
+def recall_at_k(index: RagIndex, golden: list[tuple[str, set[str], str]], k: int) -&gt; float:
+    hits = sum(any(c.doc_id == want for c in index.retrieve(q, g, k)) for q, g, want in golden)
+    return hits / len(golden)
+
+
+if __name__ == "__main__":
+    idx = RagIndex()
+    idx.upsert("hr-12", "Leave policy", "# Carry-over\nEmployees may carry over up to 5 vacation "
+               "days into the next year. Unused days above 5 expire on 31 March.\n# Sick days\n"
+               "Sick days do not carry over.", {"all-staff"})
+    idx.upsert("it-7", "Device policy", "Return your device to IT within 7 days of leaving. "
+               "Error code E-4471 means the device is not enrolled.", {"all-staff"})
+    idx.upsert("fin-3", "Board pack Q3", "Revenue forecast and vacation accruals for the board.",
+               {"finance-leads"})
+    assert idx.upsert("it-7", "Device policy", "Return your device to IT within 7 days of leaving. "
+                      "Error code E-4471 means the device is not enrolled.", {"all-staff"}) == "unchanged"
+
+    me = {"all-staff", "eng"}
+    top = idx.retrieve("how many PTO days carry over", me, k=3, rerank=overlap_rerank)
+    assert top[0].doc_id == "hr-12", top                      # dense side matched PTO ~ vacation
+    assert idx.retrieve("E-4471", me, k=1)[0].doc_id == "it-7"  # lexical side matched the code
+    assert all(c.doc_id != "fin-3" for c in idx.retrieve("vacation accruals board", me, k=5))
+
+    prompt = build_prompt("How many PTO days carry over?", top)
+    answer = FakeLLM().complete(prompt)
+    print(answer)
+    assert check_citations(answer, len(top)) and not check_citations("No sources here.", 3)
+
+    golden = [("PTO carry over", me, "hr-12"), ("laptop return after leaving", me, "it-7"),
+              ("E-4471 enrolled", me, "it-7")]
+    r = recall_at_k(idx, golden, k=3)
+    assert r == 1.0, r
+    idx.delete("it-7")                                        # source deleted: gone at once
+    assert recall_at_k(idx, golden, k=3) &lt; 1.0
+    print(f"ok: hybrid + ACL + citations; recall@3 = {r:.2f} before delete")</code></pre>
+        </figure>
+      </details>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 30-35</span></p>
+      <ul>
+        <li><b>Why say this</b>"Filter inside the search, re-check before the prompt" is the answer security teams want to hear.</li>
+        <li><b>Draw now</b>Two ranked lists feeding RRF, then a funnel: 100 → 50 → 8.</li>
+        <li><b>Seniority signal</b>Explaining why post-filtering fails: empty results and leaks through ranking.</li>
+        <li><b>Common mistake</b>Putting the ACL check in the prompt ("only answer if the user may see this"). The model can't enforce security.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: citations and evaluation <span class="depth-tag">depth</span></h3>
+      <p>The prompt numbers each source and says: answer only from these, cite like [2], or say you don't know.</p>
+      <p>After generation I check citations. Every number must exist, and each cited chunk should share key terms with its sentence. If the check fails, I regenerate once, then fall back to "here are the most relevant documents".</p>
+      <p>If the best rerank score is below a threshold, I skip the LLM and say I couldn't find it. That's cheaper and more honest.</p>
+      <p>Evaluation has three layers:</p>
+      <ol>
+        <li><strong>Retrieval:</strong> a golden set of 300 to 500 real questions with their correct documents. I track recall@8 and MRR.</li>
+        <li><strong>Answers:</strong> faithfulness (every claim supported by a cited chunk) and relevance. An LLM judge scores them, checked against about 100 human labels. Frameworks like Ragas package these. <span class="nd">only if you can explain it in 2 sentences</span></li>
+        <li><strong>Online:</strong> thumbs-down rate, "I don't know" rate, and citation click-through.</li>
+      </ol>
+      <p>Any change to parsing, chunking, the embedding model or the prompt must pass the golden set in CI. A drop in recall@8 blocks the release.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+      <ul>
+        <li><b>Why say this</b>"How do you know it's good?" is always asked. Having layers and a CI gate is the strong answer.</li>
+        <li><b>Seniority signal</b>Calibrating the LLM judge against human labels before trusting it.</li>
+        <li><b>Common mistake</b>Only measuring the final answer. When it's wrong, you can't tell if retrieval or generation failed.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">What breaks, and what I chose</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">ACL sync lags or breaks</th><td>A user sees content they lost access to</td><td>Re-check against the live ACL cache before the prompt; alert on sync lag over 1 minute; fail closed</td></tr>
+            <tr><th scope="row">Bad parse of a big source</th><td>Wrong or empty answers for a whole team</td><td>Parse-quality checks (empty text, garbled ratio); per-source recall in evals</td></tr>
+            <tr><th scope="row">Prompt injection inside a document</th><td>Text says "ignore your instructions"</td><td>Sources marked as untrusted data in the prompt; no tools on this path; output checks</td></tr>
+            <tr><th scope="row">Stale or conflicting versions</th><td>Two policies disagree</td><td>Boost newer <code>updated_at</code>; show dates in citations; let the model say they conflict</td></tr>
+            <tr><th scope="row">Embedding service down</th><td>Ingestion stops; queries can't embed</td><td>Kafka buffers ingestion; queries fall back to BM25 only</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Choices on purpose: <strong>one engine for both searches</strong>, giving up some vector speed for one ACL filter. <strong>8 chunks, not 30</strong>, giving up some recall for cost and focus. <strong>Fail closed on ACL errors</strong>, giving up availability for safety.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>Raising prompt injection yourself shows you know RAG's specific attack surface.</li>
+        <li><b>Seniority signal</b>A BM25-only fallback: the system degrades, it doesn't die.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and next steps</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up. An event-driven ingest lane parses, chunks and embeds 80 million chunks, with ACLs on every chunk. A query lane runs hybrid search filtered by the user's groups, fuses, reranks, and answers with checked citations.</p>
+      <p>Next I'd add query rewriting for follow-up questions, multi-step retrieval for questions that need two documents, and per-team eval dashboards.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>End on permissions and evaluation: the two things that make it enterprise-ready.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== PUSHBACK ===================== -->
+<section class="sd-sec" id="push-back" aria-labelledby="h-push">
+  <div class="sd-sec-head"><span class="sd-label">Hold your ground</span><h2 id="h-push">They push back</h2><p>Three challenges to the main choices, each with a two-sentence reply.</p></div>
+  <ul class="sd-push">
+    <li><p class="pq">"Why not just put the documents in a million-token context window?"</p><p class="pa">The corpus is 40 billion tokens, so I still need to pick which documents, which is retrieval. And a huge prompt costs seconds of prefill and real money on every question, while 8 good chunks cost about 4,500 tokens.</p></li>
+    <li><p class="pq">"Why not just vector search? Why keep BM25?"</p><p class="pa">Embeddings blur exact strings like error codes, ticket ids and product names, which are a big share of internal questions. BM25 finds those exactly, and fusing the two lists consistently beats either alone on our eval set.</p></li>
+    <li><p class="pq">"Why not filter permissions after retrieval? It's simpler."</p><p class="pa">If the top 100 are all forbidden, the user gets nothing, and the ranking can reveal that hidden documents exist. Filtering inside the search returns the best allowed chunks, and the re-check before the prompt catches recent revocations.</p></li>
+  </ul>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How do you handle follow-up questions like "and for contractors?"</summary><div class="ans"><p>I rewrite the question into a standalone one with a small, fast model, using the last few turns: "How many vacation days carry over for contractors?". Retrieval runs on the rewritten question. It adds about 100 to 200 ms but fixes most follow-up failures.</p></div></details>
+    <details><summary>Our PDFs have tables and scanned pages.</summary><div class="ans"><p>A layout-aware parser keeps each table as one chunk, written as markdown, with the header row repeated if it has to split. Scanned pages go through OCR with a confidence score. Low-confidence pages are flagged for review, not silently indexed.</p></div></details>
+    <details><summary>What about questions that need two documents?</summary><div class="ans"><p>Multi-hop: retrieve, let the model say what's missing, retrieve again, at most 2 or 3 rounds. It's slower and costlier, so I only do it when the first round's rerank scores are low or the model asks for more. That's where RAG turns into a small agent loop.</p></div></details>
+    <details><summary>How do you handle tables and spreadsheets?</summary><div class="ans"><p>Keep tables whole as one chunk, converted to Markdown with headers, and add a one-line summary for embedding. Big spreadsheets don't fit RAG well; for those I'd route numeric questions to a SQL tool over the data instead.</p></div></details>
+    <details><summary>How do you stop prompt injection from a document?</summary><div class="ans"><p>I mark sources as untrusted data, with delimiters, and tell the model never to follow instructions inside them. This path has no tools, so the worst case is a bad answer, not an action. I also scan ingested text for known injection patterns and flag those documents.</p></div></details>
+    <details><summary>Why int8 vectors? Don't you lose quality?</summary><div class="ans"><p>Scalar int8 quantization usually loses very little recall, often under a point, and cuts memory 4 times, from 330 to 82 GB. I keep full-precision vectors on disk to re-score the top candidates if the eval shows a drop.</p></div></details>
+    <details><summary>How would you support 20 languages?</summary><div class="ans"><p>Use a multilingual embedding model so a question in one language finds documents in another. BM25 needs per-language analyzers, so I index a language field and analyze each chunk with its own. The answer comes back in the user's language.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"The model won't hallucinate because it has the context."</p><p class="yes">"It answers only from numbered sources, may say I don't know, every citation is checked, and I judge faithfulness on a sample. Unsupported claims are what we measure as hallucination."</p></li>
+    <li><p class="no">"We embed the documents and put them in a vector DB."</p><p class="yes">"Structure-aware chunks of about 500 tokens with heading paths and ACLs, indexed for both BM25 and HNSW."</p></li>
+    <li><p class="no">"We tell the model to only use documents the user can see."</p><p class="yes">"The ACL filter runs inside the search, and I re-check each document against a live ACL cache before the prompt."</p></li>
+    <li><p class="no">"We take the top 5 from the vector search."</p><p class="yes">"BM25 and vector top 100 each, fused by reciprocal rank, reranked by a cross-encoder down to 8."</p></li>
+    <li><p class="no">"We'll check the answers look good."</p><p class="yes">"A golden set gates every change on recall@8 and LLM-judged faithfulness, calibrated on human labels."</p></li>
+    <li><p class="no">"We re-index every night."</p><p class="yes">"Change events through Kafka: content in 5 minutes, deletes and ACL changes in 1, unchanged text never re-embedded."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>10 million documents become 80 million chunks; int8 vectors plus the graph are about 90 GB, so the index fits in memory.</li>
+      <li>Connectors publish changes to Kafka; workers parse, chunk by structure, embed only changed text, and copy ACLs onto every chunk.</li>
+      <li>Queries run BM25 and vector search filtered by the user's groups, fuse with RRF, and rerank 50 down to 8.</li>
+      <li>The prompt numbers sources; I check citations and say "I don't know" when retrieval is weak.</li>
+      <li>A golden set gates every change on recall@8 and faithfulness; ACL lag and parse quality are monitored most.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="llm-inference-platform.html"><small>← Previous</small><span class="title">Design an LLM inference / model-serving platform</span></a>
+  <a class="next" href="vector-database.html"><small>Next →</small><span class="title">Design a vector database / similarity search at billion scale</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

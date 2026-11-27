@@ -1,0 +1,862 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Elevator system · System design</title>
+<meta name="description" content="How to answer the elevator system LLD question out loud: hall and car calls, the LOOK scheduling algorithm, a dispatch strategy, a single-writer control loop for thread safety, and a complete Python simulation with tests.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Elevator system</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD question 2 of 14</p>
+  <h1>Design an elevator system</h1>
+  <p class="big-idea">Two separate decisions hide in this prompt: <em>which car answers a call (dispatch) and in what order a car serves its stops (scheduling)</em>. Keep them in different classes and the rest is easy.</p>
+  <div class="hero-meta"><span>60-minute LLD round</span><span>Level: mid to senior</span><span>Uses: <a href="behavioral.html">strategy, command</a>, <a href="concurrency.html">queues</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design the control system for a bank of elevators in a building. People press up or down on a floor, and press a floor number inside the car. Show the classes and the logic that decides where each car goes.</p>
+    <p class="sd-q-meta">Common and open-ended. Candidates who mix dispatch and scheduling into one method run out of time.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Can you separate the hall call ("someone on 5 wants to go up") from the car call ("take me to 9") and model both?</li>
+      <li>Do you know a real scheduling algorithm (SCAN / LOOK) and why "nearest request first" starves people?</li>
+      <li>How do you keep car state consistent when buttons, sensors and the motor loop all run at once?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 60-minute LLD round">
+  <span class="sd-label"><span>Time budget</span><span>60 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:10"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">10-20</span></a></li>
+    <li style="--m:5"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">20-25</span></a></li>
+    <li style="--m:20"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">25-45</span></a></li>
+    <li style="--m:7"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Concurrency</span><span class="tb-min">45-52</span></a></li>
+    <li style="--m:5"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">52-57</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">57-60</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Scope: what the controller must do</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Before I model anything, let me pin the scope. Elevators can include motors, doors, weight sensors and fire service, so I'll focus on the controller logic and list what I'd build.</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> Hall call: a person on floor f presses up or down; some car must come and stop there going that way.</li>
+        <li><b>F2</b> Car call: a person inside car c presses floor f; that car must stop there.</li>
+        <li><b>F3</b> Each car serves its stops in an order that doesn't starve anyone (no "nearest first").</li>
+        <li><b>F4</b> A car can be taken out of service for maintenance; it then gets no new hall calls.</li>
+        <li><b>N1</b> Buttons are pressed from many threads at once; car state must never be corrupted.</li>
+        <li><b>N2</b> Testable without real time: I'll model time as ticks, one floor or one door cycle per tick.</li>
+        <li class="out"><b>—</b> Out of scope: weight limits, fire and emergency modes, door sensors, destination dispatch, energy optimisation.</li>
+      </ul>
+      <p>Questions I ask: "How many cars and floors? I'll make both parameters, say 3 cars and 20 floors in the demo." "Is it a simulation, or do I talk to hardware? I'll write a tick-based simulation so it's testable." "Do you care more about dispatch or about one car's scheduling? I'll do both, simply."</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Naming hall calls vs car calls in the first minute shows you know the domain.</li>
+        <li><b>Draw now</b>F1-F4 plus a sketch of a shaft with floor buttons (up/down) and a car panel.</li>
+        <li><b>Seniority signal</b>Choosing ticks instead of <code>time.sleep</code>: deterministic tests from the start.</li>
+        <li><b>Common mistake</b>Modelling the motor, doors and buttons as classes before the scheduling rule exists.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">Entities and the two decisions</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Noun</th><th scope="col">Kind</th><th scope="col">Responsibility</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">HallCall, CarCall, StatusChange</th><td>Value objects (commands)</td><td>One button press or operator action, queued for the controller</td></tr>
+            <tr><th scope="row">Direction, CarStatus</th><td>Enums</td><td>UP / DOWN / IDLE; in service / maintenance</td></tr>
+            <tr><th scope="row">Car</th><td>Entity</td><td>Floor, direction, doors, its stop sets, and <strong>scheduling</strong>: which stop next</td></tr>
+            <tr><th scope="row">DispatchStrategy</th><td>Interface</td><td><strong>Dispatch</strong>: which car answers a hall call</td></tr>
+            <tr><th scope="row">ElevatorSystem</th><td>Controller</td><td>Accepts commands from any thread; runs the single control loop</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Each car keeps two sets of stops: <code>up_stops</code> (to serve while going up) and <code>down_stops</code> (while going down). A car call goes into whichever set matches where the floor is from the car now. A hall call goes into the set matching its button, so an "up" passenger isn't picked up by a car heading down.</p>
+      <ul class="script">
+        <li>Two decisions, two homes. Scheduling, the order of one car's stops, lives on Car. Dispatch, which car gets a hall call, is a strategy. I can change either without touching the other.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>The dispatch / scheduling split is the insight interviewers wait for.</li>
+        <li><b>Draw now</b>The noun table and a car with two lists: ▲ stops, ▼ stops.</li>
+        <li><b>Seniority signal</b>Treating button presses as command objects in a queue, not as method calls that mutate cars.</li>
+        <li><b>Common mistake</b>One list of requests per car, sorted by distance. That's SSTF, and it starves the far floors.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Class diagram, built up in four steps</h2><span class="phase-time">min 10-20</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>Values first, then the car with its scheduling, then the controller and its queue, then the dispatch strategy.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">Elevator system: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 520" role="img" aria-label="Class diagram. ElevatorSystem composes many Cars and consumes HallCall and CarCall commands from a queue. Each Car has a Direction and a CarStatus enum. ElevatorSystem uses a DispatchStrategy interface, implemented by NearestCarStrategy, which scores Cars."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Commands and enums"><b>Commands and enums.</b> HallCall (floor, direction) and CarCall (car, floor) are frozen values. Direction and CarStatus are enums.</li>
+      <li data-title="Car"><b>Car.</b> Owns floor, direction, doors and the two stop sets. <code>step()</code> moves one floor or opens the doors; the LOOK rule lives here.</li>
+      <li data-title="Controller"><b>Controller.</b> ElevatorSystem owns the cars and a thread-safe queue. Button methods only validate and enqueue; <code>step()</code> drains the queue, then moves every car.</li>
+      <li data-title="Dispatch"><b>Dispatch.</b> A strategy picks the car for each hall call by a cost function. Destination dispatch or an energy-saving rule is another implementation.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>◆ composition</li><li>△ implements</li><li>→ uses</li><li>⇢ depends on</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Here is LOOK on one car. It starts at floor 0 with a car call to 7, then someone on 3 presses up and someone on 5 presses down. It serves 3 and 7 on the way up, and picks up the 5-down passenger on the way back. It turns at 7, the last request, not at the top floor: that's the difference between LOOK and SCAN.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-20</span></p>
+      <ul>
+        <li><b>Why say this</b>Walking one concrete trace proves the algorithm before any code exists.</li>
+        <li><b>Draw now</b>The class diagram, then this floor-vs-time line beside it.</li>
+        <li><b>Seniority signal</b>Explaining why the 5-down passenger isn't picked up on the way up: they'd ride to 7 first.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="look-title">
+    <p class="sd-fig-title" id="look-title">LOOK on one car: floor against time</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="LOOK trace, scrollable">
+      <svg class="sd-diagram" viewBox="0 0 720 300" role="img" aria-label="Floor against time for one car. It leaves floor 0 at tick 0, stops at floor 3 at tick 3 for the up call, continues to floor 7 at tick 8 for the car call, turns round and stops at floor 5 at tick 11 for the down call, and is idle at tick 12.">
+        <line class="sd-lifeline" x1="60" y1="260" x2="680" y2="260"/>
+        <line class="sd-lifeline" x1="60" y1="60" x2="60" y2="260"/>
+        <text class="sd-ts" x="40" y="264">0</text><text class="sd-ts" x="40" y="204">3</text><text class="sd-ts" x="40" y="164">5</text><text class="sd-ts" x="40" y="124">7</text><text class="sd-ts" x="40" y="64">10</text>
+        <text class="sd-ts" x="22" y="40">floor</text>
+        <text class="sd-ts" x="60" y="282">0</text><text class="sd-ts" x="210" y="282">3</text><text class="sd-ts" x="460" y="282">8</text><text class="sd-ts" x="610" y="282">11</text><text class="sd-ts" x="684" y="282">tick</text>
+        <path class="sd-arrow focal nohead" d="M60 260 L210 200 H260 L460 120 H510 L610 160 H660"/>
+        <g class="sd-num" transform="translate(235 200)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(485 120)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(635 160)"><circle r="9"/><text>3</text></g>
+        <text class="sd-elabel mid" x="235" y="184">hall 3 ▲ (doors)</text>
+        <text class="sd-elabel mid" x="485" y="104">car call 7, turn</text>
+        <text class="sd-elabel mid" x="635" y="144">hall 5 ▼</text>
+        <text class="sd-ann" x="300" y="236">5 ▼ is skipped on the way up</text>
+        <path class="sd-arrow muted" d="M376 228 L360 166"/>
+      </svg>
+    </div>
+    <figcaption>Each flat segment is one tick with the doors open. The trace is exactly what the demo in the code asserts: <code>served == [3, 7, 5]</code>.</figcaption>
+  </figure>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">Algorithms and patterns</h2><span class="phase-time">min 20-25</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The scheduling algorithm is the same family as disk-arm scheduling. I'll name the options and pick one:</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Algorithm</th><th scope="col">Rule</th><th scope="col">Verdict</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">FCFS</th><td>Serve requests in arrival order</td><td><span class="mark bad">bad</span> zig-zags across the building</td></tr>
+            <tr><th scope="row">SSTF</th><td>Nearest request next</td><td><span class="mark bad">starves</span> far floors while near ones keep arriving</td></tr>
+            <tr><th scope="row">SCAN</th><td>Sweep to the end of the shaft, reverse</td><td><span class="mark meh">ok</span> fair, but travels to empty top floors</td></tr>
+            <tr class="pick"><th scope="row">LOOK</th><td>Sweep while requests lie ahead, then reverse</td><td><span class="mark good">pick</span> fair, bounded wait, no wasted travel</td></tr>
+            <tr><th scope="row">Destination dispatch</th><td>Riders enter their floor in the lobby; the system groups them into cars</td><td><span class="mark meh">later</span> great for high-rises; changes the hall-call model</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Dispatch uses a <strong>cost function</strong>: how many floors must the car travel before it can stop here going the right way? An idle car costs its distance. A car already moving towards the floor in the call's direction costs the distance. Anything else costs the trip to where the car turns round, which under LOOK is its <em>farthest stop</em>, not the top floor, and back. Example, call at 5 going up: car A at 2 going up costs 3; car B at 8 going up to 9 costs (9 − 8) + (9 − 5) = 5. A wins. Ties go to the car with fewer stops, then the lower id.</p>
+      <dl class="sd-kv">
+        <dt>idle</dt><dd>distance to the call</dd>
+        <dt>coming towards it, same way</dt><dd>distance to the call</dd>
+        <dt>otherwise</dt><dd>to its farthest stop (where LOOK turns), then back to the call</dd>
+      </dl>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Pattern</th><th scope="col">Where</th><th scope="col">Why</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">Strategy</th><td>DispatchStrategy</td><td>Dispatch rules change per building and time of day (morning up-peak)</td></tr>
+            <tr class="pick"><th scope="row">Command</th><td>HallCall, CarCall, StatusChange in a queue</td><td>Requests become data: queued, ordered, logged, replayable</td></tr>
+            <tr><th scope="row">State</th><td>Car status and direction</td><td>Not yet: an enum and a direction are clear. Fire service and door faults would justify State classes</td></tr>
+            <tr><th scope="row">Observer</th><td>Floor displays and hall lanterns</td><td>Easy to add as a listener on car moves; out of scope today</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 20-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Naming SCAN vs LOOK and the starvation problem of SSTF is the depth signal for this question.</li>
+        <li><b>Seniority signal</b>A cost function with a worked number, instead of "pick the nearest car", and one that uses the same geometry (LOOK) as the cars. Dispatch that assumes SCAN while cars run LOOK picks the wrong car.</li>
+        <li><b>Common mistake</b>Using the State pattern for IDLE / UP / DOWN when the transitions are just "set direction". Keep it for when behaviour really changes per state.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code: a tick-based simulation</h2><span class="phase-time">min 25-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Enums and command values first, then Car with LOOK, then the dispatch strategy, then the controller and a demo. Every <code>step()</code> is one tick: each car either moves one floor or holds its doors open for one tick.</p>
+      <ul class="script">
+        <li>The heart is <code>Car._target</code>: going up, take the nearest up-stop at or above me; if none, the highest down-stop above me, where I'll turn; otherwise the nearest stop anywhere.</li>
+      </ul>
+      <p class="core-lead"><strong>Type this first</strong> (51 lines, about 15 minutes). One car and car calls only: <code>_target</code> (LOOK) and <code>step</code>. That is the heart of the answer. Hall calls, the up/down sets, the command queue and dispatch come next. Full reference version below.</p>
+      <figure class="sd-code core" data-lang="python">
+        <figcaption>elevator_core.py · one car, the LOOK rule · runnable: <code>python3 elevator_core.py</code></figcaption>
+        <pre><code>"""Core: one car, car calls only, the LOOK rule. Hall calls and dispatch come after."""
+from enum import Enum
+
+
+class Direction(Enum):
+    UP = 1
+    DOWN = -1
+    IDLE = 0
+
+
+class Car:
+    def __init__(self) -&gt; None:
+        self.floor, self.direction = 0, Direction.IDLE
+        self.stops: set[int] = set()
+        self.served: list[int] = []
+
+    def press(self, floor: int) -&gt; None:
+        self.stops.add(floor)
+
+    def _target(self) -&gt; int | None:
+        """LOOK: keep going while there is a stop ahead, then turn round."""
+        if not self.stops:
+            return None
+        ahead = [f for f in self.stops if (f - self.floor) * self.direction.value &gt;= 0]
+        if self.direction is not Direction.IDLE and ahead:
+            return min(ahead, key=lambda f: abs(f - self.floor))   # nearest stop ahead
+        return min(self.stops, key=lambda f: (abs(f - self.floor), f))  # idle or turn: nearest
+
+    def step(self) -&gt; None:                           # one tick = one floor
+        target = self._target()
+        if target is None:
+            self.direction = Direction.IDLE
+            return
+        if target != self.floor:
+            self.direction = Direction.UP if target &gt; self.floor else Direction.DOWN
+            self.floor += self.direction.value
+        if self.floor == target:
+            self.stops.discard(target)
+            self.served.append(target)
+        # later: up/down hall-call sets, a controller with a command queue, dispatch strategy
+
+
+if __name__ == "__main__":
+    car = Car()
+    car.floor, car.direction = 5, Direction.UP
+    for f in (2, 8, 6):
+        car.press(f)
+    for _ in range(20):
+        car.step()
+    assert car.served == [6, 8, 2], car.served        # finish the upward sweep, then turn
+    print("core ok")</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="60">
+        <figcaption>elevator.py · full reference (hall calls, dispatch, single-writer loop, maintenance) · complete and runnable: <code>python3 elevator.py</code></figcaption>
+        <pre><code>"""Elevator system: a complete LLD answer in one file.
+
+A discrete-time simulation: every call to step() is one tick, in which each car
+moves one floor or holds its doors open at a stop. Run:  python3 elevator.py
+"""
+from __future__ import annotations
+
+import queue
+import threading
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from enum import Enum
+
+
+# ---------- enums and value objects ----------
+class Direction(Enum):
+    UP = 1
+    DOWN = -1
+    IDLE = 0
+
+
+class CarStatus(Enum):
+    IN_SERVICE = "in service"
+    MAINTENANCE = "maintenance"
+
+
+@dataclass(frozen=True)
+class HallCall:
+    """Button on a landing: 'I am on floor 5 and want to go up'."""
+    floor: int
+    direction: Direction
+
+
+@dataclass(frozen=True)
+class CarCall:
+    """Button inside car 2: 'take me to floor 9'."""
+    car_id: int
+    floor: int
+
+
+@dataclass(frozen=True)
+class StatusChange:
+    """Operator key switch: take a car out of service or put it back."""
+    car_id: int
+    status: CarStatus
+
+
+Command = HallCall | CarCall | StatusChange
+
+
+# ---------- the car: owns its stops and the LOOK algorithm ----------
+@dataclass
+class Car:
+    car_id: int
+    floor: int = 0
+    direction: Direction = Direction.IDLE
+    status: CarStatus = CarStatus.IN_SERVICE
+    doors_open: bool = False
+    up_stops: set[int] = field(default_factory=set)
+    down_stops: set[int] = field(default_factory=set)
+    hall_calls: set[HallCall] = field(default_factory=set)   # which stops are landing buttons
+    served: list[int] = field(default_factory=list)
+
+    def add_stop(self, floor: int, direction: Direction) -&gt; None:
+        if direction is Direction.IDLE:            # car call: pick the set from where we are
+            direction = Direction.UP if floor &gt; self.floor else Direction.DOWN
+        (self.up_stops if direction is Direction.UP else self.down_stops).add(floor)
+
+    def add_hall_call(self, call: HallCall) -&gt; None:
+        self.hall_calls.add(call)
+        self.add_stop(call.floor, call.direction)
+
+    def take_hall_calls(self) -&gt; set[HallCall]:
+        """Out of service: hand back the landing calls and drop everything pending."""
+        calls, self.hall_calls = self.hall_calls, set()
+        self.up_stops.clear()
+        self.down_stops.clear()
+        self.direction = Direction.IDLE
+        return calls
+
+    def has_work(self) -&gt; bool:
+        return bool(self.up_stops or self.down_stops)
+
+    def _target(self) -&gt; int | None:
+        """LOOK: keep going while there is work ahead, then turn round."""
+        up_ahead = [f for f in self.up_stops if f &gt;= self.floor]
+        down_ahead = [f for f in self.down_stops if f &lt;= self.floor]
+        if self.direction is Direction.UP:
+            if up_ahead:
+                return min(up_ahead)
+            above = [f for f in self.down_stops if f &gt; self.floor]
+            if above:
+                return max(above)                  # go to the top-most down call, then turn
+        if self.direction is Direction.DOWN:
+            if down_ahead:
+                return max(down_ahead)
+            below = [f for f in self.up_stops if f &lt; self.floor]
+            if below:
+                return min(below)
+        stops = self.up_stops | self.down_stops    # idle, or nothing left ahead
+        return min(stops, key=lambda f: (abs(f - self.floor), f)) if stops else None
+
+    def step(self) -&gt; list[HallCall]:
+        """One tick. Returns the hall calls answered at this tick."""
+        if self.doors_open:
+            self.doors_open = False                # one tick with doors open per stop
+            return []
+        target = self._target()
+        if target is None:
+            self.direction = Direction.IDLE
+            return []
+        if target != self.floor:
+            self.direction = Direction.UP if target &gt; self.floor else Direction.DOWN
+            self.floor += self.direction.value
+        if self.floor == target:
+            return self._arrive()
+        return []
+
+    def _arrive(self) -&gt; list[HallCall]:
+        f = self.floor
+        if self.direction is Direction.IDLE:       # call at the floor where the car waits
+            dirs = [d for d, st in ((Direction.UP, self.up_stops), (Direction.DOWN, self.down_stops)) if f in st]
+            self.up_stops.discard(f)
+            self.down_stops.discard(f)
+        else:
+            going_up = self.direction is Direction.UP
+            mine, other = (self.up_stops, self.down_stops) if going_up else (self.down_stops, self.up_stops)
+            if f in mine:
+                mine.discard(f)
+                dirs = [self.direction]
+            else:                                  # turnaround floor: serve the other set
+                other.discard(f)
+                self.direction = Direction.DOWN if going_up else Direction.UP
+                dirs = [self.direction]
+        self.doors_open = True
+        self.served.append(f)
+        answered = [HallCall(f, d) for d in dirs if HallCall(f, d) in self.hall_calls]
+        self.hall_calls.difference_update(answered)
+        return answered
+
+
+# ---------- dispatch strategy ----------
+class DispatchStrategy(ABC):
+    @abstractmethod
+    def choose(self, cars: list[Car], call: HallCall) -&gt; Car: ...
+
+
+class NearestCarStrategy(DispatchStrategy):
+    """Cost = floors the car must travel before it can stop here in the right direction.
+
+    Uses the same LOOK geometry as Car: a car turns at its farthest stop, not at the
+    end of the shaft. Floors are mirrored for a car going down, so one formula fits both.
+    """
+
+    def cost(self, car: Car, call: HallCall) -&gt; int:
+        if car.direction is Direction.IDLE:
+            return abs(car.floor - call.floor)
+        s = car.direction.value                    # +1 up, -1 down: mirror to "going up"
+        d, f = s * car.floor, s * call.floor
+        stops = [s * x for x in car.up_stops | car.down_stops]
+        same = call.direction is car.direction
+        if same and f &gt;= d:
+            return f - d                           # on its way: stop as it passes
+        ahead = [x for x in stops if x &gt;= d] + ([f] if not same and f &gt;= d else [])
+        peak = max([d] + ahead)                    # where LOOK turns round
+        if not same:
+            return (peak - d) + (peak - f)         # up to the turn, back down to the call
+        valley = min([f] + stops)                  # behind it, same direction: two turns
+        return (peak - d) + (peak - valley) + (f - valley)
+
+    def choose(self, cars: list[Car], call: HallCall) -&gt; Car:
+        live = [c for c in cars if c.status is CarStatus.IN_SERVICE]
+        if not live:
+            raise RuntimeError("no car in service")
+        return min(live, key=lambda c: (self.cost(c, call), len(c.up_stops) + len(c.down_stops), c.car_id))
+
+
+# ---------- the controller ----------
+class ElevatorSystem:
+    """Buttons may be pressed from any thread; only the control loop touches car state."""
+
+    def __init__(self, cars: int, top_floor: int, strategy: DispatchStrategy | None = None) -&gt; None:
+        self.top = top_floor
+        self.cars = [Car(i) for i in range(cars)]
+        self._strategy = strategy or NearestCarStrategy()
+        self._inbox: queue.Queue[Command] = queue.Queue()
+        self._pending: set[HallCall] = set()       # landing buttons lit: owned by the loop
+        self.rejected = 0
+        self.answered: list[HallCall] = []        # log of answered landing calls
+
+    # thread-safe entry points: validate, then enqueue
+    def press_hall(self, floor: int, direction: Direction) -&gt; None:
+        if not 0 &lt;= floor &lt;= self.top or direction is Direction.IDLE:
+            raise ValueError("bad hall call")
+        if (floor == 0 and direction is Direction.DOWN) or (floor == self.top and direction is Direction.UP):
+            raise ValueError("no such button")
+        self._inbox.put(HallCall(floor, direction))
+
+    def press_car(self, car_id: int, floor: int) -&gt; None:
+        if not 0 &lt;= floor &lt;= self.top or not 0 &lt;= car_id &lt; len(self.cars):
+            raise ValueError("bad car call")
+        if self.cars[car_id].status is not CarStatus.IN_SERVICE:
+            raise ValueError("car is out of service")      # fast feedback; the loop re-checks
+        self._inbox.put(CarCall(car_id, floor))
+
+    def set_status(self, car_id: int, status: CarStatus) -&gt; None:
+        self._inbox.put(StatusChange(car_id, status))
+
+    # single-threaded control loop
+    def step(self) -&gt; None:
+        while True:
+            try:
+                req = self._inbox.get_nowait()
+            except queue.Empty:
+                break
+            match req:
+                case HallCall():
+                    if req not in self._pending:       # pressing UP twice is one call
+                        self._pending.add(req)
+                        self._strategy.choose(self.cars, req).add_hall_call(req)
+                case CarCall(car_id, floor):
+                    if self.cars[car_id].status is CarStatus.IN_SERVICE:
+                        self.cars[car_id].add_stop(floor, Direction.IDLE)
+                    else:
+                        self.rejected += 1
+                case StatusChange(car_id, status):
+                    car = self.cars[car_id]
+                    car.status = status
+                    if status is not CarStatus.IN_SERVICE:  # re-dispatch its landing calls
+                        for call in car.take_hall_calls():
+                            self._strategy.choose(self.cars, call).add_hall_call(call)
+        for car in self.cars:
+            if car.status is CarStatus.IN_SERVICE:
+                done = car.step()
+                self._pending.difference_update(done)
+                self.answered.extend(done)
+
+    def run_until_idle(self, max_ticks: int = 10_000) -&gt; int:
+        for tick in range(max_ticks):
+            self.step()
+            if self._inbox.empty() and not any(c.has_work() or c.doors_open for c in self.cars):
+                return tick + 1
+        raise RuntimeError("did not settle")
+
+
+if __name__ == "__main__":
+    # One car: LOOK serves 3 and 7 going up, then 5 (a down call) on the way back.
+    one = ElevatorSystem(cars=1, top_floor=10)
+    one.press_car(0, 7)
+    one.press_hall(3, Direction.UP)
+    one.press_hall(5, Direction.DOWN)
+    one.run_until_idle()
+    assert one.cars[0].served == [3, 7, 5], one.cars[0].served
+
+    # Two cars: the idle car at 0 takes a call at 1; the car going up past 6 takes 6-up.
+    two = ElevatorSystem(cars=2, top_floor=10)
+    two.cars[1].floor = 4
+    two.press_car(1, 9)
+    two.step()                                     # car 1 now moving up from 4
+    two.press_hall(6, Direction.UP)
+    two.press_hall(1, Direction.UP)
+    two.step()                                     # car 1 reaches 6, car 0 reaches 1
+    assert two.cars[1].served == [6] and two.cars[0].served == [1]
+
+    # Maintenance: a car out of service gets no new calls, and hands back the ones it had.
+    two.press_hall(8, Direction.DOWN)
+    two.step()
+    holder = next(c for c in two.cars if HallCall(8, Direction.DOWN) in c.hall_calls)
+    two.set_status(holder.car_id, CarStatus.MAINTENANCE)
+    two.step()
+    other = two.cars[1 - holder.car_id]
+    assert HallCall(8, Direction.DOWN) in other.hall_calls          # moved, not lost
+    assert not holder.has_work()
+    try:
+        two.press_car(holder.car_id, 5)
+        raise AssertionError("car call accepted by a car in maintenance")
+    except ValueError:
+        pass
+    two.set_status(holder.car_id, CarStatus.IN_SERVICE)
+    two.run_until_idle()
+
+    # Dispatch uses LOOK geometry: a car at 2 going up with no stops ahead reaches 5-down in 3.
+    c = Car(9, floor=2, direction=Direction.UP)
+    assert NearestCarStrategy().cost(c, HallCall(5, Direction.DOWN)) == 3
+    c.up_stops.add(9)                              # at 8 going up to 9, call 5-up: 1 + 4 + 0
+    c.floor = 8
+    assert NearestCarStrategy().cost(c, HallCall(5, Direction.UP)) == 5
+
+    # 8 threads press 40 hall buttons at once, each twice: every call is answered
+    # exactly once, in the direction it asked for.
+    sys3 = ElevatorSystem(cars=3, top_floor=20)
+    calls = [(f, Direction.UP) for f in range(0, 20)] + [(f, Direction.DOWN) for f in range(1, 21)]
+    def press(chunk: list[tuple[int, Direction]]) -&gt; None:
+        for floor, d in chunk * 2:                 # impatient people press twice
+            sys3.press_hall(floor, d)
+
+    threads = [threading.Thread(target=press, args=(calls[i::8],)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    ticks = sys3.run_until_idle()
+    assert sorted(sys3.answered, key=lambda h: (h.floor, h.direction.value)) == \
+        sorted((HallCall(f, d) for f, d in calls), key=lambda h: (h.floor, h.direction.value))
+    print(f"40 calls served by 3 cars in {ticks} ticks")
+    print("all checks passed")</code></pre>
+      </figure>
+      <p>The demo ends with 8 threads pressing all 40 hall buttons of a 21-floor building at once; three cars serve every floor in 53 ticks.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-45</span></p>
+      <ul>
+        <li><b>Why say this</b>Run the one-car trace first (3, 7, 5). If it passes, the scheduling is right and the rest is wiring.</li>
+        <li><b>Seniority signal</b><code>match</code> on command dataclasses, validation at the edge (no "down" button on the ground floor), an injected strategy.</li>
+        <li><b>If short on time</b>One car, LOOK, car calls only. Then add hall calls and dispatch.</li>
+        <li><b>Common mistake</b>A <code>while True</code> loop with <code>sleep(1)</code> inside the car. It can't be tested and hides the logic.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. CONCURRENCY ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">One writer, many button threads</h2><span class="phase-time">min 45-52</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Buttons, the operator key switch and the control loop all run concurrently. Rather than locks on every car, I use the <span class="hl">single-writer principle</span>: only one thread ever changes car state; every other thread only enqueues commands.</p>
+      <ul>
+        <li>Public methods (<code>press_hall</code>, <code>press_car</code>, <code>set_status</code>) only validate and put a command on a <code>queue.Queue</code>, which is thread-safe.</li>
+        <li>Only the control loop reads the queue and touches car state. No locks on cars, so there are no races, no lock ordering and no deadlocks.</li>
+        <li>Commands are applied in arrival order, so "maintenance, then a call" can't be reordered into "call goes to the car under maintenance".</li>
+        <li>The loop also keeps the set of lit landing buttons, so pressing UP twice is one call, sent to one car.</li>
+        <li>The cost is latency: a press takes effect at the next tick. A real controller ticks every 50-100 ms, far below what a person notices.</li>
+      </ul>
+      <p>The alternative is a lock per car plus a dispatcher that must read every car consistently, which means taking all the car locks in a fixed order. It works but it's more code and easier to get wrong. I'd say so and stay single-writer.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">New requirement</th><th scope="col">What changes</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Morning up-peak: park idle cars at the lobby</th><td>A new DispatchStrategy, or an idle policy the controller runs when a car has no work</td></tr>
+            <tr><th scope="row">A car breaks down with stops pending</th><td>Already in the code: on StatusChange to maintenance the car hands its hall calls back through dispatch, drops its car calls, and refuses new ones</td></tr>
+            <tr><th scope="row">Weight limit</th><td>Car gets <code>load_kg</code>; when full it skips hall calls (keeps them) and only serves car calls</td></tr>
+            <tr><th scope="row">Fire service mode</th><td>Now behaviour really differs per mode: Car moves to the State pattern (Normal, FireRecall, Maintenance)</td></tr>
+            <tr><th scope="row">Floor displays</th><td>An observer notified from <code>Car.step</code>; the control loop calls listeners after each tick</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 45-52</span></p>
+      <ul>
+        <li><b>Why say this</b>"Single writer plus a command queue" is how real embedded controllers and actor systems avoid locking. It's the senior answer.</li>
+        <li><b>Seniority signal</b>Stating the cost (one tick of latency) and the rejected alternative (ordered per-car locks).</li>
+        <li><b>Common mistake</b>A lock in <code>press_hall</code> that mutates a car directly while the loop is moving it.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 52-57</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Edge cases: a call at the floor where the car already waits; a down call above the car while it goes up (served at the turnaround); no "up" button on the top floor; a car in maintenance; and the full sweep order.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_elevator.py · <code>python3 -m unittest test_elevator</code></figcaption>
+        <pre><code>import unittest
+
+from elevator import Car, CarStatus, Direction, ElevatorSystem, HallCall, NearestCarStrategy
+
+
+class ElevatorTest(unittest.TestCase):
+    def test_look_finishes_the_upward_sweep_before_turning(self) -&gt; None:
+        s = ElevatorSystem(cars=1, top_floor=10)
+        s.cars[0].floor = 5
+        for f in (2, 8, 6):
+            s.press_car(0, f)
+        s.cars[0].direction = Direction.UP
+        s.run_until_idle()
+        self.assertEqual(s.cars[0].served, [6, 8, 2])
+
+    def test_down_call_above_is_served_at_the_turnaround(self) -&gt; None:
+        s = ElevatorSystem(cars=1, top_floor=10)
+        s.press_hall(9, Direction.DOWN)
+        s.press_hall(4, Direction.UP)
+        s.run_until_idle()
+        self.assertEqual(s.cars[0].served, [4, 9])
+
+    def test_call_at_the_cars_own_floor_opens_the_doors(self) -&gt; None:
+        s = ElevatorSystem(cars=1, top_floor=10)
+        s.press_hall(0, Direction.UP)
+        s.step()
+        self.assertTrue(s.cars[0].doors_open)
+        self.assertEqual(s.cars[0].served, [0])
+
+    def test_car_in_maintenance_gets_no_calls(self) -&gt; None:
+        s = ElevatorSystem(cars=2, top_floor=10)
+        s.set_status(0, CarStatus.MAINTENANCE)
+        s.press_hall(0, Direction.UP)
+        s.run_until_idle()
+        self.assertEqual((s.cars[0].served, s.cars[1].served), ([], [0]))
+
+    def test_invalid_buttons_are_rejected(self) -&gt; None:
+        s = ElevatorSystem(cars=1, top_floor=10)
+        for bad in ((10, Direction.UP), (0, Direction.DOWN), (11, Direction.DOWN), (3, Direction.IDLE)):
+            with self.assertRaises(ValueError):
+                s.press_hall(*bad)
+
+    def test_double_press_is_one_call(self) -&gt; None:
+        s = ElevatorSystem(cars=2, top_floor=10)
+        s.press_hall(7, Direction.DOWN)
+        s.press_hall(7, Direction.DOWN)
+        s.run_until_idle()
+        self.assertEqual(s.answered, [HallCall(7, Direction.DOWN)])
+
+    def test_maintenance_hands_back_calls_and_refuses_car_calls(self) -&gt; None:
+        s = ElevatorSystem(cars=2, top_floor=10)
+        s.press_hall(9, Direction.DOWN)
+        s.step()
+        holder = next(c for c in s.cars if c.hall_calls)
+        s.set_status(holder.car_id, CarStatus.MAINTENANCE)
+        s.run_until_idle()
+        self.assertIn(HallCall(9, Direction.DOWN), s.answered)
+        with self.assertRaises(ValueError):
+            s.press_car(holder.car_id, 3)
+
+    def test_cost_uses_look_turnaround_not_the_top_floor(self) -&gt; None:
+        car = Car(0, floor=2, direction=Direction.UP)
+        self.assertEqual(NearestCarStrategy().cost(car, HallCall(5, Direction.DOWN)), 3)
+        car.up_stops.add(7)                           # turns at 7: (7 - 2) + (7 - 5)
+        self.assertEqual(NearestCarStrategy().cost(car, HallCall(5, Direction.DOWN)), 7)
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 52-57</span></p>
+      <ul>
+        <li><b>Why say this</b>Ticks make every test exact: you assert the order of stops, not "eventually".</li>
+        <li><b>Common mistake</b>Tests that sleep and hope. They are slow and flaky.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up</h2><span class="phase-time">min 57-60</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Hall calls, car calls, LOOK scheduling and maintenance all run, with tests. Scheduling lives on Car, dispatch is a strategy with a cost function, and every button is a command on a queue that one control loop applies, so no car state is ever shared between threads. Next: reassign calls from a failed car, then destination dispatch.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 57-60</span></p>
+      <ul>
+        <li><b>Why say this</b>Tick off F1-F4 and N1-N2 from the board.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why not just send the nearest car to each request?</summary><div class="ans"><p>Nearest-first per car is SSTF: with steady traffic around floors 2-6, someone on 18 can wait forever. LOOK bounds the wait: a request is served within at most two sweeps of the shaft. For dispatch, plain nearest ignores direction; my cost function adds the detour when the car is heading away.</p></div></details>
+    <details><summary>How would you make it better at the morning rush?</summary><div class="ans"><p>That's up-peak: almost every call is "up from the lobby". I'd add a dispatch strategy that sends idle cars back to the lobby and, if allowed, zones the building, so car A serves floors 2-10 and car B 11-20. Real systems switch strategy by time of day, which is why dispatch is a strategy.</p></div></details>
+    <details><summary>What is destination dispatch and how would it change your model?</summary><div class="ans"><p>Riders type their destination in the lobby and the system tells them which car to take, grouping people going to nearby floors. The hall call becomes (from, to), assigned once and final, and the car's stops are known up front. It cuts stops per trip noticeably in tall buildings. In my model it's a new command type and a new dispatcher; Car and LOOK stay.</p></div></details>
+    <details><summary>Your dispatch decision is final. What if a better car frees up a second later?</summary><div class="ans"><p>Many controllers re-evaluate unanswered hall calls every few ticks and may move a call to a better car, as long as the hall lantern hasn't announced the car yet. I'd keep hall calls in a controller-level map so they can be reassigned, and only commit when the assigned car is within a couple of floors.</p></div></details>
+    <details><summary>How do you test a race if the control loop is single-threaded?</summary><div class="ans"><p>The race is on the inbox, so I hammer it: 8 threads press 40 buttons at once, then I run ticks until idle and assert every floor was served. The queue is the only shared object, and <code>queue.Queue</code> is built on a lock and two conditions, so there's nothing else to race on.</p></div></details>
+    <details><summary>Would you use the State pattern for the car?</summary><div class="ans"><p>Not for idle, up and down: those differ only in a sign. I'd introduce it when behaviour per mode diverges: fire recall ignores all calls and goes to the lobby; independent service obeys only the car panel; maintenance ignores everything. Then each mode is a class with <code>on_hall_call</code>, <code>on_tick</code> and so on.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"Each elevator goes to the closest request next."</p><p class="yes">"Each car runs LOOK: it serves every stop ahead in its direction, then turns at the last one, so nobody starves."</p></li>
+    <li><p class="no">"The system picks the nearest elevator."</p><p class="yes">"Dispatch scores each car by floors to travel before it can stop here going the right way, including the detour if it's heading away."</p></li>
+    <li><p class="no">"I'll put a lock on each elevator object."</p><p class="yes">"Buttons only enqueue commands; one control loop owns all car state, so there's nothing to lock but the queue."</p></li>
+    <li><p class="no">"The elevator thread sleeps one second per floor."</p><p class="yes">"Time is ticks, so a test asserts the exact stop order: 3, then 7, then 5."</p></li>
+    <li><p class="no">"I'll use the State pattern for up, down and idle."</p><p class="yes">"Direction is an enum; I'd move to State only when modes like fire recall change the behaviour."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Hall calls carry a floor and a direction, car calls a car and a floor; both are command objects.</li>
+      <li>Scheduling lives on Car: two stop sets, up and down, served with LOOK, which turns at the last request and never starves anyone.</li>
+      <li>Dispatch is a strategy with a cost function: floors to travel before the car can stop here going the right way.</li>
+      <li>Buttons only enqueue; one control loop owns every car, so no car state is shared and nothing deadlocks, at the cost of one tick of latency.</li>
+      <li>Time is ticks, so tests assert exact stop orders, and a 40-button, 8-thread race is served completely.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="parking-lot.html"><small>← Previous</small><span class="title">Design a parking lot</span></a>
+  <a class="next" href="vending-machine.html"><small>Next →</small><span class="title">Design a vending machine</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: commands and enums
+  var hall = box({ x: 20, y: 20, w: 200, name: 'HallCall', stereo: '«command»', fields: ['floor: int', 'direction: Direction'], step: 1 });
+  var carCall = box({ x: 20, y: 140, w: 200, name: 'CarCall', stereo: '«command»', fields: ['car_id: int', 'floor: int'], step: 1 });
+  var dir = box({ x: 20, y: 290, w: 200, name: 'Direction', kind: 'enum', fields: ['UP', 'DOWN', 'IDLE'], step: 1 });
+  var status = box({ x: 20, y: 420, w: 200, name: 'CarStatus', kind: 'enum', fields: ['IN_SERVICE', 'MAINTENANCE'], step: 1 });
+  // Step 2: car
+  var car = box({ x: 300, y: 290, w: 280, name: 'Car', fields: ['car_id: int', 'floor: int', 'direction: Direction', 'status: CarStatus', 'doors_open: bool', 'up_stops: set[int]', 'down_stops: set[int]'], methods: ['+add_stop(floor, direction)', '+step()', '+has_work() bool'], step: 2 });
+  SD.relate(svg, car, dir, { kind: 'assoc', from: 'left', ft: (339 - 290) / car.h, to: 'right', tt: (339 - 290) / dir.h, step: 2 });
+  SD.relate(svg, car, status, { kind: 'assoc', from: 'left', ft: (461 - 290) / car.h, to: 'right', tt: (461 - 420) / status.h, step: 2 });
+  // Step 3: controller
+  var sys = box({ x: 300, y: 20, w: 280, name: 'ElevatorSystem', focal: true, fields: ['-cars: list[Car]', '-inbox: Queue[Command]', '-strategy: DispatchStrategy', 'top: int'], methods: ['+press_hall(floor, direction)', '+press_car(car_id, floor)', '+set_status(car_id, status)', '+step()', '+run_until_idle() int'], step: 3 });
+  SD.relate(svg, sys, car, { kind: 'compose', from: 'bottom', to: 'top', m2: '*', step: 3 });
+  SD.relate(svg, sys, hall, { kind: 'depend', from: 'left', ft: 41 / sys.h, to: 'right', tt: 41 / hall.h, label: 'queues', step: 3 });
+  SD.relate(svg, sys, carCall, { kind: 'depend', from: 'left', ft: 161 / sys.h, to: 'right', tt: 41 / carCall.h, step: 3 });
+  // Step 4: dispatch
+  var strat = box({ x: 640, y: 20, w: 220, name: 'DispatchStrategy', kind: 'interface', methods: ['+choose(cars, call) Car'], step: 4 });
+  var nearest = box({ x: 640, y: 150, w: 220, name: 'NearestCarStrategy', methods: ['+cost(car, call) int', '+choose(cars, call) Car'], step: 4 });
+  SD.relate(svg, sys, strat, { kind: 'assoc', from: 'right', ft: 38 / sys.h, to: 'left', tt: 38 / strat.h, step: 4 });
+  SD.relate(svg, nearest, strat, { kind: 'implement', from: 'top', to: 'bottom', step: 4 });
+  SD.relate(svg, nearest, car, { kind: 'depend', from: 'bottom', via: [[750, 395]], to: 'right', tt: (395 - 290) / car.h, label: 'scores', step: 4 });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,741 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM evals and observability · System design</title>
+<meta name="description" content="Design LLM evaluation and observability, answered as you would say it in a 45-minute interview: tracing prompts and tool calls, sampling, offline eval sets, LLM-as-judge and its biases, online metrics, prompt and model versioning, regression gates in CI, and hallucination and safety monitoring.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+<style>
+.sd-spine{margin:1.6rem 0 .75rem;padding:14px 18px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--radius);background:var(--surface)}
+.sd-spine ol{margin:.5rem 0 .7rem;padding-left:1.5rem}
+.sd-spine li{margin:.25rem 0}
+.sd-spine .ph{font-size:.72rem;font-weight:600;color:var(--muted);margin-left:.35rem;white-space:nowrap}
+.sd-spine .depth-note{font-size:.9rem;color:var(--muted);margin:0}
+.sd-words{margin:.5rem 0 .6rem;padding:8px 12px;list-style:none;border:1px dashed var(--line-strong);border-radius:var(--radius-sm);font-size:.88rem;color:var(--ink-2)}
+.sd-words li{margin:.2rem 0}
+.sd-words b{color:var(--ink)}
+.sd-words-label{display:block;font-size:.72rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-top:.4rem}
+.depth-rule{display:flex;align-items:center;gap:12px;margin:1.25rem 0 1.5rem;font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.depth-rule::before,.depth-rule::after{content:"";flex:1;border-top:1px dashed var(--line-strong)}
+.nd{font-size:.72rem;font-weight:600;color:var(--gold);background:var(--gold-soft);border-radius:var(--radius-sm);padding:1px 6px}
+.sd-push{list-style:none;padding:0;margin:0;display:grid;gap:12px}
+.sd-push li{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);padding:12px 16px}
+.sd-push .pq{font-weight:650;margin:0 0 .35rem}
+.sd-push .pa{margin:0;color:var(--ink-2)}
+.wb-full{margin-top:1rem}
+</style>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">LLM evals and observability</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+<header class="hero">
+  <p class="kicker">System design · AI-era design 10 of 16</p>
+  <h1>Design LLM evaluation and observability</h1>
+  <p class="big-idea">LLM output is text, so "did it work?" has no status code. The design is about <em>tracing every call, grading answers cheaply and consistently, and blocking a bad prompt before users see it</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: senior</span><span>Uses: <a href="messaging.html">streams</a>, <a href="llm-gateway.html">LLM gateway</a>, <a href="rag-system.html">RAG</a>, <a href="ml-platform.html">ML platform</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Our product has a dozen LLM features: chat, RAG answers, agents. Design the system that tells us whether they work, catches regressions when someone changes a prompt or a model, and alerts on hallucinations and unsafe output in production.</p>
+    <p class="sd-q-meta">Very common at AI product companies in 2026. Weak answers say "add logging and thumbs up". Strong answers separate tracing, offline evals and online monitoring.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you treat prompts and models like code: versioned, tested in CI, rolled out and rolled back?</li>
+      <li>Do you know the limits of LLM-as-judge (bias, noise, cost) and how to calibrate it?</li>
+      <li>Can you handle the data side: trace volume, sampling, PII, and statistics that tell a real drop from noise?</li>
+    </ul>
+  </div>
+</section>
+
+<section class="sd-sec" id="spine" aria-labelledby="h-spine">
+  <div class="sd-spine">
+    <span class="sd-label" id="h-spine">The spine: the 12 lines to actually say, in order</span>
+    <span class="sd-words-label">Words you need first</span>
+    <ul class="sd-words">
+      <li><b>Span / trace</b>: one timed step (an LLM call, a retrieval, a tool call). A trace is all spans of one request.</li>
+      <li><b>Eval set</b>: fixed cases with expected behaviour, re-run on every change.</li>
+      <li><b>LLM-as-judge</b>: a model grades answers against a written rubric.</li>
+      <li><b>Tail sampling</b>: decide whether to keep a trace after it ends, so errors and slow traces are always kept.</li>
+    </ul>
+    <ol>
+      <li>I'll cover tracing, offline evals in CI, and online monitoring, for about 20 million LLM calls a day. <span class="ph">clarify</span></li>
+      <li>There are two loops: offline before we ship, online after we ship, with the same graders in both. <span class="ph">design</span></li>
+      <li>Every LLM call, retrieval and tool call is a span: model, prompt version, tokens, latency and cost. <span class="ph">design</span></li>
+      <li>That is about 700 calls a second at peak, and roughly 260 GB a day of raw prompts and answers. <span class="ph">estimate</span></li>
+      <li>I keep all metadata, but full text for only 10% of traces, plus every error and flagged trace. <span class="ph">data</span></li>
+      <li>Spans go through Kafka into ClickHouse; large text goes to object storage after PII redaction. <span class="ph">data</span></li>
+      <li>Prompts and models are versioned in a registry, and every trace records both versions. <span class="ph">design</span></li>
+      <li>Each feature has an eval set of about 1,000 cases: hand-written ones plus real production failures. <span class="ph">deep dive</span></li>
+      <li>Graders run cheapest first: code checks, then an LLM judge with a rubric, then humans for calibration. <span class="ph">deep dive</span></li>
+      <li>Judges are biased, so I swap answer order and check agreement with human labels before trusting them. <span class="ph">deep dive</span></li>
+      <li>The CI gate compares old and new on the same cases, and blocks if a 2-point drop can't be ruled out. <span class="ph">deep dive</span></li>
+      <li>Online, I judge 0.1-1% of traffic for groundedness and safety, alert per prompt version, and roll back by alias. <span class="ph">trade-offs</span></li>
+    </ol>
+    <p class="depth-note">Everything below the spine is depth. Say the spine first, then open the part the interviewer digs into.</p>
+  </div>
+</section>
+
+<p class="depth-rule">Depth below</p>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Let me split this into the three jobs people mean by "evals and observability".</p>
+      <ul class="req">
+        <li><b>F1</b> <strong>Tracing</strong>: see every LLM call, retrieval and tool call in a request, with tokens, latency and cost.</li>
+        <li><b>F2</b> <strong>Offline evals</strong>: score a prompt or model change against fixed test sets before it ships.</li>
+        <li><b>F3</b> <strong>Regression gate</strong>: block a merge in CI when quality drops.</li>
+        <li><b>F4</b> <strong>Online monitoring</strong>: quality, hallucination and safety scores on live traffic, with alerts.</li>
+        <li><b>F5</b> <strong>Versioning</strong>: prompts and model choices are versioned, and each trace says which ran.</li>
+        <li class="out"><b>—</b> Out of scope: training the models, the LLM gateway itself, a labelling tool UI.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> About <strong>20 million LLM calls a day</strong> across 12 features.</li>
+        <li><b>N2</b> Tracing adds <strong>under 1 ms</strong> to a request and never fails it.</li>
+        <li><b>N3</b> A CI eval run finishes in <strong>under 15 minutes</strong>, so people wait for it.</li>
+        <li><b>N4</b> Prompts can hold user data: <strong>PII is redacted</strong> before long-term storage, and retention is 30-90 days.</li>
+      </ul>
+      <p>The key idea: <span class="hl">the same graders run offline in CI and online on sampled traffic</span>. Then a score means the same thing in both places.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Splitting into tracing, offline and online stops the answer from becoming a logging talk.</li>
+        <li><b>Draw now</b>Three columns: Trace, Offline, Online. Requirements under each.</li>
+        <li><b>Seniority signal</b>Raising PII in prompts in the first five minutes.</li>
+        <li><b>Common mistake</b>Treating thumbs up/down as the eval system. It is one weak online signal.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Three numbers matter: trace volume, the cost of judging, and how many eval cases we need to see a real drop.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Assumptions: 20 M LLM calls a day, peak 3 × average, 4 spans per request. One call ≈ 3,000 input + 300 output tokens ≈ 13 KB of text (about 4 bytes per token). Judge prompt ≈ 4,000 tokens. Token prices are rough 2026 ranges: $0.5-5 per 1 M tokens depending on the judge model.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>LLM calls, peak</td><td>20 M ÷ 86,400 × 3</td><td>≈ 700 /s</td></tr>
+            <tr><td>Spans, peak</td><td>694 × 4</td><td>≈ 2,800 /s</td></tr>
+            <tr><td>Span metadata per day</td><td>80 M spans × 1 KB</td><td>80 GB (≈ 8 GB compressed)</td></tr>
+            <tr><td>Full text per day</td><td>20 M × 13.2 KB</td><td>≈ 264 GB</td></tr>
+            <tr><td>Text kept (10% + errors + flags ≈ 13%)</td><td>264 GB × 0.13</td><td>≈ 34 GB/day</td></tr>
+            <tr><td>Text kept, 90 days</td><td>34 GB × 90</td><td>≈ 3 TB</td></tr>
+            <tr><td>One CI eval run</td><td>1,000 × (3,300 candidate + 2 judge calls × 4,000) tokens; baseline outputs are cached by hash of case, prompt version and model</td><td>≈ 11 M tokens, $6-57</td></tr>
+            <tr><td>Online judging at 1%</td><td>200 k calls × 4,000 tokens</td><td>800 M tokens/day, $400-4,000</td></tr>
+            <tr class="total"><td>Noise on 1,000 cases at 85% pass</td><td>1.96 × √(0.85 × 0.15 ÷ 1,000)</td><td>± 2.2 points</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>What this tells me. Storage is small if I sample text, so ClickHouse on a few nodes is enough. Online judging at 1% can cost thousands a day, so I'll use a small judge model and a 0.1-1% rate. And a single eval score has about ±2 points of noise, so I need paired comparisons, not "84 is less than 85".</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>The ±2.2 point noise figure is the number most candidates miss, and it drives the CI gate design.</li>
+        <li><b>Draw now</b>Three numbers: 700 calls/s, 34 GB/day kept, ±2 points.</li>
+        <li><b>Seniority signal</b>Pricing the judge. Evals have a token bill too.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The contract</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Feature teams touch three things: the tracing SDK, the prompt registry, and the eval runner.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>SDK and service API</figcaption>
+        <pre><code>// 1. Tracing: spans exported over OTLP, with OpenTelemetry GenAI-style attributes
+span "chat"  gen_ai.request.model="model-x"  prompt.id="support-answer"  prompt.version=14
+             gen_ai.usage.input_tokens=3120  gen_ai.usage.output_tokens=284  cost_usd=0.0041
+
+// 2. Prompt registry: immutable versions, movable aliases
+GET  /v1/prompts/support-answer@prod        -&gt; { "version": 14, "template": "...", "model": "model-x" }
+POST /v1/prompts/support-answer/aliases/prod  { "version": 15 }     // only after the gate passes
+
+// 3. Eval runs: CI calls this on every PR that touches a prompt
+POST /v1/evals/runs
+{ "suite": "support-answer", "baseline": 14, "candidate": 15, "graders": ["cites_source", "grounded", "judge_helpful"] }
+HTTP/1.1 202 Accepted
+{ "run_id": "ev-311", "status": "running" }
+
+GET  /v1/evals/runs/ev-311   -&gt; { "delta": -0.031, "lower95": -0.052, "pass": false, "worst_cases": [...] }</code></pre>
+      </figure>
+      <p>The eval run returns the worst regressed cases, not just a score. A developer needs to read the five cases that broke.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>Prompt aliases (<code>@prod</code>) mean a rollback is a pointer move, not a deploy.</li>
+        <li><b>Common mistake</b>Prompts hard-coded in application code. Then you can't tell which prompt produced a trace.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Spans, scores and eval sets</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The main store is a columnar one, because almost every query is an aggregate: "p95 latency by prompt version", "judge score by day".</p>
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>ClickHouse tables (payload text lives in object storage)</figcaption>
+        <pre><code>CREATE TABLE spans (
+  trace_id String, span_id String, parent_id String, name LowCardinality(String),
+  feature LowCardinality(String), prompt_id String, prompt_version UInt32, model String,
+  start DateTime64(3), duration_ms Float32, input_tokens UInt32, output_tokens UInt32,
+  cost_usd Float32, status LowCardinality(String), payload_uri String   -- '' if not sampled
+) ENGINE = MergeTree PARTITION BY toDate(start) ORDER BY (feature, start)
+  TTL toDate(start) + INTERVAL 90 DAY;
+
+CREATE TABLE scores (                 -- one row per (trace, grader); online and offline alike
+  trace_id String, grader LowCardinality(String), grader_version UInt32,
+  value Float32, source LowCardinality(String), created DateTime
+) ENGINE = MergeTree ORDER BY (grader, created);
+
+-- Eval sets (Postgres): versioned, so a score is tied to the exact cases
+-- eval_cases(suite, case_id, input JSON, reference JSON, tags[], added_from_trace_id, set_version)</code></pre>
+      </figure>
+      <p>Scores are a separate table, keyed by trace. A judge may run minutes later, and a human label may come days later. They all join on <code>trace_id</code>.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>Separating scores from spans lets late graders and humans add labels without rewriting traces.</li>
+        <li><b>Seniority signal</b>Versioning the graders too. If the judge prompt changes, old and new scores are not comparable.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>I'll draw the live request first, then the data path, then the online graders, then the offline CI loop.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">LLM evals and observability: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 470" role="img" aria-label="A product app calls the LLM through an SDK that emits trace spans. Spans go asynchronously to an OpenTelemetry collector that does tail sampling, then to Kafka, then into a ClickHouse trace store, with sampled payload text in object storage. Online scorers read from Kafka, run code checks and a small judge on a sample, and write scores to ClickHouse, which feeds dashboards and alerts. Offline, a CI eval runner reads versioned eval sets, runs the baseline and candidate prompt, asks a judge model, and promotes the prompt version in the prompt registry only if the gate passes. The app reads the prompt by alias from the registry.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 30)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Product app</text><text class="sd-ts" x="60" y="40">chat · RAG · agent</text></g>
+        <g class="sd-svc focal" transform="translate(196 30)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">LLM SDK</text><text class="sd-ts" x="70" y="40">OTel GenAI spans</text></g>
+        <g class="sd-ext" transform="translate(380 30)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Model / gateway</text><text class="sd-ts" x="70" y="40">any provider</text></g>
+        <g class="sd-svc" transform="translate(196 150)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">OTel collector</text><text class="sd-ts" x="70" y="40">redact · tail sample</text></g>
+        <path class="sd-arrow focal" d="M136 56 H196"/>
+        <path class="sd-arrow focal" d="M336 56 H380"/>
+        <path class="sd-arrow async" d="M266 82 V150"/>
+        <g class="sd-num" transform="translate(166 44)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(358 44)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(280 116)"><circle r="9"/><text>3</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-queue" transform="translate(380 154)"><rect width="140" height="44" rx="6"/><line x1="112" y1="8" x2="112" y2="36"/><line x1="122" y1="8" x2="122" y2="36"/><line x1="132" y1="8" x2="132" y2="36"/><text class="sd-t" x="56" y="20">Kafka</text><text class="sd-ts" x="56" y="35">spans · by trace</text></g>
+        <g class="sd-store" transform="translate(560 128)"><path d="M0 12 V84 A70 12 0 0 0 140 84 V12"/><ellipse cx="70" cy="12" rx="70" ry="12"/><text class="sd-t" x="70" y="50">Trace store</text><text class="sd-ts" x="70" y="66">ClickHouse · 90 d</text></g>
+        <g class="sd-store" transform="translate(744 128)"><path d="M0 12 V84 A60 12 0 0 0 120 84 V12"/><ellipse cx="60" cy="12" rx="60" ry="12"/><text class="sd-t" x="60" y="50">Payloads</text><text class="sd-ts" x="60" y="66">S3 · sampled text</text></g>
+        <path class="sd-arrow async" d="M336 176 H380"/>
+        <path class="sd-arrow async" d="M520 176 H560"/>
+        <path class="sd-arrow async" d="M700 176 H744"/>
+        <text class="sd-elabel mid" x="722" y="166">text</text>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc" transform="translate(380 280)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Online scorers</text><text class="sd-ts" x="70" y="40">checks · judge 0.1-1%</text></g>
+        <g class="sd-svc" transform="translate(744 280)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Dashboards</text><text class="sd-ts" x="60" y="40">SLOs · alerts</text></g>
+        <path class="sd-arrow async" d="M450 198 V280"/>
+        <path class="sd-arrow async" d="M520 306 H630 V224"/>
+        <text class="sd-elabel mid" x="576" y="298">scores</text>
+        <path class="sd-arrow" d="M700 200 H722 V306 H744"/>
+        <g class="sd-num" transform="translate(464 240)"><circle r="9"/><text>4</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-svc" transform="translate(196 390)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">CI eval runner</text><text class="sd-ts" x="70" y="40">baseline vs candidate</text></g>
+        <g class="sd-store" transform="translate(380 372)"><path d="M0 10 V62 A70 10 0 0 0 140 62 V10"/><ellipse cx="70" cy="10" rx="70" ry="10"/><text class="sd-t" x="70" y="42">Eval sets</text><text class="sd-ts" x="70" y="58">≈1,000 cases each</text></g>
+        <g class="sd-ext" transform="translate(560 390)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Judge model</text><text class="sd-ts" x="70" y="40">rubric · swapped order</text></g>
+        <path class="sd-arrow" d="M380 416 H336"/>
+        <path class="sd-arrow" d="M266 442 V458 H630 V442"/>
+        <text class="sd-elabel mid" x="450" y="462">grade</text>
+      </g>
+      <g data-step="5">
+        <g class="sd-svc" transform="translate(16 390)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Prompt registry</text><text class="sd-ts" x="70" y="40">versions · @prod alias</text></g>
+        <path class="sd-arrow" d="M196 416 H156"/>
+        <text class="sd-elabel mid" x="176" y="380">promote</text>
+        <path class="sd-arrow" d="M76 390 V82"/>
+        <text class="sd-elabel start" x="84" y="240">prompt@prod</text>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Live request"><b>Live request.</b> (1) The app calls the LLM through a thin SDK. (2) The SDK calls the model or gateway. (3) It emits spans asynchronously to an OpenTelemetry collector, which redacts PII and decides sampling once the trace is complete.</li>
+      <li data-title="Trace storage"><b>Trace storage.</b> The collector writes spans to Kafka, keyed by trace id. A consumer loads all metadata into ClickHouse. Sampled full text goes to object storage, and the span keeps a pointer.</li>
+      <li data-title="Online scoring"><b>Online scoring.</b> (4) Scorers read the span stream. Cheap code checks run on every trace; a small judge runs on 0.1-1%. Scores land in ClickHouse and feed dashboards and alerts per prompt version.</li>
+      <li data-title="Offline evals in CI"><b>Offline evals in CI.</b> On a PR, the runner plays the eval set through the baseline and candidate prompts, grades both with code checks and a judge, and computes a paired regression gate.</li>
+      <li data-title="Release by alias"><b>Release by alias.</b> If the gate passes, the runner moves the <code>@prod</code> alias in the prompt registry. The app reads prompts by alias, so release and rollback are pointer moves.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / reply</li><li><i class="focal"></i>hot path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>The rule for the hot path: <strong>tracing never blocks the user</strong>. The SDK puts spans in an in-memory buffer and a background thread exports them. If the collector is down, the buffer fills and we drop spans and count the drops.</p>
+      <p>Sampling happens at the collector, after the trace is complete. That's <strong>tail sampling</strong>. It lets me keep every trace with an error or a flag, which a random head sample would miss.</p>
+      <p>It has a cost. All spans of a trace must reach the same collector, so a load-balancing exporter routes by trace id, and the collector waits about 30-60 seconds before deciding. Agent runs last minutes to hours, so for those I sample by run id at the start and always keep errors.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Head vs tail sampling is the detail that shows you have run tracing at scale.</li>
+        <li><b>Draw now</b>Top row: the live path. Middle: the data path. Bottom: the CI loop.</li>
+        <li><b>Seniority signal</b>Using an open standard (OpenTelemetry) so any vendor tool or ClickHouse can read the traces.</li>
+        <li><b>Common mistake</b>Calling the judge synchronously in the request. It doubles latency and cost.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Three hard parts: <strong>building graders you can trust</strong>, <strong>a CI gate that isn't fooled by noise</strong>, and <strong>catching hallucinations in production</strong>. Which first? <span class="stage">Default: graders.</span></p>
+      <h3>Deep dive A: graders, cheapest first</h3>
+      <ol>
+        <li><strong>Code checks.</strong> Free and exact. Is the JSON valid? Is there a citation? Does the answer quote a real document id? Is it under the length limit?</li>
+        <li><strong>Reference checks.</strong> When a case has a known answer, compare to it: exact match for extraction, or a key-fact checklist.</li>
+        <li><strong>LLM-as-judge.</strong> For open questions like "is this helpful?". I give the judge a short rubric with 1-5 anchors, and ask for a reason before the score.</li>
+        <li><strong>Humans.</strong> Not for every case. They label about 200 cases per grader, to calibrate the judge.</li>
+      </ol>
+      <p>Judges have known biases. They prefer the first answer shown, longer answers, and answers from their own model family. So for pairwise grading I <strong>ask twice with the order swapped</strong>, and count only a consistent verdict. A flip counts as a tie.</p>
+      <p>Before a judge goes into the gate, I check its agreement with human labels. A rough bar: agreement well above chance, such as Cohen's kappa of 0.6 or more <span class="nd">only if you can explain it in 2 sentences</span>. If it fails, I tighten the rubric or split it into yes/no questions.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-30</span></p>
+      <ul>
+        <li><b>Why say this</b>"Code checks first" saves most of the judge bill and is far more reliable.</li>
+        <li><b>Draw now</b>A ladder: code → reference → judge → human, with cost rising upward.</li>
+        <li><b>Seniority signal</b>Naming position bias and fixing it with order swapping.</li>
+        <li><b>Common mistake</b>One judge prompt that asks "rate this 1-10". Scores cluster at 7-8 and mean little.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: a CI gate that isn't fooled by noise</h3>
+      <p>Earlier I said one score on 1,000 cases has about ±2 points of noise. If the gate says "block if the new score is lower", it blocks half of all harmless changes.</p>
+      <p>So I make it <strong>paired</strong>. Both prompts run on the same cases, and I look at the per-case difference. Paired differences are much less noisy, because hard cases are hard for both.</p>
+      <p>Then I <strong>bootstrap</strong>: resample the cases a few thousand times and find the 95% lower bound of the change. The rule is "block if we can't rule out a drop bigger than 2 points".</p>
+      <p>Two more details. LLM output varies run to run, so I use temperature 0 where possible, and cache outputs by a hash of prompt, model and input. And I report the worst slices, like "non-English cases dropped 9 points", because an average can hide a broken slice.</p>
+      <p><strong>Say-it version</strong> (in a 45-minute HLD round, say these three steps and write the code only if asked): score old and new on the same cases; resample the per-case differences a few thousand times; block if the 5th percentile is below minus 2 points.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard version: <code>gate.py</code> · write this first · runnable: <code>python3 gate.py</code></figcaption>
+        <pre><code>import random
+
+
+def regression_gate(base: list[int], cand: list[int], tolerance: float = 0.02,
+                    n_boot: int = 2000, seed: int = 0) -&gt; dict:
+    """base[i], cand[i] = 1 if eval case i passed. Same cases, so compare pairs.
+    Block the merge unless we are 95% sure the drop is smaller than `tolerance`."""
+    assert len(base) == len(cand) &gt; 0
+    diffs = [c - b for b, c in zip(base, cand)]
+    n, rng = len(diffs), random.Random(seed)        # fixed seed: same verdict on re-run
+    boots = sorted(sum(diffs[rng.randrange(n)] for _ in range(n)) / n
+                   for _ in range(n_boot))
+    lower = boots[int(0.05 * n_boot)]                # one-sided 95% lower bound
+    return {"delta": sum(diffs) / n, "lower95": lower, "pass": lower &gt; -tolerance}
+
+
+if __name__ == "__main__":
+    rng = random.Random(1)
+    base = [int(rng.random() &lt; 0.80) for _ in range(500)]
+    same = list(base)
+    worse = [b if rng.random() &gt; 0.15 else 0 for b in base]    # loses about 12 points
+    print(regression_gate(base, same))
+    assert regression_gate(base, same)["pass"]
+    assert not regression_gate(base, worse)["pass"]</code></pre>
+      </figure>
+      <details class="more wb-full">
+        <summary>Full runnable file: tracer, tail sampling, FakeLLM, graders, swapped judge, gate (178 lines)</summary>
+        <figure class="sd-code" data-lang="python" data-collapse="60">
+          <figcaption>llm_evals.py · runnable offline: <code>python3 llm_evals.py</code> (FakeLLM and FakeJudge, no API calls)</figcaption>
+          <pre><code>"""LLM evals and observability core, standard library only. Never calls a real model:
+FakeLLM and FakeJudge are deterministic stubs. Shows tracing spans with gen_ai.* style
+attributes, tail-based sampling, an offline eval runner with code checks and a
+position-swapped pairwise judge, a groundedness check, and a CI regression gate.
+Run: python3 llm_evals.py"""
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+import time
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+
+
+# ---------- 1. Tracing ----------
+@dataclass
+class Span:
+    trace_id: str
+    span_id: str
+    parent_id: str | None
+    name: str
+    start: float
+    end: float = 0.0
+    attrs: dict = field(default_factory=dict)
+    status: str = "ok"
+
+
+class Tracer:
+    """Minimal OpenTelemetry-shaped tracer. A real one exports spans over OTLP."""
+
+    def __init__(self) -&gt; None:
+        self.finished: list[Span] = []
+        self._stack: list[Span] = []
+
+    @contextmanager
+    def span(self, name: str, **attrs):
+        parent = self._stack[-1] if self._stack else None
+        s = Span(parent.trace_id if parent else uuid.uuid4().hex,
+                 uuid.uuid4().hex[:16], parent.span_id if parent else None,
+                 name, time.perf_counter(), attrs=dict(attrs))
+        self._stack.append(s)
+        try:
+            yield s
+        except Exception as exc:
+            s.status, s.attrs["error.type"] = "error", type(exc).__name__
+            raise
+        finally:
+            s.end = time.perf_counter()
+            self._stack.pop()
+            self.finished.append(s)
+
+
+def keep_payload(trace: list[Span], rate: float = 0.10) -&gt; bool:
+    """Tail-based sampling, decided when the trace is complete: keep every error and
+    every flagged trace, plus a stable hash-based sample of the rest."""
+    if any(s.status == "error" or s.attrs.get("flagged") for s in trace):
+        return True
+    h = int(hashlib.sha256(trace[0].trace_id.encode()).hexdigest()[:8], 16)
+    return h / 0xFFFFFFFF &lt; rate
+
+
+# ---------- 2. The system under test (fake) ----------
+class FakeLLM:
+    """Deterministic stand-in. Prompt v2 'forgets' citations on some questions."""
+
+    def __init__(self, prompt_version: str) -&gt; None:
+        self.prompt_version = prompt_version
+
+    def answer(self, question: str, context: str) -&gt; dict:
+        h = int(hashlib.md5(question.encode()).hexdigest(), 16)
+        cite = self.prompt_version == "v1" or h % 4 != 0
+        first = context.split(".")[0].strip()
+        text = f"{first}." + (" [doc1]" if cite else "")
+        return {"text": text, "input_tokens": 40 + len(context) // 4, "output_tokens": 12}
+
+
+def call_llm(tracer: Tracer, llm: FakeLLM, question: str, context: str) -&gt; dict:
+    with tracer.span("chat", **{"gen_ai.operation.name": "chat",
+                                "gen_ai.request.model": "small-model-2026",
+                                "prompt.version": llm.prompt_version}) as s:
+        out = llm.answer(question, context)
+        s.attrs["gen_ai.usage.input_tokens"] = out["input_tokens"]
+        s.attrs["gen_ai.usage.output_tokens"] = out["output_tokens"]
+        return out
+
+
+# ---------- 3. Graders ----------
+def has_citation(answer: str) -&gt; bool:                      # cheap code check, run first
+    return "[doc" in answer
+
+
+def grounded(answer: str, context: str, min_overlap: float = 0.6) -&gt; bool:
+    """Stand-in for a claim-level NLI check: most answer words must appear in context."""
+    words = [w.strip(".,[]").lower() for w in answer.split() if not w.startswith("[doc")]
+    words = [w for w in words if w]
+    ctx = set(w.strip(".,").lower() for w in context.split())
+    return bool(words) and sum(w in ctx for w in words) / len(words) &gt;= min_overlap
+
+
+class FakeJudge:
+    """Pairwise judge with a built-in position bias, like real ones have."""
+
+    def prefer(self, question: str, first: str, second: str) -&gt; str:
+        score = lambda a: has_citation(a) * 2 + (len(a) &lt; 200)
+        if score(first) == score(second):
+            return "first"                                   # bias: ties go to slot one
+        return "first" if score(first) &gt; score(second) else "second"
+
+
+def pairwise(judge: FakeJudge, q: str, a: str, b: str) -&gt; str:
+    """Ask twice with the order swapped; only a consistent verdict counts."""
+    v1 = judge.prefer(q, a, b)
+    v2 = judge.prefer(q, b, a)
+    if v1 == "first" and v2 == "second":
+        return "a"
+    if v1 == "second" and v2 == "first":
+        return "b"
+    return "tie"
+
+
+# ---------- 4. Eval runner + regression gate ----------
+def run_eval(tracer: Tracer, llm: FakeLLM, cases: list[dict]) -&gt; list[int]:
+    results = []
+    for case in cases:
+        out = call_llm(tracer, llm, case["q"], case["ctx"])
+        ok = has_citation(out["text"]) and grounded(out["text"], case["ctx"])
+        results.append(int(ok))
+    return results
+
+
+def regression_gate(base: list[int], cand: list[int], tolerance: float = 0.02,
+                    n_boot: int = 2000, seed: int = 0) -&gt; dict:
+    diffs = [c - b for b, c in zip(base, cand)]
+    n, rng = len(diffs), random.Random(seed)
+    boots = sorted(sum(diffs[rng.randrange(n)] for _ in range(n)) / n for _ in range(n_boot))
+    lower = boots[int(0.05 * n_boot)]
+    return {"delta": round(sum(diffs) / n, 4), "lower95": round(lower, 4),
+            "pass": lower &gt; -tolerance}
+
+
+if __name__ == "__main__":
+    cases = [{"q": f"question {i}?", "ctx": f"Refunds take {i % 9 + 2} days. Contact support."}
+             for i in range(400)]
+    tracer = Tracer()
+    base = run_eval(tracer, FakeLLM("v1"), cases)
+    cand = run_eval(tracer, FakeLLM("v2"), cases)
+    gate = regression_gate(base, cand)
+    print("gate:", json.dumps(gate))
+    assert sum(base) == 400 and not gate["pass"]             # v2 drops citations: blocked
+    assert regression_gate(base, base)["pass"]
+
+    # pairwise judge: position bias cancels out under the swap
+    judge = FakeJudge()
+    assert judge.prefer("q", "same", "same") == "first"
+    assert pairwise(judge, "q", "same", "same") == "tie"
+    assert pairwise(judge, "q", "Two days. [doc1]", "Two days.") == "a"
+
+    # groundedness catches an invented number
+    assert grounded("Refunds take 2 days.", "Refunds take 2 days. Contact support.")
+    assert not grounded("Refunds take 30 business days via fax.", "Refunds take 2 days.")
+
+    # tracing + sampling: errors are always kept
+    with tracer.span("request", route="/chat") as root:
+        call_llm(tracer, FakeLLM("v1"), "q", "A. B.")
+    trace = [s for s in tracer.finished if s.trace_id == root.trace_id]
+    assert len(trace) == 2 and trace[0].parent_id == root.span_id
+    try:
+        with tracer.span("request") as bad:
+            raise TimeoutError("provider timeout")
+    except TimeoutError:
+        pass
+    assert keep_payload([bad])
+    kept = sum(keep_payload([Span(uuid.UUID(int=i).hex, "s", None, "r", 0.0)]) for i in range(5000))
+    assert 300 &lt; kept &lt; 700                                   # about 10%
+    tokens = sum(s.attrs.get("gen_ai.usage.input_tokens", 0) for s in tracer.finished)
+    print(f"ok: {len(tracer.finished)} spans, {tokens} input tokens traced, kept {kept}/5000")</code></pre>
+        </figure>
+      </details>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 30-34</span></p>
+      <ul>
+        <li><b>Why say this</b>Most teams' first gate is flaky. Explaining why, and the paired fix, is a strong signal.</li>
+        <li><b>Draw now</b>Two columns of ticks and crosses for old and new, and a third column of differences.</li>
+        <li><b>Seniority signal</b>A fixed bootstrap seed, so re-running CI gives the same verdict.</li>
+        <li><b>If short on time</b>Say "paired comparison with a confidence bound" and move on.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: hallucination and safety in production</h3>
+      <p>For RAG features I check <strong>groundedness</strong>. I split the answer into claims and check each claim against the retrieved text. A small NLI model or a small judge does this. An unsupported claim is a likely hallucination.</p>
+      <p>This runs on a sample, about 1% of traces, plus every trace a user flagged. The score is tracked per prompt version and per model, so a jump after a release points at the release.</p>
+      <p>Safety runs on every response, not a sample, because the cost of one miss is high. A small safety classifier takes a few milliseconds per response. Jailbreak attempts and blocked outputs go to their own dashboard.</p>
+      <p>User signals help too: thumbs down, "regenerate", copying the answer, and follow-ups like "that's wrong". They are biased toward angry users, so I use them for trends, not for gates.</p>
+      <p>And the loop closes: <strong>a bad production trace becomes an eval case</strong>. One click adds it to the eval set with a reference answer. Next month's CI runs catch that same failure.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 34-38</span></p>
+      <ul>
+        <li><b>Why say this</b>Production failures becoming test cases is how eval sets stay relevant.</li>
+        <li><b>Seniority signal</b>Different sampling rates for quality (1%) and safety (100%), justified by cost of a miss.</li>
+        <li><b>Common mistake</b>Saying "we detect hallucinations" with no method. Say claim-level checks against the context.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Collector or Kafka down</th><td>Traces lost</td><td>Bounded SDK buffer, drop and count; users never wait</td></tr>
+            <tr><th scope="row">Judge model changes or drifts</th><td>Scores shift with no product change</td><td>Pin the judge version; re-calibrate on human labels before upgrading</td></tr>
+            <tr><th scope="row">Eval set goes stale</th><td>Gate passes, users still unhappy</td><td>Add flagged production traces weekly; track the gap between offline and online scores</td></tr>
+            <tr><th scope="row">PII in stored prompts</th><td>Privacy breach</td><td>Redact at the collector, 90-day TTL, access logs on payload reads</td></tr>
+            <tr><th scope="row">Teams overfit to the eval set</th><td>Scores rise, quality doesn't</td><td>Keep a hidden holdout set that only the release gate sees</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs on purpose. <strong>Sampling text</strong>: I can't replay every trace, but I keep every error. <strong>Judges in the gate</strong>: cheaper than humans and fast, but only after calibration. <strong>A 2-point tolerance</strong>: some small drops get through, but the gate isn't flaky, so people don't learn to ignore it.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>"Overfitting to the eval set" is a real problem at AI companies, and few candidates raise it.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up. Every LLM step is an OpenTelemetry span with versions, tokens and cost, tail-sampled into ClickHouse. Prompts are versioned with aliases. CI runs eval sets through a paired, bootstrapped gate with graders ordered by cost. Online, safety runs on everything and quality judges run on a sample, and bad traces flow back into the eval sets.</p>
+      <p>Next I'd add agent-specific evals: did it pick the right tool, and how many steps did it take.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>If short on time</b>Say spine lines 2, 9, 11 and 12.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== PUSH BACK ===================== -->
+<section class="sd-sec" id="push-back" aria-labelledby="h-push">
+  <div class="sd-sec-head"><span class="sd-label">Defend the design</span><h2 id="h-push">They push back</h2><p>Three challenges to the main choices. Reply in two sentences, then stop.</p></div>
+  <ul class="sd-push">
+    <li><p class="pq">"Why not just log every prompt and answer in full?"</p><p class="pa">That's about 260 GB a day of text that often holds personal data, and most of it is never read. Tail sampling keeps every error and flagged trace in full, so we lose almost nothing we would have looked at.</p></li>
+    <li><p class="pq">"Why not just use thumbs up and down as the quality metric?"</p><p class="pa">Under 1% of users click them, mostly when angry, and they only arrive after a change has shipped. They're a useful trend line, but the gate needs an offline score before users ever see the change.</p></li>
+    <li><p class="pq">"Why not just trust the LLM judge? It's a strong model."</p><p class="pa">Judges prefer the first answer, longer answers and their own style, so raw scores can move with no real change. I swap order, pin the judge version and check it against about 200 human labels before it can block a merge.</p></li>
+  </ul>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How do you evaluate an agent that takes 10 steps?</summary><div class="ans"><p>I grade the final outcome, like "was the ticket refunded correctly", and also the path: right tools, valid arguments, step count, cost. The trace already has each tool call as a span, so path checks are code checks over spans. I run agents in a sandbox with fake tools for CI.</p></div></details>
+    <details><summary>How many eval cases do you need?</summary><div class="ans"><p>For a gate that sees a 2-point drop, roughly 1,000 cases with a paired test. If old and new disagree on about 10% of cases, the standard error of the difference is about 1 point, so a 2-point drop sits about 2 standard errors out: just detectable at 95%. The bootstrap needs no distribution assumption; McNemar's test is the closed-form version. For early development, 50-100 hand-picked hard cases are enough to see big changes. More cases cost more judge tokens, so I grow the set where it fails, not uniformly.</p></div></details>
+    <details><summary>How do you trace across services, like a RAG call that hits a retriever service?</summary><div class="ans"><p>The trace context travels in a header (W3C <code>traceparent</code>), so the retriever's spans join the same trace. The SDK does this automatically for HTTP and queue clients. Then one trace shows retrieval time, chunks returned and the LLM call together.</p></div></details>
+    <details><summary>A new model is 30% cheaper. How do you decide to switch?</summary><div class="ans"><p>Run the same eval suites with the new model as the candidate. If the gate passes on every feature's suite, ship it to a 5% canary and compare online scores and user signals per prompt version for a week. Then move the alias.</p></div></details>
+    <details><summary>How do you watch cost?</summary><div class="ans"><p>Every span has tokens and cost, so cost per feature, per prompt version and per user is one ClickHouse query. I alert on cost per request, not total, because total grows with traffic. A prompt change that adds 2,000 tokens of context shows up the same day.</p></div></details>
+    <details><summary>How do you keep eval sets from leaking into training data?</summary><div class="ans"><p>Eval sets live in a separate store with access control, and fine-tuning pipelines exclude them by case hash. A small hidden holdout is visible only to the release gate. If scores on public cases rise but the holdout doesn't, that's overfitting.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We log all the prompts to a database."</p><p class="yes">"Every LLM step is an OpenTelemetry span; we keep all metadata and tail-sample full text: 10% plus every error."</p></li>
+    <li><p class="no">"We'll use GPT as a judge to score answers."</p><p class="yes">"Code checks first, then a calibrated judge with a rubric and swapped answer order, checked against about 200 human labels."</p></li>
+    <li><p class="no">"Block the PR if the score goes down."</p><p class="yes">"Paired comparison on the same cases, bootstrap lower bound, block if we can't rule out a 2-point drop."</p></li>
+    <li><p class="no">"We monitor for hallucinations."</p><p class="yes">"Claim-level groundedness checks against the retrieved context on 1% of traffic, tracked per prompt version."</p></li>
+    <li><p class="no">"We'll roll back the deploy if quality drops."</p><p class="yes">"Prompts are read by alias, so rollback is moving @prod back one version, in seconds."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Every LLM, retrieval and tool step is an OpenTelemetry span with model, prompt version, tokens and cost.</li>
+      <li>At 20 M calls a day I keep all metadata in ClickHouse and tail-sample text to about 34 GB a day.</li>
+      <li>Graders run cheapest first: code checks, then a judge with swapped order calibrated on human labels.</li>
+      <li>The CI gate is paired and bootstrapped, because one score on 1,000 cases has about ±2 points of noise.</li>
+      <li>Online, safety checks every response, a judge samples 0.1-1%, and bad traces become new eval cases.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="ml-platform.html"><small>← Previous</small><span class="title">Design an ML training and deployment platform</span></a>
+  <a class="next" href="content-moderation.html"><small>Next →</small><span class="title">Design an AI content moderation system</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

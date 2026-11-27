@@ -1,0 +1,808 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM inference platform · System design</title>
+<meta name="description" content="Design an LLM inference and model-serving platform, answered as you would say it in a 45-minute round: continuous batching, KV cache and PagedAttention, prefill vs decode, quantization, speculative decoding, routing, autoscaling and TTFT/TPOT SLOs.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+<style>
+.sd-spine{margin:1.6rem 0 .75rem;padding:14px 18px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--radius);background:var(--surface)}
+.sd-spine ol{margin:.5rem 0 .7rem;padding-left:1.5rem}
+.sd-spine li{margin:.25rem 0}
+.sd-spine .ph{font-size:.72rem;font-weight:600;color:var(--muted);margin-left:.35rem;white-space:nowrap}
+.sd-spine .depth-note{font-size:.9rem;color:var(--muted);margin:0}
+.sd-words{margin:.5rem 0 .6rem;padding:8px 12px;list-style:none;border:1px dashed var(--line-strong);border-radius:var(--radius-sm);font-size:.88rem;color:var(--ink-2)}
+.sd-words li{margin:.2rem 0}
+.sd-words b{color:var(--ink)}
+.sd-words-label{display:block;font-size:.72rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-top:.4rem}
+.depth-rule{display:flex;align-items:center;gap:12px;margin:1.25rem 0 1.5rem;font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.depth-rule::before,.depth-rule::after{content:"";flex:1;border-top:1px dashed var(--line-strong)}
+.nd{font-size:.72rem;font-weight:600;color:var(--gold);background:var(--gold-soft);border-radius:var(--radius-sm);padding:1px 6px}
+.depth-tag{font-size:.68rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border:1px solid var(--line-strong);border-radius:var(--radius-sm);padding:1px 6px;margin-left:.4rem;vertical-align:middle}
+.sd-push{list-style:none;padding:0;margin:0;display:grid;gap:12px}
+.sd-push li{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);padding:12px 16px}
+.sd-push .pq{font-weight:650;margin:0 0 .35rem}
+.sd-push .pa{margin:0;color:var(--ink-2)}
+svg .sd-dot>circle{fill:var(--surface);stroke:var(--line-strong);stroke-width:1.25}
+svg .sd-dot.focal>circle{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.5}
+</style>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">LLM inference platform</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · AI-era design 2 of 16</p>
+  <h1>Design an LLM inference / model-serving platform</h1>
+  <p class="big-idea">Decode is limited by memory bandwidth, not compute. So the whole platform is about <em>keeping big batches on every GPU without breaking each user's latency</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: senior</span><span>Uses: <a href="scaling-basics.html">scaling</a>, <a href="caching.html">caching</a>, <a href="llm-chat-service.html">LLM chat service</a>, <a href="task-scheduler.html">scheduling</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design the internal platform that serves our LLMs to every product team. Several large and small models, streaming responses, strict latency for chat, and a GPU bill we need to keep under control.</p>
+    <p class="sd-q-meta">Common at AI labs and at companies with their own models. It's a systems question wearing an ML costume.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know why LLM serving is different: prefill vs decode, KV-cache memory, and why batching is everything?</li>
+      <li>Can you turn GPU specs into capacity: KV tokens per replica, tokens a second, first-token time?</li>
+      <li>Can you run a fleet: routing, autoscaling with slow cold starts, many models, and SLOs per tenant?</li>
+    </ul>
+  </div>
+</section>
+
+<section class="sd-sec" id="spine" aria-labelledby="h-spine">
+  <div class="sd-spine">
+    <span class="sd-label" id="h-spine">The spine: the 12 lines to actually say, in order</span>
+    <span class="sd-words-label">Words you need first</span>
+    <ul class="sd-words">
+      <li><b>Prefill / decode</b>: read the prompt in one parallel pass (compute-bound), then write one token per step (memory-bound).</li>
+      <li><b>KV cache</b>: saved attention keys and values for every token in context, so each step does not re-read the prompt.</li>
+      <li><b>GQA</b>: grouped-query attention: 8 shared KV heads instead of 64, so the KV cache is 8 times smaller.</li>
+      <li><b>Tensor parallel 4 (TP4)</b>: each layer's matrices are split across 4 GPUs, so 70 GB of weights fits with room left for KV.</li>
+      <li><b>Continuous batching</b>: requests join and leave the running batch at every decode step.</li>
+    </ul>
+    <ol>
+      <li>I'll serve several models over an OpenAI-style streaming API, with an interactive tier and a batch tier. <span class="ph">clarify</span></li>
+      <li>Interactive SLOs: first token under 500 ms at p95, then under 50 ms per output token. <span class="ph">clarify</span></li>
+      <li>A 70B model in FP8 is 70 GB of weights. KV per token is 2 × 80 layers × 8 KV heads × 128 × 2 bytes, about 320 KB. <span class="ph">estimate</span></li>
+      <li>On 4 H100s that leaves about 220 GB for KV: about 650,000 tokens, or 300 chats of 2,000 tokens. <span class="ph">estimate</span></li>
+      <li>At batch 64 one replica makes about 5,000 tokens a second at 12 ms per token. <span class="ph">estimate</span></li>
+      <li>A gateway handles auth and quotas; a router keeps per-model queues and picks a replica. <span class="ph">design</span></li>
+      <li>Each replica runs an engine like vLLM with continuous batching and a paged KV cache. <span class="ph">design</span></li>
+      <li>Continuous batching adds and removes requests every token, so the GPU never waits for the slowest one. <span class="ph">deep dive</span></li>
+      <li>Paged KV memory cuts waste from most of the reservation to a few percent, so batches get bigger. <span class="ph">deep dive</span></li>
+      <li>Batch size trades throughput for per-token latency; I cap it to hold the 50 ms target. <span class="ph">deep dive</span></li>
+      <li>The router prefers a replica that already has the prompt's prefix cached, then the least-loaded one. <span class="ph">deep dive</span></li>
+      <li>Autoscale on queue depth and KV use, keep a warm pool, because a cold replica takes minutes. <span class="ph">trade-offs</span></li>
+    </ol>
+    <p class="depth-note">Everything below the spine is depth. Say the spine first, then open the part the interviewer digs into.</p>
+  </div>
+</section>
+
+<p class="depth-rule">Depth below</p>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Let me check what the platform owns. I'll assume model weights come from a training team, and we own everything from the API to the GPU.</p>
+      <ul class="req">
+        <li><b>F1</b> An OpenAI-compatible API: chat completions, streaming, a <code>usage</code> block with token counts.</li>
+        <li><b>F2</b> Many models: a few large ones (70B-class), many small ones, and hundreds of fine-tuned LoRA adapters.</li>
+        <li><b>F3</b> Two tiers: <strong>interactive</strong> (chat, code) and <strong>batch</strong> (evals, offline jobs, finish within 24 h).</li>
+        <li><b>F4</b> Deploy a new model version with a canary and instant rollback.</li>
+        <li class="out"><b>—</b> Out of scope: training, the product's conversation storage, safety policy (callers own it).</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> Interactive: <strong>TTFT p95 under 500 ms</strong> for prompts up to 2,000 tokens.</li>
+        <li><b>N2</b> Interactive: <strong>TPOT p95 under 50 ms</strong>, time per output token after the first.</li>
+        <li><b>N3</b> Peak load about <strong>500,000 output tokens a second</strong> across all models.</li>
+        <li><b>N4</b> <span class="hl">GPU utilisation is the cost lever.</span> Idle GPUs are the most expensive thing we own.</li>
+      </ul>
+      <p class="stage">Interviewer: "Yes. Assume H100s, and the flagship is a 70B dense model."</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>TTFT and TPOT are separate SLOs because two different phases produce them. Naming both is the entry ticket.</li>
+        <li><b>Draw now</b>F1-F4 and N1-N4. Write "TTFT = queue + prefill" and "TPOT = decode step" under N1 and N2.</li>
+        <li><b>Seniority signal</b>Splitting interactive and batch tiers early. Batch soaks up idle GPUs at night.</li>
+        <li><b>Common mistake</b>Saying "latency under 1 second". For a 500-token answer that's impossible and also the wrong metric.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Memory first, then speed</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>For LLM serving I estimate memory first. Memory decides batch size, and batch size decides cost.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Model: 70B dense, 80 layers, 8 KV heads (grouped-query attention), head size 128. Replica: 4 × H100 80 GB, tensor parallel 4, HBM 3.35 TB/s each, 70% of it usable. Prefill at about 25% of the replica's 7.9 PFLOP/s dense FP8 peak, a conservative 2 PFLOP/s (good engines reach 40-50%, so up to 2 times faster). These are rough planning numbers; measure on the real engine.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Weights, FP16 / FP8 / INT4</td><td>70 B × 2 / 1 / 0.5 bytes</td><td>140 / 70 / 35 GB</td></tr>
+            <tr><td>KV cache per token (FP16)</td><td>2 (K and V) × 80 layers × 8 heads × 128 × 2 B</td><td>320 KB</td></tr>
+            <tr><td>KV room on the replica</td><td>90% of 320 GB − 70 GB weights</td><td>≈ 218 GB</td></tr>
+            <tr class="total"><td>KV capacity</td><td>218 GB ÷ 320 KB</td><td>≈ 665,000 tokens ≈ 325 chats of 2 k</td></tr>
+            <tr><td>Decode step, batch 1</td><td>70 GB ÷ 9.4 TB/s</td><td>≈ 7.5 ms → 133 tokens/s</td></tr>
+            <tr><td>Decode step, batch 64 at 2 k context</td><td>(70 GB + 43 GB KV) ÷ 9.4 TB/s</td><td>≈ 12 ms → 5,300 tokens/s</td></tr>
+            <tr><td>Decode step, batch 128</td><td>(70 GB + 86 GB) ÷ 9.4 TB/s</td><td>≈ 17 ms → 7,700 tokens/s</td></tr>
+            <tr><td>Prefill speed</td><td>2 PFLOP/s ÷ (2 × 70 B FLOP per token)</td><td>≈ 14,000 tokens/s</td></tr>
+            <tr><td>Prefill of a 2 k / 8 k / 32 k prompt</td><td>tokens ÷ 14,000</td><td>0.14 / 0.57 / 2.3 s</td></tr>
+            <tr><td>Fleet for 500 k tokens/s</td><td>500,000 ÷ (5,300 ÷ 4 per GPU)</td><td>≈ 380 GPUs, ≈ 95 replicas</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Batch 1 makes 133 tokens a second; batch 64 makes 5,300. <strong>Same GPUs, 40 times the output.</strong> Every decode step reads all the weights once, whatever the batch.</p>
+      <p>Per-token time only grows from 7.5 to 12 ms. That's why batching is the whole game.</p>
+      <p>Also: a 32,000-token prompt takes 2.3 s of prefill by itself. Long prompts can't meet a 500 ms TTFT. They need their own SLO.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>"Decode is memory-bandwidth bound" with the 133 vs 5,300 numbers is the most convincing sentence in this round.</li>
+        <li><b>Draw now</b>Two lines: "weights 70 GB, KV 320 KB/token" and "batch 1: 133 tok/s; batch 64: 5,300".</li>
+        <li><b>Seniority signal</b>Knowing grouped-query attention (8 KV heads instead of 64) is why 70B KV fits at all.</li>
+        <li><b>Common mistake</b>Counting only weights. At high batch the KV cache is as big as the model.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">OpenAI-compatible in, metrics out</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Product teams get the de facto standard API, so every SDK works. Two extra fields: priority and an optional deadline.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>Inference API and model admin API</figcaption>
+        <pre><code>POST /v1/chat/completions
+Authorization: Bearer &lt;team key&gt;
+{ "model": "flagship-70b@2026-11", "messages": [...], "max_tokens": 800,
+  "stream": true, "priority": "interactive", "lora": "support-bot-v3" }
+
+data: {"choices":[{"delta":{"content":"Sure"}}]}
+...
+data: {"usage":{"prompt_tokens":1812,"completion_tokens":402,"cached_tokens":1536}}
+data: [DONE]
+
+POST /v1/batches         { "input_file": "file_91", "model": "...", "deadline": "24h" }
+POST /admin/models       { "name": "flagship-70b", "version": "2026-11", "weights": "s3://...",
+                           "sha256": "...", "quant": "fp8", "tp": 4, "min": 8, "max": 120 }
+POST /admin/rollouts     { "model": "flagship-70b", "to": "2026-11", "canary_percent": 5 }</code></pre>
+      </figure>
+      <p><code>cached_tokens</code> in the usage block tells callers how much of the prompt hit the prefix cache. It also lets us charge them less, which nudges teams to keep prompts stable.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>Priority in the request is what lets the scheduler protect interactive SLOs.</li>
+        <li><b>Draw now</b>One line per endpoint. Skip JSON details on the board.</li>
+        <li><b>Seniority signal</b>Exposing <code>cached_tokens</code> to shape caller behaviour.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Small control-plane data, huge runtime state</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The durable data is small: models, versions, deployments and adapters. Postgres is fine.</p>
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>Control-plane schema (Postgres)</figcaption>
+        <pre><code>CREATE TABLE model_versions (
+  name        TEXT, version TEXT,
+  weights_uri TEXT NOT NULL, sha256 TEXT NOT NULL,
+  quant       TEXT,             -- fp16 | fp8 | int4-awq
+  tp_size     INT,  max_ctx INT,
+  PRIMARY KEY (name, version)
+);
+CREATE TABLE deployments (
+  name TEXT, version TEXT, pool TEXT,
+  min_replicas INT, max_replicas INT,
+  traffic_pct INT,              -- canary split
+  slo_ttft_ms INT, slo_tpot_ms INT
+);
+CREATE TABLE adapters (         -- LoRA: a few hundred MB each, many per base model
+  adapter_id TEXT PRIMARY KEY, base_name TEXT, uri TEXT, rank INT
+);</code></pre>
+      </figure>
+      <p>The big state lives in GPU memory: the KV cache of every running request. It's never stored. If a replica dies, that state is gone and those requests restart.</p>
+      <p>Replica health lives in a fast registry, refreshed about every 100 ms: queue length, KV use, and hashes of cached prefixes. The router reads it.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>Separating control plane from data plane is the expected framing. Don't over-design the tables.</li>
+        <li><b>Seniority signal</b>Storing <code>sha256</code> of the weights: you've been bitten by a half-copied checkpoint.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>I'll draw the request path first, then the control plane. The focal box is the router: <span class="hl">it decides which GPU's memory a request lands in</span>.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">LLM inference platform: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 450" role="img" aria-label="Clients call an API gateway, which forwards to a router and scheduler with per-model queues. The router sends requests to model pools: a 70B FP8 pool, a small-model pool with LoRA adapters, and for long prompts a prefill pool that hands the KV cache to a decode pool. Tokens stream back through the router. A control plane with an autoscaler, a model registry and a weight store reads metrics and adds replicas.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 196)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Product teams</text><text class="sd-ts" x="52" y="40">SDKs · batch jobs</text></g>
+        <g class="sd-lb" transform="translate(150 196)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">API gateway</text><text class="sd-ts" x="60" y="40">auth · token quotas</text></g>
+        <path class="sd-arrow" d="M120 214 H150"/>
+        <g class="sd-num" transform="translate(135 202)"><circle r="9"/><text>1</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-svc focal" transform="translate(310 186)"><rect width="150" height="72" rx="6"/><text class="sd-t" x="75" y="26">Router / scheduler</text><text class="sd-ts" x="75" y="44">per-model queues</text><text class="sd-ts" x="75" y="59">prefix + load aware</text></g>
+        <path class="sd-arrow focal" d="M270 214 H310"/>
+        <g class="sd-num" transform="translate(290 202)"><circle r="9"/><text>2</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc" transform="translate(520 24)"><rect width="180" height="56" rx="6"/><text class="sd-t" x="90" y="24">Pool: 70B FP8</text><text class="sd-ts" x="90" y="41">vLLM · TP4 · ×95</text></g>
+        <g class="sd-svc" transform="translate(520 104)"><rect width="180" height="56" rx="6"/><text class="sd-t" x="90" y="24">Pool: 8B + LoRAs</text><text class="sd-ts" x="90" y="41">SGLang · TP1 · ×40</text></g>
+        <path class="sd-arrow focal" d="M460 206 H490 V52 H520"/>
+        <path class="sd-arrow" d="M490 132 H520"/>
+        <g class="sd-num" transform="translate(490 90)"><circle r="9"/><text>3</text></g>
+        <path class="sd-arrow reply focal" d="M310 238 H290 V290 H68 V248"/>
+        <text class="sd-elabel mid" x="180" y="284">tokens (SSE)</text>
+        <g class="sd-num" transform="translate(180 302)"><circle r="9"/><text>4</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-svc" transform="translate(520 196)"><rect width="150" height="56" rx="6"/><text class="sd-t" x="75" y="24">Prefill pool</text><text class="sd-ts" x="75" y="41">compute-bound</text></g>
+        <g class="sd-svc" transform="translate(712 196)"><rect width="150" height="56" rx="6"/><text class="sd-t" x="75" y="24">Decode pool</text><text class="sd-ts" x="75" y="41">bandwidth-bound</text></g>
+        <path class="sd-arrow" d="M460 226 H520"/>
+        <text class="sd-elabel mid" x="490" y="244">long</text>
+        <path class="sd-arrow" d="M670 224 H712"/>
+        <text class="sd-elabel mid" x="691" y="214">KV</text>
+        <path class="sd-arrow reply" d="M787 252 V276 H400 V258"/>
+        <text class="sd-elabel mid" x="700" y="270">tokens</text>
+      </g>
+      <g data-step="5">
+        <g class="sd-svc" transform="translate(310 360)"><rect width="150" height="52" rx="6"/><text class="sd-t" x="75" y="23">Autoscaler</text><text class="sd-ts" x="75" y="40">queue · KV use · TTFT</text></g>
+        <g class="sd-store" transform="translate(520 350)"><path d="M0 12 V62 A60 12 0 0 0 120 62 V12"/><ellipse cx="60" cy="12" rx="60" ry="12"/><text class="sd-t" x="60" y="42">Model registry</text><text class="sd-ts" x="60" y="58">Postgres</text></g>
+        <g class="sd-store" transform="translate(712 350)"><path d="M0 12 V62 A60 12 0 0 0 150 62 V12"/><ellipse cx="75" cy="12" rx="75" ry="12"/><text class="sd-t" x="75" y="42">Weight store</text><text class="sd-ts" x="75" y="58">S3 → node NVMe</text></g>
+        <path class="sd-arrow async" d="M600 252 V320 H400 V360"/>
+        <text class="sd-elabel mid" x="500" y="314">metrics</text>
+        <path class="sd-arrow" d="M460 386 H520"/>
+        <path class="sd-arrow async" d="M830 352 V252"/>
+        <text class="sd-elabel end" x="824" y="320">load weights</text>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Entry"><b>Entry.</b> (1) Teams call one OpenAI-style endpoint. The gateway checks the key and the team's token quota, and tags the priority.</li>
+      <li data-title="Router"><b>Router and scheduler.</b> (2) One queue per model and priority. It picks a replica by prefix-cache hit first, then by free KV memory and queue length.</li>
+      <li data-title="Model pools"><b>Model pools.</b> (3) Each pool is many replicas of one engine on N GPUs. (4) Tokens stream back through the router to the caller.</li>
+      <li data-title="Prefill / decode split"><b>Prefill and decode split.</b> For long prompts, a prefill pool builds the KV cache and ships it to a decode pool over fast links, so long prompts don't stall other users' tokens.</li>
+      <li data-title="Control plane"><b>Control plane.</b> The autoscaler reads queue depth, KV use and TTFT, then adds replicas. New replicas pull weights from object storage to local NVMe.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / reply</li><li><i class="focal"></i>hot path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>One request: the gateway checks quota, about 1 ms. The router queues it, then picks the replica with this prefix cached.</p>
+      <p>The engine admits it at the next step if KV memory allows. Prefill runs, the first token streams back, and decode continues inside the shared batch.</p>
+      <p>For engines I'd pick <strong>vLLM</strong> or <strong>SGLang</strong> as the default: open, fast, wide model support. <strong>TensorRT-LLM</strong> can be faster on NVIDIA for a fixed hot model, at the cost of a compile step per model and GPU.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Naming engines with a reason for each shows hands-on knowledge without hiding behind brands.</li>
+        <li><b>Draw now</b>Router in the middle, pools on the right, control plane under them.</li>
+        <li><b>Seniority signal</b>Saying the router is load-aware in KV memory, not round-robin.</li>
+        <li><b>Common mistake</b>A plain L4 load balancer in front of GPUs. It can't see queues or caches.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">Batching, latency SLOs, and the fleet</h2><span class="phase-time">min 25-38</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Three hard parts: <strong>batching and KV memory</strong>, <strong>meeting TTFT and TPOT together</strong>, and <strong>routing and autoscaling</strong>. Which first? <span class="stage">No preference: start with batching.</span></p>
+      <h3>Deep dive A: continuous batching and paged KV memory <span class="depth-tag">depth</span></h3>
+      <p>Static batching waits for a whole batch to finish. One 600-token answer holds 63 short ones hostage, and new requests wait outside.</p>
+      <p><strong>Continuous batching</strong> schedules per iteration. After every token, finished requests leave and waiting ones join.</p>
+      <p>The second problem is memory. Old servers reserved KV for the maximum length up front. A chat reserving 8,000 tokens and using 2,000 wastes 75%.</p>
+      <p><strong>PagedAttention</strong> stores KV in fixed blocks of 16 tokens, like virtual memory pages. A request takes blocks as it grows, so waste is only the half-empty last block.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-31</span></p>
+      <ul>
+        <li><b>Why say this</b>These two ideas are why modern engines get several times more throughput. Explain both in plain words.</li>
+        <li><b>Draw now</b>The figure below: one request's prefill then decode, and KV blocks scattered in memory.</li>
+        <li><b>Seniority signal</b>Saying what happens when blocks run out: preempt the newest request and recompute it later.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="kv-title">
+    <p class="sd-fig-title" id="kv-title">Prefill vs decode, and paged KV blocks</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Prefill and KV blocks diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 230" role="img" aria-label="Left: one request's timeline. Prefill processes all 2,000 prompt tokens in one compute-bound pass of about 140 ms, then decode produces one token per step of about 12 ms. Right: GPU memory split into 16-token KV blocks; request A's blocks and request B's blocks are interleaved and not contiguous, and free blocks are handed out as requests grow.">
+      <text class="sd-ann" x="16" y="22">one request over time</text>
+      <g class="sd-svc focal" transform="translate(16 40)"><rect width="180" height="48" rx="6"/><text class="sd-t" x="90" y="21">Prefill</text><text class="sd-ts" x="90" y="37">2 k tokens at once · ≈140 ms</text></g>
+      <g class="sd-svc" transform="translate(204 40)"><rect width="30" height="48" rx="6"/><text class="sd-ts" x="15" y="29">t1</text></g>
+      <g class="sd-svc" transform="translate(238 40)"><rect width="30" height="48" rx="6"/><text class="sd-ts" x="15" y="29">t2</text></g>
+      <g class="sd-svc" transform="translate(272 40)"><rect width="30" height="48" rx="6"/><text class="sd-ts" x="15" y="29">t3</text></g>
+      <g class="sd-svc" transform="translate(306 40)"><rect width="30" height="48" rx="6"/><text class="sd-ts" x="15" y="29">…</text></g>
+      <path class="sd-arrow muted" d="M16 108 H196"/><text class="sd-elabel mid" x="106" y="104">TTFT = queue + prefill</text>
+      <path class="sd-arrow muted" d="M204 132 H336"/><text class="sd-elabel mid" x="270" y="128">TPOT ≈ 12 ms each</text>
+      <text class="sd-ann" x="16" y="170">prefill: compute-bound, all tokens in parallel</text>
+      <text class="sd-ann" x="16" y="190">decode: bandwidth-bound, reads all weights per step</text>
+      <text class="sd-ann" x="420" y="22">GPU memory: KV blocks of 16 tokens</text>
+      <g class="sd-svc focal" transform="translate(420 40)"><rect width="52" height="34" rx="4"/><text class="sd-ts" x="26" y="21">A0</text></g>
+      <g class="sd-cache" transform="translate(478 40)"><rect width="52" height="34" rx="4"/><text class="sd-ts" x="26" y="21">B0</text></g>
+      <g class="sd-svc focal" transform="translate(536 40)"><rect width="52" height="34" rx="4"/><text class="sd-ts" x="26" y="21">A1</text></g>
+      <g class="sd-svc dim" transform="translate(594 40)"><rect width="52" height="34" rx="4"/><text class="sd-ts" x="26" y="21">free</text></g>
+      <g class="sd-cache" transform="translate(652 40)"><rect width="52" height="34" rx="4"/><text class="sd-ts" x="26" y="21">B1</text></g>
+      <g class="sd-svc focal" transform="translate(710 40)"><rect width="52" height="34" rx="4"/><text class="sd-ts" x="26" y="21">A2</text></g>
+      <g class="sd-svc dim" transform="translate(768 40)"><rect width="52" height="34" rx="4"/><text class="sd-ts" x="26" y="21">free</text></g>
+      <g class="sd-note" transform="translate(420 96)"><rect width="300" height="22" rx="3"/><text x="8" y="15">A's block table: 0 → A0, 1 → A1, 2 → A2</text></g>
+      <text class="sd-ann" x="420" y="150">blocks need not be contiguous: no fragmentation</text>
+      <text class="sd-ann" x="420" y="170">waste ≈ half a block per request, under 1% at 2 k</text>
+      <text class="sd-ann" x="420" y="190">same prefix → share blocks (prefix caching)</text>
+    </svg>
+    </div>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Here's the scheduler loop I'd write first. Admit while KV blocks allow, decode one token for everyone, free blocks on finish.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard version: <code>scheduler.py</code> · 25 lines, runnable</figcaption>
+        <pre><code>from collections import deque
+from dataclasses import dataclass
+BLOCK = 16                                       # tokens per KV-cache block (PagedAttention)
+
+@dataclass
+class Req:
+    prompt: int                                  # prompt tokens
+    max_new: int                                 # tokens to generate
+    done: int = 0
+    blocks: int = 0
+
+def step(waiting: deque, running: list, free: int, max_batch: int = 64) -&gt; int:
+    # one engine iteration; new requests join between tokens = continuous batching
+    while waiting and len(running) &lt; max_batch:
+        need = -(-waiting[0].prompt // BLOCK)    # ceil: blocks for the prompt's KV
+        if need &gt; free: break                    # out of KV memory: wait, never OOM
+        r = waiting.popleft(); r.blocks = need; free -= need; running.append(r)  # prefill now
+    for r in list(running):
+        r.done += 1                              # every running request decodes one token
+        if r.prompt + r.done &gt; r.blocks * BLOCK:
+            if free == 0:                        # KV full mid-decode: preempt, recompute later
+                running.remove(r); free += r.blocks; r.blocks = r.done = 0; waiting.appendleft(r)
+                continue                         # (vLLM preempts the newest; recompute beats CPU swap for short prompts)
+            r.blocks += 1; free -= 1             # grow by one block
+        if r.done == r.max_new:
+            running.remove(r); free += r.blocks  # finished: blocks go back at once
+    return free</code></pre>
+      </figure>
+      <p>I ran a fuller simulation: one replica of an 8B model, 200 mixed chat requests at 10 a second. Same hardware, same requests.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <caption>Output of <code>engine.py</code> below. Simulated clock: 8 ms per decode step plus 0.04 ms per prefill token. KV pool 12,000 blocks (192 k tokens); "tight" = 1,500 blocks.</caption>
+          <thead><tr><th scope="col">Engine</th><th scope="col">p50 TTFT</th><th scope="col">p95 TTFT</th><th scope="col">Mean TPOT</th><th scope="col">Tokens/s</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Static batching</th><td>8.7 s</td><td>16 s</td><td>27 ms</td><td>1,380</td></tr>
+            <tr class="pick"><th scope="row">Continuous + paged KV</th><td><span class="mark good">0.2 s</span></td><td>2.3 s</td><td>23 ms</td><td><span class="mark good">2,070</span></td></tr>
+            <tr><th scope="row">Continuous, tight KV</th><td><span class="mark bad">32 s</span></td><td>64 s</td><td>12 ms</td><td><span class="mark bad">600</span> (82 preemptions)</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Continuous batching cuts median TTFT about 40 times and lifts throughput by half. A small KV pool kills both, through preemptions. Memory is capacity.</p>
+      <p>Two more engine tricks. <strong>Chunked prefill</strong> splits a long prompt into chunks of about 2,000 tokens per step, so decoding users don't stall. <strong>Prefix caching</strong> shares the KV blocks of a common system prompt.</p>
+      <details class="more">
+        <summary>Full runnable file: <code>engine.py</code> (164 lines)</summary>
+        <figure class="sd-code" data-lang="python" data-collapse="60">
+          <figcaption>engine.py · runnable: <code>python3 engine.py</code> (simulated clock, no GPU)</figcaption>
+          <pre><code>"""A toy LLM serving engine: paged KV blocks, continuous batching, chunked prefill,
+preemption, and TTFT / TPOT metrics on a simulated clock. Compares it with static batching.
+No GPU and no model: the step time is a cost model, so every run gives the same numbers."""
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+
+BLOCK = 16                    # tokens per KV block (vLLM's default block size)
+DECODE_MS = 8.0               # one decode iteration: bound by reading 16 GB of weights from HBM
+PREFILL_MS_PER_TOK = 0.04     # prefill is compute bound: about 25,000 tokens/s on one H100, 8B model
+PREFILL_CHUNK = 2_048         # chunked prefill: at most this many prompt tokens per iteration
+
+
+@dataclass
+class Request:
+    rid: int
+    arrival_ms: float
+    prompt: int
+    max_new: int
+    prefilled: int = 0
+    generated: int = 0
+    blocks: int = 0
+    first_token_ms: float | None = None
+    finish_ms: float | None = None
+    out_total: int = 0
+
+    def __post_init__(self) -&gt; None:
+        self.out_total = self.max_new            # survives preemption
+
+    @property
+    def tokens(self) -&gt; int:
+        return self.prefilled + self.generated
+
+
+class BlockAllocator:
+    """Fixed pool of KV blocks. Pages are allocated on demand, so the only waste is the
+    half-empty last block of each sequence, not a max-length reservation."""
+
+    def __init__(self, total: int) -&gt; None:
+        self.total, self.free = total, total
+
+    def take(self, n: int) -&gt; bool:
+        if n &gt; self.free:
+            return False
+        self.free -= n
+        return True
+
+    def give(self, n: int) -&gt; None:
+        self.free += n
+
+
+def blocks_for(tokens: int) -&gt; int:
+    return -(-tokens // BLOCK)
+
+
+@dataclass
+class Engine:
+    kv_blocks: int
+    max_batch: int = 64
+    continuous: bool = True
+    clock: float = 0.0
+    waiting: deque = field(default_factory=deque)
+    running: list = field(default_factory=list)
+    finished: list = field(default_factory=list)
+    preemptions: int = 0
+
+    def __post_init__(self) -&gt; None:
+        self.kv = BlockAllocator(self.kv_blocks)
+
+    def _admit(self) -&gt; None:
+        if not self.continuous and self.running:          # static: wait for the whole batch
+            return
+        while self.waiting and len(self.running) &lt; self.max_batch:
+            r = self.waiting[0]
+            if r.arrival_ms &gt; self.clock:
+                break
+            if not self.kv.take(blocks_for(r.prompt)):
+                break                                     # admission control by KV memory
+            r.blocks = blocks_for(r.prompt)
+            self.running.append(self.waiting.popleft())
+
+    def _grow_or_preempt(self, r: Request) -&gt; bool:
+        while blocks_for(r.tokens + 1) &gt; r.blocks:
+            if self.kv.take(1):
+                r.blocks += 1
+                continue
+            victim = self.running[-1]                     # newest request loses its KV
+            if victim is r:
+                return False
+            self._preempt(victim)
+        return True
+
+    def _preempt(self, v: Request) -&gt; None:
+        self.running.remove(v)
+        self.kv.give(v.blocks)
+        v.blocks, v.prefilled = 0, 0                      # recompute later (vLLM's default)
+        v.prompt += v.generated                           # generated text becomes prompt
+        v.max_new -= v.generated
+        v.generated = 0
+        self.waiting.appendleft(v)
+        self.preemptions += 1
+
+    def step(self) -&gt; None:
+        self._admit()
+        if not self.running:                              # idle: jump to the next arrival
+            self.clock = max(self.clock, self.waiting[0].arrival_ms)
+            return
+        budget, prefill_tokens = PREFILL_CHUNK, 0
+        decoding: list[Request] = []
+        for r in list(self.running):
+            if r.prefilled &lt; r.prompt:                    # still in prefill: take a chunk
+                chunk = min(r.prompt - r.prefilled, budget)
+                r.prefilled += chunk
+                budget -= chunk
+                prefill_tokens += chunk
+            elif r in self.running and self._grow_or_preempt(r):
+                decoding.append(r)
+        self.clock += DECODE_MS + prefill_tokens * PREFILL_MS_PER_TOK
+        for r in decoding:
+            r.generated += 1
+            if r.first_token_ms is None:
+                r.first_token_ms = self.clock
+            if r.generated == r.max_new:
+                r.finish_ms = self.clock
+                self.running.remove(r)
+                self.kv.give(r.blocks)
+                self.finished.append(r)
+
+    def run(self, reqs: list[Request]) -&gt; dict:
+        self.waiting.extend(sorted(reqs, key=lambda r: r.arrival_ms))
+        while self.waiting or self.running:
+            self.step()
+        ttft = sorted(r.first_token_ms - r.arrival_ms for r in self.finished)
+        tpot = [(r.finish_ms - r.first_token_ms) / max(1, r.out_total - 1) for r in self.finished]
+        out_tokens = sum(r.out_total for r in self.finished)
+        return {"p50_ttft_ms": round(ttft[len(ttft) // 2]),
+                "p95_ttft_ms": round(ttft[int(len(ttft) * 0.95)]),
+                "mean_tpot_ms": round(sum(tpot) / len(tpot), 1),
+                "tokens_per_s": round(out_tokens / (self.clock / 1000)),
+                "preemptions": self.preemptions}
+
+
+def workload(n: int = 200) -&gt; list[Request]:
+    """Deterministic mix: chat turns with short and long prompts and outputs."""
+    reqs = []
+    for i in range(n):
+        prompt = (300, 1_200, 4_000)[i % 3]
+        out = (40, 200, 600)[(i * 7) % 3]
+        reqs.append(Request(rid=i, arrival_ms=i * 100.0, prompt=prompt, max_new=out))
+    return reqs
+
+
+if __name__ == "__main__":
+    static = Engine(kv_blocks=12_000, continuous=False).run(workload())
+    cont = Engine(kv_blocks=12_000, continuous=True).run(workload())
+    tight = Engine(kv_blocks=1_500, continuous=True).run(workload())
+    print("static    ", static)
+    print("continuous", cont)
+    print("tight KV  ", tight)
+    assert cont["tokens_per_s"] &gt; 1.3 * static["tokens_per_s"]
+    assert cont["p50_ttft_ms"] * 10 &lt; static["p50_ttft_ms"]
+    assert tight["preemptions"] &gt; 0 and tight["tokens_per_s"] &lt; cont["tokens_per_s"]
+    print("ok: continuous batching beats static; a small KV pool forces preemption")</code></pre>
+        </figure>
+      </details>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 31-33</span></p>
+      <ul>
+        <li><b>Why say this</b>A loop of 20 lines proves you understand the engine, not just its name.</li>
+        <li><b>If short on time</b>Skip the code; say "admit by free KV blocks, one token per step, free on finish, preempt the newest when out".</li>
+        <li><b>Common mistake</b>Thinking the batch is fixed at launch. It changes every iteration.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: hitting TTFT and TPOT at the same time <span class="depth-tag">depth</span></h3>
+      <p>The two SLOs pull against each other. Bigger batches raise throughput but slow every token: 12 ms at batch 64, 17 ms at 128.</p>
+      <p>So each pool has a max batch tuned to its TPOT target. Interactive pools run smaller batches; batch pools run as big as memory allows.</p>
+      <p>TTFT is queue time plus prefill. Queue time I control with autoscaling and priority. Prefill I control with chunking and prefix caching.</p>
+      <p>For long-prompt traffic I split <strong>prefill and decode into separate pools</strong>. Prefill wants compute; decode wants memory bandwidth. Split, each pool runs at its best batch, and the KV moves over NVLink or RDMA. <span class="nd">only if you can explain it in 2 sentences</span></p>
+      <p>It costs a KV transfer and a more complex scheduler. For short chat prompts I keep them together.</p>
+      <p><strong>Speculative decoding</strong>: a small draft model, or extra heads like EAGLE, guesses several tokens, and the big model checks them in one step. <span class="nd">only if you can explain it in 2 sentences</span> It cuts TPOT about 1.5 to 3 times at small batch. At big batch the GPU is already busy, so the gain shrinks.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <caption>Quantization for the 70B model. Quality impact is a rough guide; check it on your own evals.</caption>
+          <thead><tr><th scope="col">Weights</th><th scope="col">Size</th><th scope="col">Fits on</th><th scope="col">Quality</th><th scope="col">Use</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">FP16 / BF16</th><td>140 GB</td><td>2+ GPUs, little KV room</td><td>Baseline</td><td>Reference, evals</td></tr>
+            <tr class="pick"><th scope="row">FP8 (H100 native)</th><td>70 GB</td><td>TP4 with 218 GB KV</td><td><span class="mark good">Near lossless</span></td><td>Default for serving</td></tr>
+            <tr><th scope="row">INT4 weight-only (AWQ, GPTQ)</th><td>35 GB</td><td>1 GPU, ≈ 37 GB KV</td><td><span class="mark meh">Small loss</span>, more on code and maths</td><td>Cheap tiers, edge</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>An FP8 KV cache halves KV memory again, so batches get bigger. I'd turn it on after an eval run shows no drop.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 33-36</span></p>
+      <ul>
+        <li><b>Why say this</b>Showing the batch-size dial and where each technique helps is the core trade-off of this round.</li>
+        <li><b>Seniority signal</b>Saying speculative decoding helps less at high batch. Most candidates think it's free.</li>
+        <li><b>Common mistake</b>Picking INT4 "for speed" without mentioning quality checks.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: routing, many models, autoscaling and cold starts <span class="depth-tag">depth</span></h3>
+      <p><strong>Routing.</strong> The router hashes the first blocks of the prompt. It prefers a replica that holds that prefix, unless that replica's queue is long. Then it picks the one with the most free KV.</p>
+      <p><strong>Many models.</strong> Hundreds of fine-tunes can't each get GPUs. LoRA adapters are small, so one base-model replica serves many of them in the same batch. Rarely used models share a small pool.</p>
+      <p><strong>Cold starts</strong> are the hard part of autoscaling. A new replica needs a GPU node, the image, 70 GB of weights, and warm-up.</p>
+      <ul>
+        <li>Weights from object storage at about 1.5 GB/s: about 47 s. From local NVMe at 5 GB/s: about 14 s.</li>
+        <li>Engine start, CUDA graph capture and warm-up: another 30 to 60 s.</li>
+        <li>A brand-new node with image pull: several minutes.</li>
+      </ul>
+      <p>So I keep a warm pool of idle replicas, pre-stage weights on node disks, and scale on <strong>queue depth and KV use</strong>, not CPU. Scaling must start before TTFT breaks.</p>
+      <p>The batch tier fills the gaps. It runs at low priority on spare capacity and gets preempted when interactive traffic rises.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 36-38</span></p>
+      <ul>
+        <li><b>Why say this</b>The cold-start chain with numbers explains why GPU autoscaling is slower than web autoscaling.</li>
+        <li><b>Draw now</b>A timeline: node → image → weights → warm-up, with seconds on each.</li>
+        <li><b>Seniority signal</b>Using batch work as a sponge for idle GPUs, which turns a utilisation problem into free throughput.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">What breaks, and what I chose</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">A GPU fails (Xid error, ECC)</th><td>The whole TP replica dies; its requests lose their KV</td><td>Router retries them elsewhere with the partial output as a prefix; health checks drain the node</td></tr>
+            <tr><th scope="row">Traffic spike</th><td>Queues grow; TTFT breaks first</td><td>Preempt batch work, shed lowest priority with 429, scale from the warm pool</td></tr>
+            <tr><th scope="row">Prefix-cache hot spot</th><td>One replica holds a popular prefix and gets overloaded</td><td>Cap stickiness by queue length; copy hot prefixes to more replicas</td></tr>
+            <tr><th scope="row">Bad model version</th><td>Quality drops, not errors</td><td>Canary at 5% with eval and feedback gates; old version stays warm for rollback</td></tr>
+            <tr><th scope="row">Out of KV memory</th><td>Preemption storms; throughput collapses</td><td>Admission control by free blocks; lower max batch; FP8 KV</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs I chose. <strong>Bigger batches over the lowest TPOT</strong>, capped by the SLO. <strong>FP8 over FP16</strong>, after evals. <strong>Warm pool cost over cold-start risk</strong>, because a missed TTFT SLO costs more than a few idle GPUs.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>"A bad model fails quietly" is a strong point: quality regressions need eval gates, not health checks.</li>
+        <li><b>Common mistake</b>Forgetting that a single GPU failure takes down the whole tensor-parallel group.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and next steps</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up. Decode is bandwidth-bound, so throughput comes from batch size, and batch size comes from KV memory.</p>
+      <p>Engines with continuous batching and paged KV run on each replica. A router places requests by prefix and free memory. An autoscaler with a warm pool keeps TTFT inside the SLO.</p>
+      <p>Next I'd add KV-cache offload to CPU memory for long chats, and per-tenant SLO dashboards.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>The chain "bandwidth → batch → memory → cost" is the one idea to leave them with.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== PUSHBACK ===================== -->
+<section class="sd-sec" id="push-back" aria-labelledby="h-push">
+  <div class="sd-sec-head"><span class="sd-label">Hold your ground</span><h2 id="h-push">They push back</h2><p>Three challenges to the main choices, each with a two-sentence reply.</p></div>
+  <ul class="sd-push">
+    <li><p class="pq">"Why not just put a normal load balancer in front of the GPU servers?"</p><p class="pa">A round-robin balancer can't see free KV memory or cached prefixes, so it overloads some replicas and throws away cache hits. The router reads both every 100 ms, which is what keeps batches big and TTFT low.</p></li>
+    <li><p class="pq">"Why not just run the biggest batch the GPU can hold? Throughput is cost."</p><p class="pa">Every extra request makes each decode step slower, from 12 ms at batch 64 to 17 ms at 128. I cap interactive pools at the batch that meets the 50 ms TPOT SLO and let the batch tier use the rest.</p></li>
+    <li><p class="pq">"Why not scale to zero at night and save the money?"</p><p class="pa">A cold 70B replica needs one to several minutes before its first token, which breaks the TTFT SLO for the first users. I scale down to a warm floor instead and fill the idle time with batch jobs.</p></li>
+  </ul>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Hundreds of LoRA adapters on one base model: how, without hundreds of replicas?</summary><div class="ans"><p>Multi-LoRA serving keeps the base weights once and loads adapters, around 100 MB each, into an LRU cache in GPU memory. Requests for different adapters share the same batch and step (the S-LoRA and Punica idea). <span class="nd">only if you can explain it in 2 sentences</span> The router prefers replicas that already have the adapter loaded.</p></div></details>
+    <details><summary>How is a mixture-of-experts model different to serve?</summary><div class="ans"><p>Only a few experts run per token, so compute per token is low, but all experts must sit in memory. That favours expert parallelism across many GPUs and large batches, so every expert gets enough tokens per step. Memory sizing uses total parameters; speed sizing uses active parameters.</p></div></details>
+    <details><summary>A team wants 128,000-token prompts. What changes?</summary><div class="ans"><p>Prefill is about 9 seconds at 14,000 tokens a second from the weights alone. Attention grows with length and roughly doubles that at 128k, so call it 15 to 20 seconds. The KV is about 40 GB per request. I'd give them a separate pool and SLO, with chunked prefill and prefill-decode split, and prefix caching if documents repeat.</p></div></details>
+    <details><summary>How do you guarantee valid JSON output?</summary><div class="ans"><p>Constrained decoding: at each step the engine masks tokens that would break a JSON schema or grammar. Libraries like XGrammar or Outlines compile the schema to a token mask, at a small cost per step. It's more reliable than asking nicely and retrying.</p></div></details>
+    <details><summary>How do you measure SLOs fairly per tenant?</summary><div class="ans"><p>The engine emits TTFT, TPOT and queue time per request, tagged by tenant, model and priority. I track p95 per tenant per model in Prometheus. A shared pool can hide one noisy tenant, so the scheduler also has per-tenant fair-share queues.</p></div></details>
+    <details><summary>Can KV cache live outside GPU memory?</summary><div class="ans"><p>Yes. Idle conversations' KV can move to CPU memory or local SSD and come back on the next turn, which beats recomputing a long prefill. Projects like LMCache do this. It's worth it when prompts are long and users return within minutes.</p></div></details>
+    <details><summary>How do you roll out a new model version safely?</summary><div class="ans"><p>Register it, load it into a separate pool, and run the offline eval suite first. Then send 5% of traffic, compare quality signals and latency, and ramp. The router can pin a conversation to one version so answers don't change style mid-chat.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"GPUs are fast, so we add more of them."</p><p class="yes">"Decode is bandwidth-bound: batch 1 makes 133 tokens a second, batch 64 makes 5,300 on the same GPUs."</p></li>
+    <li><p class="no">"We batch requests together."</p><p class="yes">"Continuous batching: requests join and leave after every token, and paged KV blocks keep memory waste to a few percent."</p></li>
+    <li><p class="no">"Latency must be low."</p><p class="yes">"TTFT p95 under 500 ms for 2 k prompts, and TPOT p95 under 50 ms. Long prompts get their own SLO."</p></li>
+    <li><p class="no">"We'll quantize to make it faster."</p><p class="yes">"FP8 halves the weights to 70 GB with near-lossless quality, which buys KV room for bigger batches; INT4 only for cheap tiers, after evals."</p></li>
+    <li><p class="no">"Autoscale on CPU."</p><p class="yes">"Scale on queue depth and KV use, with a warm pool, because a cold replica needs about a minute or more."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Two SLOs: TTFT under 500 ms from queue plus prefill, and TPOT under 50 ms from the decode step.</li>
+      <li>A 70B FP8 model on 4 H100s leaves about 218 GB for KV at 320 KB a token: roughly 650,000 tokens.</li>
+      <li>Decode reads all weights every step, so batch 64 gives 40 times the output of batch 1 on the same GPUs.</li>
+      <li>Continuous batching plus paged KV memory keeps batches big; chunked prefill and prefix caching protect TTFT.</li>
+      <li>A router places requests by cached prefix and free KV; autoscaling uses queue depth and a warm pool because cold starts take minutes.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="llm-chat-service.html"><small>← Previous</small><span class="title">Design a ChatGPT-style LLM chat service</span></a>
+  <a class="next" href="rag-system.html"><small>Next →</small><span class="title">Design an enterprise RAG / document Q&amp;A system</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

@@ -1,0 +1,771 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recommendation system · System design</title>
+<meta name="description" content="Design a recommendation system, answered as you would say it in a 45-minute round: two-tower retrieval with ANN, a multi-task ranker, an online and offline feature store, real-time signals, cold start, A/B tests and feedback loops.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+<style>
+.sd-spine{margin:1.6rem 0 .75rem;padding:14px 18px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--radius);background:var(--surface)}
+.sd-spine ol{margin:.5rem 0 .7rem;padding-left:1.5rem}
+.sd-spine li{margin:.25rem 0}
+.sd-spine .ph{font-size:.72rem;font-weight:600;color:var(--muted);margin-left:.35rem;white-space:nowrap}
+.sd-spine .depth-note{font-size:.9rem;color:var(--muted);margin:0}
+.sd-words{margin:.5rem 0 .6rem;padding:8px 12px;list-style:none;border:1px dashed var(--line-strong);border-radius:var(--radius-sm);font-size:.88rem;color:var(--ink-2)}
+.sd-words li{margin:.2rem 0}
+.sd-words b{color:var(--ink)}
+.sd-words-label{display:block;font-size:.72rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-top:.4rem}
+.depth-rule{display:flex;align-items:center;gap:12px;margin:1.25rem 0 1.5rem;font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.depth-rule::before,.depth-rule::after{content:"";flex:1;border-top:1px dashed var(--line-strong)}
+.nd{font-size:.72rem;font-weight:600;color:var(--gold);background:var(--gold-soft);border-radius:var(--radius-sm);padding:1px 6px}
+.depth-tag{font-size:.68rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border:1px solid var(--line-strong);border-radius:var(--radius-sm);padding:1px 6px;margin-left:.4rem;vertical-align:middle}
+.sd-push{list-style:none;padding:0;margin:0;display:grid;gap:12px}
+.sd-push li{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);padding:12px 16px}
+.sd-push .pq{font-weight:650;margin:0 0 .35rem}
+.sd-push .pa{margin:0;color:var(--ink-2)}
+</style>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Recommendation system</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+<header class="hero">
+  <p class="kicker">System design · AI-era design 8 of 16</p>
+  <h1>Design a recommendation system</h1>
+  <p class="big-idea">You can't score 100 million items per request. The design is a <em>funnel: cheap retrieval to about 1,500 candidates, a heavy ranker on 500, then re-ranking</em>, fed by features that are seconds old and models retrained every day.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: mid to senior</span><span>Uses: <a href="vector-database.html">vector search</a>, <a href="news-feed.html">feeds</a>, <a href="caching.html">caching</a>, <a href="messaging.html">streams</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design the personalized home feed for a large short-video app. Each time a user opens the app or scrolls, we show the next videos we think they'll enjoy. New videos are uploaded all the time.</p>
+    <p class="sd-q-meta">The classic ML system design question. Product companies ask it as HLD; AI companies push on the models.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know the multi-stage funnel, and why each stage exists, in numbers?</li>
+      <li>Can you keep training and serving consistent, and use real-time signals without retraining every minute?</li>
+      <li>Do you handle cold start, feedback loops and A/B testing, not just the model?</li>
+    </ul>
+  </div>
+</section>
+
+<section class="sd-sec" id="spine" aria-labelledby="h-spine">
+  <div class="sd-spine">
+    <span class="sd-label" id="h-spine">The spine: the 13 lines to actually say, in order</span>
+    <span class="sd-words-label">Words you need first</span>
+    <ul class="sd-words">
+      <li><b>Two-tower</b>: one network embeds the user, another embeds each item. Their dot product is the score, so items can be pre-indexed for ANN search.</li>
+      <li><b>Multi-task ranker</b>: one network with several heads: P(click), expected watch time, P(like), P(skip).</li>
+      <li><b>Value formula</b>: a weighted sum of those heads. The weights are set by A/B tests.</li>
+      <li><b>MMR</b>: maximal marginal relevance: pick next the item with the best score minus its similarity to items already picked.</li>
+    </ul>
+    <ol>
+      <li>Scope: the home feed of a short-video app. Target: p99 under 200 ms per feed page. <span class="ph">clarify</span></li>
+      <li>Scale: 200 million daily users, 10 feed requests each, so about 70,000 requests a second at peak. <span class="ph">estimate</span></li>
+      <li>We can't score 100 million items per request, so I use a funnel. <span class="ph">design</span></li>
+      <li>Retrieval: several sources return about 1,500 candidates in under 50 ms. <span class="ph">design</span></li>
+      <li>The main source is a two-tower model: user and item embeddings, searched with an ANN index. <span class="ph">deep dive</span></li>
+      <li>Other sources: items co-watched with recent ones, follows, trending, and fresh uploads. <span class="ph">design</span></li>
+      <li>A light ranker cuts to 500. A heavy multi-task ranker on GPUs scores those. <span class="ph">design</span></li>
+      <li>The ranker predicts click, watch time, like and skip. A value formula combines them. <span class="ph">deep dive</span></li>
+      <li>Re-ranking adds diversity, removes seen items, applies policy, and reserves slots for exploration. <span class="ph">deep dive</span></li>
+      <li>Features come from one feature store: online for serving, offline for training, same definitions. <span class="ph">data</span></li>
+      <li>A stream job updates session features within seconds, so the feed reacts without retraining. <span class="ph">deep dive</span></li>
+      <li>New items get content embeddings and exploration slots, so they get shown before anyone clicks. <span class="ph">deep dive</span></li>
+      <li>Every change ships through an A/B test on retention, and I watch for feedback loops. <span class="ph">trade-offs</span></li>
+    </ol>
+    <p class="depth-note">Everything below the spine is depth. Say the spine first, then open the part the interviewer digs into.</p>
+  </div>
+</section>
+
+<p class="depth-rule">Depth below</p>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>First, what are we optimizing? I'll assume long-term engagement: time well spent and coming back, not raw clicks.</p>
+      <ul class="req">
+        <li><b>F1</b> Return a ranked page of about 20-50 videos per request, personalized.</li>
+        <li><b>F2</b> React to what the user does now: within minutes, ideally seconds.</li>
+        <li><b>F3</b> New videos get a fair first exposure within an hour. New users get a decent first feed.</li>
+        <li><b>F4</b> Rules: no repeats, policy filters, diversity of topics and creators.</li>
+        <li><b>F5</b> A/B testing for every model and rule change.</li>
+        <li class="out"><b>—</b> Out of scope: video upload and transcoding, search, ads ranking.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> Latency: <strong>p99 under 200 ms</strong> for a feed page, server side.</li>
+        <li><b>N2</b> Scale: <strong>200 million daily users</strong>, <strong>100 million</strong> eligible videos, about 1 million new per day.</li>
+        <li><b>N3</b> <span class="hl">Freshness: features in seconds, retrieval index within an hour, models daily.</span></li>
+        <li><b>N4</b> Degrade gracefully: a slow source drops out, the feed still renders.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Naming the objective first decides labels, metrics and the value formula later.</li>
+        <li><b>Draw now</b>F and N columns. Write the three freshness speeds: seconds, hour, day.</li>
+        <li><b>Seniority signal</b>Choosing retention over clicks, and saying why: clicks reward clickbait.</li>
+        <li><b>Common mistake</b>Jumping to "collaborative filtering with matrix factorization" before scoping.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">The funnel in numbers</h2><span class="phase-time">min 5-10</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>The numbers explain why the funnel exists.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Day = 86,400 s, peak = 3 × average. Embeddings: 128 dims. HNSW with M = 32 stores about 64 neighbour ids of 4 B per vector at the base layer. Heavy-ranker GPU throughput of 100k-500k items/s depends on model size. ANN throughput per replica is a rough guess; benchmark it.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Feed requests, peak</td><td>200 M × 10 ÷ 86,400 × 3</td><td>≈ 70,000 /s</td></tr>
+            <tr><td>Brute-force scoring</td><td>69,444 × 100 M items</td><td>7 × 10<sup>12</sup> /s</td></tr>
+            <tr><td>Item vectors, fp32</td><td>100 M × 128 × 4 B</td><td>51 GB</td></tr>
+            <tr><td>HNSW graph</td><td>100 M × 64 × 4 B</td><td>26 GB</td></tr>
+            <tr><td>Index, int8 vectors + graph</td><td>12.8 + 25.6 GB</td><td>≈ 38 GB</td></tr>
+            <tr><td>ANN replicas</td><td>69,444 ÷ ~5,000 per replica, + headroom</td><td>≈ 15-20</td></tr>
+            <tr><td>Light ranker</td><td>69,444 × 1,500</td><td>≈ 100 M items/s, CPU</td></tr>
+            <tr class="total"><td>Heavy ranker</td><td>69,444 × 500 ÷ 100k-500k</td><td>≈ 70-350 GPUs</td></tr>
+            <tr><td>Impressions logged</td><td>2 B requests × 30 items × 100 B</td><td>60 B rows, 6 TB/day</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Scoring every item would be 7 trillion scores a second. Impossible. Retrieval brings it to 1,500 per request with a cheap dot product. The heavy model sees only 500. That's a reduction of five orders of magnitude, paid for with a small loss of recall.</p>
+      <p>The index fits in RAM on one large machine with int8 vectors, about 38 GB. So I replicate whole indexes instead of sharding, which keeps each query on one machine.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>The "7 trillion a second" line justifies the funnel in one breath.</li>
+        <li><b>Draw now</b>A funnel: 100 M → 1,500 → 500 → 30, with a model name beside each stage.</li>
+        <li><b>Seniority signal</b>Index memory math, and choosing replication over sharding because it fits.</li>
+        <li><b>Common mistake</b>Skipping estimates because "it's an ML question". The interviewer still wants sizes.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The API contract</h2><span class="phase-time">min 10-13</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Two calls. Get a page of the feed, and send events back. The request id ties them together, which matters for training.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>Feed and events</figcaption>
+        <pre><code>GET /v1/feed?cursor=abc&amp;count=20
+Authorization: Bearer &lt;token&gt;
+HTTP/1.1 200 OK
+{ "request_id": "r-7781", "items": [{ "id": "v_91", "pos": 0 }, ...],
+  "next_cursor": "abd" }
+
+POST /v1/events                                   // batched every few seconds
+[{ "request_id": "r-7781", "item": "v_91", "type": "impression", "pos": 0 },
+ { "request_id": "r-7781", "item": "v_91", "type": "watch", "ms": 41000, "pct": 0.82 },
+ { "request_id": "r-7781", "item": "v_14", "type": "skip", "ms": 900 },
+ { "request_id": "r-7781", "item": "v_22", "type": "not_interested" }]</code></pre>
+      </figure>
+      <p>Negative signals matter as much as positive ones. A skip under one second and "not interested" are strong labels.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>The request id makes "what we showed" joinable with "what they did".</li>
+        <li><b>Draw now</b>Two lines: GET feed, POST events.</li>
+        <li><b>Seniority signal</b>Logging position, so the model can correct for position bias.</li>
+        <li><b>Common mistake</b>Forgetting impressions. Without them you have no negatives.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Features, embeddings and logs</h2><span class="phase-time">min 13-16</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Three data sets: features, embeddings, and the training log.</p>
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>Logical schema: online store (key-value), offline lake (Parquet / Iceberg tables)</figcaption>
+        <pre><code>-- Online feature store (Redis / a KV store), read at serving time, ms latency
+user_features:{user_id}   -> { "long_term_emb": [128 floats], "lang": "en", "country": "IN",
+                               "last_50_items": [...], "topic_counts_1h": {...} }
+item_features:{item_id}   -> { "emb": [128], "creator": "c_9", "age_h": 3.2,
+                               "ctr_1h": 0.041, "watch_pct_24h": 0.37 }
+
+-- Offline lake: every impression with the features we served (feature logging)
+CREATE TABLE impressions (
+  request_id STRING, ts TIMESTAMP, user_id STRING, item_id STRING, pos INT,
+  source STRING,                 -- ann | covisit | fresh | explore
+  served_features MAP&lt;STRING, DOUBLE&gt;,
+  model_version STRING, experiment STRING
+) PARTITIONED BY (dt);
+
+-- Labels arrive later and are joined on (request_id, item_id)
+CREATE TABLE engagements (request_id STRING, item_id STRING, type STRING, value DOUBLE, ts TIMESTAMP);</code></pre>
+      </figure>
+      <p>I log the <strong>features as served</strong>, not re-computed later. That removes most training-serving skew: the model trains on exactly what it saw at serving time.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>Feature logging is the cheapest fix for skew, the most common silent bug in recsys.</li>
+        <li><b>Draw now</b>Two cylinders: online KV, offline lake. One arrow "same definitions".</li>
+        <li><b>Seniority signal</b>Logging the source of each candidate, so you can measure each retriever.</li>
+        <li><b>Common mistake</b>Joining today's feature values onto last week's impressions. That leaks the future.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+
+  <div class="beat full">
+    <div class="say">
+      <p>I'll draw the serving path first, left to right through the funnel. Then the two feedback loops: real-time and daily.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Recommendation system: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 480" role="img" aria-label="The client calls a feed API, which calls the feed service. The feed service fans out to three candidate sources: a two-tower ANN index, an item-to-item co-visitation source, and a fresh and trending source. It sends the merged candidates to a ranker that reads an online feature store, then to a re-ranker for diversity, rules and exploration, and returns a page to the client. Client events go to Kafka; a Flink job updates session features in the feature store within seconds. Kafka also lands events in a data lake, which feeds daily training that rebuilds the embeddings and ANN index and deploys new models.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 200)"><rect width="88" height="52" rx="6"/><text class="sd-t" x="44" y="23">Client</text><text class="sd-ts" x="44" y="40">app</text></g>
+        <g class="sd-lb" transform="translate(124 200)"><rect width="100" height="52" rx="6"/><text class="sd-t" x="50" y="23">Feed API</text><text class="sd-ts" x="50" y="40">auth · cursor</text></g>
+        <g class="sd-svc focal" transform="translate(248 200)"><rect width="128" height="52" rx="6"/><text class="sd-t" x="64" y="23">Feed service</text><text class="sd-ts" x="64" y="40">fan-out · budgets</text></g>
+        <path class="sd-arrow" d="M104 226 H124"/>
+        <path class="sd-arrow" d="M224 226 H248"/>
+        <g class="sd-num" transform="translate(114 212)"><circle r="8"/><text>1</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-svc" transform="translate(408 24)"><rect width="148" height="48" rx="6"/><text class="sd-t" x="74" y="21">Two-tower ANN</text><text class="sd-ts" x="74" y="37">HNSW · 100 M items</text></g>
+        <g class="sd-svc" transform="translate(408 84)"><rect width="148" height="48" rx="6"/><text class="sd-t" x="74" y="21">Item-to-item</text><text class="sd-ts" x="74" y="37">co-visitation</text></g>
+        <g class="sd-svc" transform="translate(408 144)"><rect width="148" height="48" rx="6"/><text class="sd-t" x="74" y="21">Fresh + trending</text><text class="sd-ts" x="74" y="37">last hour · region</text></g>
+        <path class="sd-arrow" d="M376 210 H392 V48 H408"/>
+        <path class="sd-arrow" d="M392 108 H408"/>
+        <path class="sd-arrow" d="M392 168 H408"/>
+        <text class="sd-elabel start" x="300" y="120">≈ 1,500 total</text>
+        <g class="sd-num" transform="translate(380 140)"><circle r="8"/><text>2</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc" transform="translate(408 216)"><rect width="148" height="48" rx="6"/><text class="sd-t" x="74" y="21">Ranker</text><text class="sd-ts" x="74" y="37">light → heavy · GPU</text></g>
+        <g class="sd-cache" transform="translate(588 216)"><rect width="128" height="48" rx="6"/><text class="sd-t" x="64" y="21">Feature store</text><text class="sd-ts" x="64" y="37">online KV</text></g>
+        <path class="sd-arrow focal" d="M376 240 H408"/>
+        <path class="sd-arrow both" d="M556 240 H588"/>
+        <g class="sd-num" transform="translate(392 254)"><circle r="8"/><text>3</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-svc" transform="translate(408 292)"><rect width="148" height="48" rx="6"/><text class="sd-t" x="74" y="21">Re-rank</text><text class="sd-ts" x="74" y="37">diversity · explore</text></g>
+        <path class="sd-arrow" d="M352 252 V316 H408"/>
+        <path class="sd-arrow reply focal" d="M300 252 V276 H60 V252"/>
+        <text class="sd-elabel mid" x="180" y="270">20-50 items</text>
+        <g class="sd-num" transform="translate(372 302)"><circle r="8"/><text>4</text></g>
+        <g class="sd-num" transform="translate(180 290)"><circle r="8"/><text>5</text></g>
+      </g>
+      <g data-step="5">
+        <g class="sd-queue" transform="translate(124 380)"><rect width="128" height="44" rx="6"/><line x1="100" y1="8" x2="100" y2="36"/><line x1="110" y1="8" x2="110" y2="36"/><line x1="120" y1="8" x2="120" y2="36"/><text class="sd-t" x="50" y="20">Kafka</text><text class="sd-ts" x="50" y="35">events</text></g>
+        <g class="sd-svc" transform="translate(284 380)"><rect width="120" height="44" rx="6"/><text class="sd-t" x="60" y="20">Flink</text><text class="sd-ts" x="60" y="35">session features</text></g>
+        <path class="sd-arrow async" d="M36 252 V402 H124"/>
+        <path class="sd-arrow async" d="M252 402 H284"/>
+        <path class="sd-arrow async" d="M404 402 H652 V264"/>
+        <text class="sd-elabel mid" x="528" y="394">seconds</text>
+      </g>
+      <g data-step="6">
+        <g class="sd-store" transform="translate(744 384)"><path d="M0 10 V50 A60 10 0 0 0 120 50 V10"/><ellipse cx="60" cy="10" rx="60" ry="10"/><text class="sd-t" x="60" y="34">Data lake</text><text class="sd-ts" x="60" y="49">Iceberg</text></g>
+        <g class="sd-svc" transform="translate(744 284)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Training</text><text class="sd-ts" x="60" y="40">daily · registry</text></g>
+        <path class="sd-arrow async" d="M188 424 V460 H804 V444"/>
+        <path class="sd-arrow" d="M804 384 V336"/>
+        <path class="sd-arrow async" d="M804 284 V48 H556"/>
+        <text class="sd-elabel mid" x="680" y="40">new embeddings + index</text>
+        <path class="sd-arrow async" d="M780 284 V202 H520 V216"/>
+        <text class="sd-elabel start" x="600" y="196">new ranker (canary)</text>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Entry"><b>Entry.</b> (1) The client asks for a page. The feed service owns the 200 ms budget and calls every stage with its own deadline.</li>
+      <li data-title="Retrieval"><b>Retrieval.</b> (2) In parallel, within about 50 ms: the two-tower ANN index, item-to-item co-visitation from recent watches, and fresh plus trending. About 1,500 candidates, then a seen filter.</li>
+      <li data-title="Ranking"><b>Ranking.</b> (3) A light ranker cuts to 500. The heavy multi-task ranker on GPUs scores them, reading user and item features from the online store.</li>
+      <li data-title="Re-rank and respond"><b>Re-rank and respond.</b> (4) Re-ranking applies diversity, policy and exploration slots. (5) The page goes back with a request id.</li>
+      <li data-title="Real-time loop"><b>Real-time loop.</b> Events flow to Kafka. A Flink job updates session features, such as recent topics, within seconds. The next request already reflects them.</li>
+      <li data-title="Daily loop"><b>Daily loop.</b> Events land in the lake. Daily training rebuilds the two towers, re-embeds items, rebuilds the ANN index, and ships a new ranker through a canary.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / reply</li><li><i class="focal"></i>hot path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Budget for one request: user tower and retrieval about 50 ms, features 10-20 ms, heavy ranking about 40-60 ms, re-rank 5 ms. That's under 150 ms, leaving room under 200.</p>
+      <p>The feed service enforces deadlines. If a source is late, its candidates are dropped and the page still renders. If the ranker times out, I fall back to the retrieval scores. A user should never see an error because one model was slow.</p>
+      <p>For the heavy ranker I'd serve on GPUs with a server like Triton <span class="nd">only if you can explain it in 2 sentences</span>, batching items from many requests. Item features for the hot million items are cached in the ranker's memory, about 2 GB.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Per-stage deadlines with fallbacks is what makes the 200 ms p99 real.</li>
+        <li><b>Draw now</b>The funnel left to right, then the two loops underneath.</li>
+        <li><b>Seniority signal</b>Saying what happens when the ranker is slow: fall back, never fail.</li>
+        <li><b>Common mistake</b>One giant model service with no stages and no fallbacks.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Three parts go deep: <strong>retrieval</strong>, <strong>ranking with features</strong>, and <strong>cold start plus feedback loops</strong>. Which first? <span class="stage">If no preference, start with retrieval.</span></p>
+      <h3>Deep dive A: two-tower retrieval and the funnel <span class="depth-tag">depth</span></h3>
+      <p>A <strong>two-tower</strong> model has a user tower and an item tower. Each outputs a 128-dimension vector. Training pushes a user's vector close to items they watched, and away from others in the same batch.</p>
+      <p>Those in-batch negatives have a bias: popular items appear in many batches, so they get pushed away too often and end up under-retrieved. The fix is the logQ correction: subtract the log of each item's sampling probability from its logit, or mix in random negatives. <span class="nd">only if you can explain it in 2 sentences</span></p>
+      <p>Item vectors are computed offline and put in an <strong>ANN index</strong>, like HNSW in FAISS or a vector database. The user vector is computed <strong>per request</strong>, from profile plus the last 20 actions. That takes a few milliseconds and makes retrieval react to the session.</p>
+      <p>HNSW gives about 95% recall at a few milliseconds, but holds the graph in RAM. IVF-PQ compresses vectors to about 64 bytes, roughly 6 GB for 100 million, with lower recall. At 38 GB, HNSW fits, so I'd take HNSW and replicate.</p>
+      <p>One source is not enough. Two-tower is good at "more like your taste" but weak at "what's new" and "what you just watched". So I merge several sources, each with a quota.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard version: <code>funnel.py</code> · the core to write first</figcaption>
+        <pre><code>import math
+
+
+def cosine(a, b):
+    return sum(x * y for x, y in zip(a, b)) / (math.hypot(*a) * math.hypot(*b) + 1e-9)
+
+
+def recommend(user_vec, sources, seen, rank, k=20, lam=0.7):
+    pool = {}
+    for source in sources:                               # 1. retrieve: ANN, co-visit, fresh...
+        for item in source(user_vec, n=500):
+            pool.setdefault(item.id, item)
+    cands = [i for i in pool.values() if i.id not in seen and i.safe]     # 2. filter
+    score = {i.id: rank(user_vec, i) for i in cands}                       # 3. heavy ranker
+    top = sorted(cands, key=lambda i: -score[i.id])[:200]
+    out = []
+    while top and len(out) &lt; k:                          # 4. MMR: relevance minus redundancy
+        best = max(top, key=lambda i: lam * score[i.id] - (1 - lam) *
+                   max((cosine(i.vec, j.vec) for j in out), default=0.0))
+        out.append(best)
+        top.remove(best)
+    return out</code></pre>
+      </figure>
+      <details class="more">
+        <summary>Full runnable file: recsys_core.py (FakeEmbedder, index, co-visitation, user tower, multi-task ranker, MMR, exploration, bucketing, feature logging)</summary>
+        <figure class="sd-code" data-lang="python" data-collapse="60">
+          <figcaption>recsys_core.py · runnable: <code>python3 recsys_core.py</code> (deterministic fake embeddings; no network)</figcaption>
+          <pre><code>"""Recommendation funnel in miniature: two-tower style retrieval over an index,
+co-visitation and fresh-item sources, seen filter, a multi-task ranker with a
+value model, an exploration slot for cold items, MMR diversity, experiment
+bucketing and feature logging. Embeddings come from a deterministic FakeEmbedder."""
+from __future__ import annotations
+
+import hashlib
+import math
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+
+DIM = 16
+TOPICS = ["cooking", "football", "music", "travel", "coding"]
+
+
+def unit(v: list[float]) -&gt; list[float]:
+    n = math.sqrt(sum(x * x for x in v)) or 1.0
+    return [x / n for x in v]
+
+
+def dot(a: list[float], b: list[float]) -&gt; float:
+    return sum(x * y for x, y in zip(a, b))
+
+
+def h(text: str) -&gt; int:
+    return int.from_bytes(hashlib.sha256(text.encode()).digest()[:8], "big")
+
+
+class FakeEmbedder:
+    """Item tower stand-in: topic direction plus small deterministic noise. Content
+    features only, so a brand-new item gets a vector before anyone clicks it."""
+
+    def embed(self, item_id: str, topic: str) -&gt; list[float]:
+        base = [0.0] * DIM
+        base[TOPICS.index(topic)] = 1.0
+        noise = [((h(f"{item_id}:{d}") % 1000) / 1000 - 0.5) * 0.4 for d in range(DIM)]
+        return unit([b + n for b, n in zip(base, noise)])
+
+
+@dataclass
+class Item:
+    id: str
+    topic: str
+    vec: list[float]
+    age_h: float
+    safe: bool = True
+    impressions: int = 0
+
+
+class Index:
+    """Brute-force top-n by dot product: the stand-in for HNSW / IVF-PQ."""
+
+    def __init__(self) -&gt; None:
+        self.items: dict[str, Item] = {}
+
+    def add(self, item: Item) -&gt; None:                 # upsert: fresh items appear at once
+        self.items[item.id] = item
+
+    def search(self, q: list[float], n: int) -&gt; list[Item]:
+        return sorted(self.items.values(), key=lambda i: -dot(q, i.vec))[:n]
+
+
+class CoVisitation:
+    """Item-to-item: 'people who watched A then watched B', counted per session."""
+
+    def __init__(self) -&gt; None:
+        self.pairs: dict[str, Counter] = defaultdict(Counter)
+
+    def add_session(self, ids: list[str]) -&gt; None:
+        for a, b in zip(ids, ids[1:]):
+            self.pairs[a][b] += 1
+
+    def neighbours(self, item_id: str, n: int) -&gt; list[str]:
+        return [b for b, _ in self.pairs[item_id].most_common(n)]
+
+
+@dataclass
+class User:
+    id: str
+    profile: list[float]                               # long-term, from the daily batch job
+    session: list[str] = field(default_factory=list)   # last actions, from the stream job
+    seen: set[str] = field(default_factory=set)        # a Bloom filter at real scale
+
+
+def user_tower(u: User, index: Index) -&gt; list[float]:
+    """Computed per request so the last few actions count (about 2-5 ms on CPU in real life)."""
+    recent = [index.items[i].vec for i in u.session[-20:] if i in index.items]
+    if not recent:
+        return u.profile                               # cold user: profile or popular-by-region
+    mean = [sum(col) / len(recent) for col in zip(*recent)]
+    return unit([0.6 * m + 0.4 * p for m, p in zip(mean, u.profile)])
+
+
+def sigmoid(x: float) -&gt; float:
+    return 1 / (1 + math.exp(-x))
+
+
+WEIGHTS = {"click": 1.0, "watch_min": 0.5, "skip": 0.8}   # the value model, tuned by experiment
+
+
+def rank(uvec: list[float], item: Item) -&gt; tuple[float, dict]:
+    sim = dot(uvec, item.vec)
+    feats = {"sim": round(sim, 4), "age_h": item.age_h, "imps": item.impressions}
+    p_click = sigmoid(4 * sim - 1)
+    watch_min = 3 * sigmoid(5 * sim - 2)
+    p_skip = sigmoid(-4 * sim)
+    value = WEIGHTS["click"] * p_click + WEIGHTS["watch_min"] * watch_min - WEIGHTS["skip"] * p_skip
+    return value, feats
+
+
+def bucket(user_id: str, experiment: str) -&gt; int:
+    return h(f"{experiment}:{user_id}") % 100           # stable per user, independent per test
+
+
+@dataclass
+class Recommender:
+    index: Index
+    covisit: CoVisitation
+    feature_log: list[dict] = field(default_factory=list)
+    explore_every: int = 10                             # 1 slot in 10 for cold items
+    lam: float = 0.7
+
+    def sources(self, u: User, uvec: list[float]) -&gt; dict[str, list[Item]]:
+        last = u.session[-1] if u.session else None
+        covis = [self.index.items[i] for i in self.covisit.neighbours(last, 50)] if last else []
+        fresh = [i for i in self.index.items.values() if i.age_h &lt; 1]
+        return {"ann": self.index.search(uvec, 100), "covisit": covis, "fresh": fresh}
+
+    def feed(self, u: User, k: int = 10, request_id: str = "r1") -&gt; list[Item]:
+        uvec = user_tower(u, self.index)
+        pool: dict[str, Item] = {}
+        for items in self.sources(u, uvec).values():
+            for it in items:
+                pool.setdefault(it.id, it)
+        cands = [i for i in pool.values() if i.id not in u.seen and i.safe]
+        scored = {i.id: rank(uvec, i) for i in cands}
+        top = sorted(cands, key=lambda i: -scored[i.id][0])[:200]
+        hi = scored[top[0].id][0] if top else 1.0
+        lo = scored[top[-1].id][0] if top else 0.0
+        rel = {i.id: (scored[i.id][0] - lo) / (hi - lo or 1.0) for i in top}   # 0..1 for MMR
+        cold = sorted((i for i in cands if i.impressions &lt; 100 and i.age_h &lt; 1),
+                      key=lambda i: h(request_id + i.id))  # deterministic shuffle
+        out: list[Item] = []
+        while top and len(out) &lt; k:
+            if cold and (len(out) + 1) % self.explore_every == 0:
+                best = cold.pop(0)                      # exploration slot
+            else:
+                best = max(top, key=lambda i: self.lam * rel[i.id] - (1 - self.lam) *
+                           max((dot(i.vec, j.vec) for j in out), default=0.0))
+            out.append(best)
+            if best in top:
+                top.remove(best)
+            if best in cold:
+                cold.remove(best)
+        for pos, it in enumerate(out):                  # log what we served, with features
+            it.impressions += 1
+            self.feature_log.append({"req": request_id, "user": u.id, "item": it.id,
+                                     "pos": pos, **scored[it.id][1]})
+        return out
+
+
+if __name__ == "__main__":
+    emb, index, cov = FakeEmbedder(), Index(), CoVisitation()
+    for t in TOPICS:
+        for n in range(30):
+            iid = f"{t}-{n}"
+            index.add(Item(iid, t, emb.embed(iid, t), age_h=48, impressions=5_000))
+    cov.add_session(["football-1", "football-2", "music-3"])
+    rec = Recommender(index, cov)
+
+    cook, music = emb.embed("p1", "cooking"), emb.embed("p2", "music")
+    cook_profile = unit([0.8 * a + 0.6 * b for a, b in zip(cook, music)])   # mostly cooking
+    u = User("u1", cook_profile, seen={"cooking-0"})
+    feed = rec.feed(u, k=10)
+    topics = Counter(i.topic for i in feed)
+    assert "cooking-0" not in {i.id for i in feed}               # seen filter
+    assert topics.most_common(1)[0][0] == "cooking"               # personalised
+    assert len(topics) &gt;= 2                                       # MMR keeps some variety
+
+    u.session = ["football-4", "football-7", "football-1"]        # real-time signal
+    feed2 = rec.feed(u, k=10, request_id="r2")
+    assert Counter(i.topic for i in feed2)["football"] &gt; topics.get("football", 0)
+    covis = rec.sources(u, user_tower(u, index))["covisit"]
+    assert [i.id for i in covis] == ["football-2"]                # watched after football-1
+
+    new = Item("travel-new", "travel", emb.embed("travel-new", "travel"), age_h=0.2, impressions=0)
+    index.add(new)                                                # cold item, no clicks yet
+    feed3 = rec.feed(User("u2", cook_profile), k=10, request_id="r3")
+    assert new in feed3 and feed3.index(new) == 9                 # got the exploration slot
+
+    assert bucket("u1", "ranker-v7") == bucket("u1", "ranker-v7") and 0 &lt;= bucket("u1", "x") &lt; 100
+    assert {"req", "user", "item", "pos", "sim"} &lt;= set(rec.feature_log[0])
+    print("ok:", dict(topics), "| after football session:", dict(Counter(i.topic for i in feed2)))</code></pre>
+        </figure>
+      </details>
+      <p>In the demo, the same user switches from cooking to football in one session, and the next page follows. That's the per-request user tower, with no retraining.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-31</span></p>
+      <ul>
+        <li><b>Why say this</b>"Item tower offline, user tower online" is the key serving idea of two-tower retrieval.</li>
+        <li><b>Draw now</b>Two towers meeting at a dot product; item side into an index.</li>
+        <li><b>Seniority signal</b>Comparing HNSW and IVF-PQ with memory numbers, then choosing.</li>
+        <li><b>Common mistake</b>Only one retrieval source. New items and session intent get lost.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: ranking, the value model and the feature store <span class="depth-tag">depth</span></h3>
+      <p>The heavy ranker is a <strong>multi-task</strong> network. It predicts probability of a click, expected watch time, probability of a like, and probability of a skip. One model, several heads, shared lower layers.</p>
+      <p>A <strong>value formula</strong> combines them, for example click plus half the watch minutes minus skips. The weights are a product decision, tuned by A/B tests on retention. That keeps "what we value" out of the model weights.</p>
+      <p>Features come from a <strong>feature store</strong>, for example Feast <span class="nd">only if you can explain it in 2 sentences</span>. One definition produces both the online value, served in milliseconds, and the offline value for training, with point-in-time correct joins.</p>
+      <p>Freshness has three speeds. Session features, like the last 50 items, update through Flink in seconds. Counters, like an item's click rate over the last hour, update in a minute. Long-term user embeddings update daily. The model is retrained daily, warm-started from yesterday.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 31-35</span></p>
+      <ul>
+        <li><b>Why say this</b>Separating the value formula from the model is how real teams change goals without retraining.</li>
+        <li><b>Draw now</b>Ranker with four heads feeding one sum with weights.</li>
+        <li><b>Seniority signal</b>Point-in-time joins, and three freshness speeds.</li>
+        <li><b>Common mistake</b>Optimizing click-through alone. It rewards thumbnails, not videos.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: cold start, feedback loops and A/B tests <span class="depth-tag">depth</span></h3>
+      <p><strong>New items.</strong> The item tower uses content features too: title text, a visual embedding, the creator. So a brand-new video gets a vector at upload and can be retrieved immediately. A fresh-items source and <strong>exploration slots</strong>, about 1 in 10, give it its first few hundred views. Then real engagement takes over.</p>
+      <p><strong>New users.</strong> Start from popular-by-region and language, plus topics picked at sign-up. The session features kick in after a handful of swipes.</p>
+      <p><strong>Feedback loops.</strong> The model only learns from what it showed. Popular items get more data and look even better. I counter it with exploration traffic, and by logging the probability of showing each item, so training can reweight with inverse propensity weighting <span class="nd">only if you can explain it in 2 sentences</span>.</p>
+      <p><strong>A/B tests.</strong> Users are bucketed by a hash of user id and experiment name, so tests are independent and stable. The main metric is retention, with guardrails on watch time and reports. I keep a long-term holdout, a few percent with no new changes, to catch slow effects. Novelty effects fade, so tests run at least one to two weeks.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+      <ul>
+        <li><b>Why say this</b>Cold start and feedback loops are where interviewers probe beyond the textbook funnel.</li>
+        <li><b>Seniority signal</b>A long-term holdout: you know short tests lie about engagement.</li>
+        <li><b>Common mistake</b>"Use popular items for cold start" and stopping there. That makes the loop worse.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>What breaks, worst first.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Ranker slow or down</th><td>p99 blown</td><td>Deadline, then fall back to retrieval scores or a cached page</td></tr>
+            <tr><th scope="row">Training-serving skew</th><td>Offline gains, online losses</td><td>Train on logged served features; compare feature distributions daily</td></tr>
+            <tr><th scope="row">Bad model shipped</th><td>Engagement drops</td><td>Canary at 1%, automatic rollback on guardrail metrics</td></tr>
+            <tr><th scope="row">Stream job lag</th><td>Stale session features</td><td>Features carry timestamps; the model sees age and discounts stale ones</td></tr>
+            <tr><th scope="row">Index rebuild fails</th><td>New items missing</td><td>Keep serving the old index; fresh source covers the last hour</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs I chose: <strong>recall for speed</strong> in retrieval. <strong>Daily retraining plus real-time features</strong>, over online learning, because it is simpler to debug and roll back. <strong>Exploration</strong>, spending about 10% of slots on less certain items for long-term health.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>Skew and bad releases cause more real outages than servers do.</li>
+        <li><b>Common mistake</b>Listing only infrastructure failures in an ML system.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>To sum up. A funnel: several retrieval sources, led by two-tower ANN, give 1,500 candidates. A light then heavy multi-task ranker scores 500. Re-ranking adds diversity and exploration. A feature store serves the same features online and offline. A stream job keeps the session fresh, and daily training rebuilds the models and the index. A/B tests on retention decide what ships.</p>
+      <p>Next: a sequence model over the user's last few hundred actions as the user tower, and a generative retrieval experiment that predicts item ids directly.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>Sequence models over user history are the current direction. One sentence is enough.</li>
+        <li><b>Common mistake</b>Ending on model architecture. End on how you measure success.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== PUSH BACK ===================== -->
+<section class="sd-sec" id="push-back" aria-labelledby="h-push">
+  <div class="sd-sec-head"><span class="sd-label">Hold your ground</span><h2 id="h-push">They push back</h2><p>Three challenges to the main choices, each with a two-sentence reply.</p></div>
+  <ul class="sd-push">
+    <li><p class="pq">"Why not just one big model that scores every item?"</p><p class="pa">That is 7 trillion scores a second at peak, which no fleet can afford. The funnel gives up a little recall in retrieval to cut compute by five orders of magnitude.</p></li>
+    <li><p class="pq">"Why not just train on clicks? It's the clearest signal."</p><p class="pa">Clicks reward thumbnails and clickbait, and they ignore skips and regret. A multi-task model with watch time, likes and skips, combined by a value formula, tracks what users actually want.</p></li>
+    <li><p class="pq">"Why compute the user embedding per request? Precompute it daily."</p><p class="pa">A daily embedding can't see that the user just switched from cooking to football. The user tower costs a few milliseconds, and I keep the daily one as a fallback if it times out.</p></li>
+  </ul>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How do you avoid showing the same video twice?</summary><div class="ans"><p>A per-user seen set of recent impressions, as a Bloom filter in the online store. About 10,000 items at a 1% false-positive rate is roughly 12 KB per user. A false positive only hides one video, which is harmless.</p></div></details>
+    <details><summary>How do you evaluate offline before an A/B test?</summary><div class="ans"><p>I replay logged impressions and score each head with AUC or NDCG, then run a 1% A/B test on retention. Logged data was chosen by the old model, so it's biased toward what it already liked. I treat offline metrics as a filter that blocks bad models, not as the verdict.</p></div></details>
+    <details><summary>How do you handle position bias in training?</summary><div class="ans"><p>Items at the top get more clicks just for being first. I log the position and feed it as a feature during training, then set it to a fixed value at serving. That lets the model learn the bias separately from relevance.</p></div></details>
+    <details><summary>How fresh must the ANN index be?</summary><div class="ans"><p>New items need to be retrievable within an hour, so I upsert their vectors into the live index as they're embedded; HNSW supports inserts. A full rebuild runs daily when the item tower changes, and we swap indexes atomically.</p></div></details>
+    <details><summary>Why not let an LLM rank the feed?</summary><div class="ans"><p>At 70,000 requests a second with 500 candidates, an LLM per request is far too slow and costly. LLMs are useful offline: to label content, write item descriptions, and build better content embeddings for the item tower.</p></div></details>
+    <details><summary>How do you measure each retrieval source?</summary><div class="ans"><p>Each candidate carries its source in the impression log. I track how often each source's items survive ranking and get engaged with. A source that rarely survives is dropped or given a smaller quota.</p></div></details>
+    <details><summary>How do creators get fairness?</summary><div class="ans"><p>Re-ranking caps items per creator per page, and exploration slots give new creators first views. I track exposure concentration, for example the share of views going to the top 1% of creators, as a guardrail metric.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"Use collaborative filtering."</p><p class="yes">"Two-tower retrieval with ANN, plus co-visitation and fresh sources, about 1,500 candidates in 50 ms."</p></li>
+    <li><p class="no">"A deep learning model ranks the items."</p><p class="yes">"A multi-task ranker predicts click, watch time, like and skip; a value formula tuned by A/B tests combines them."</p></li>
+    <li><p class="no">"Retrain the model in real time."</p><p class="yes">"Session features update in seconds through Flink; models retrain daily, warm-started."</p></li>
+    <li><p class="no">"Show popular items to new users."</p><p class="yes">"Popular by region and language, then session features; new items get content embeddings and exploration slots."</p></li>
+    <li><p class="no">"We A/B test it."</p><p class="yes">"User-level buckets by hash, retention as the main metric, guardrails, two-week tests, and a long-term holdout."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>70,000 feed requests a second over 100 million items, so a funnel: 1,500 candidates, 500 ranked, 30 shown.</li>
+      <li>Retrieval merges two-tower ANN (HNSW, about 38 GB per replica), co-visitation and fresh items.</li>
+      <li>A multi-task ranker on GPUs predicts click, watch, like and skip; a value formula combines them.</li>
+      <li>One feature store serves online and offline; Flink updates session features in seconds; models retrain daily.</li>
+      <li>Content embeddings and exploration handle cold start; user-level A/B tests on retention decide releases.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="code-assistant.html"><small>← Previous</small><span class="title">Design an AI code completion assistant</span></a>
+  <a class="next" href="ml-platform.html"><small>Next →</small><span class="title">Design an ML training and deployment platform</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

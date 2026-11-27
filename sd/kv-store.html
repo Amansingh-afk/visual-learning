@@ -1,0 +1,644 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Key-value store · System design</title>
+<meta name="description" content="Design a distributed key-value store, answered as you would say it in a 45-minute system design interview: consistent hashing, replication, quorums, conflict resolution, the LSM storage engine and failure handling.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Key-value store</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · HLD question 4 of 16</p>
+  <h1>Design a distributed key-value store</h1>
+  <p class="big-idea">A Dynamo-style store is five ideas stacked together: <em>consistent hashing to place data, replication with tunable quorums, versioning to resolve conflicts, an LSM engine on each node, and gossip plus repair to heal</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: senior</span><span>Uses: <a href="sharding.html">sharding</a>, <a href="replication.html">replication</a>, <a href="cap-consistency.html">CAP and consistency</a>, <a href="databases.html">LSM trees</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a distributed key-value store. It supports put, get and delete, holds tens of terabytes, stays available when machines fail, and lets callers choose between speed and consistency.</p>
+    <p class="sd-q-meta">A "build the database" question. The interviewer wants mechanisms, not product names.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you understand partitioning (consistent hashing, virtual nodes) and replication (quorums, R + W &gt; N) well enough to explain them from first principles?</li>
+      <li>Can you reason about CAP in a concrete case: what happens to reads and writes during a partition, and how conflicts are resolved?</li>
+      <li>Do you know how one node stores data (WAL, memtable, SSTables, Bloom filters, compaction) and how the cluster heals itself?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before designing, I want to know the shape of the data and which side of CAP we lean towards, because a key-value store can be built either way.</p>
+      <ul class="req">
+        <li><b>F1</b> <code>put(key, value)</code>, <code>get(key)</code>, <code>delete(key)</code>. Keys up to 256 bytes, values typically 1 KB, at most 1 MB.</li>
+        <li><b>F2</b> Optional TTL per key.</li>
+        <li><b>F3</b> Per-request consistency: the caller can ask for a fast read or a quorum read.</li>
+        <li class="out"><b>—</b> Out of scope: range scans, secondary indexes, multi-key transactions. Those change the partitioning choice, so I'll come back to them if you want.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> <strong>50 billion keys, about 50 TB</strong> of raw data, growing.</li>
+        <li><b>N2</b> <strong>500,000 operations a second at peak</strong>, 70% reads.</li>
+        <li><b>N3</b> <strong>p99 under 10 ms</strong> for single-key operations inside a region.</li>
+        <li><b>N4</b> <span class="hl">Always writable</span>: a write should succeed even while some replicas are down. That makes this an AP system with tunable consistency, in the style of Dynamo and Cassandra.</li>
+      </ul>
+      <p>I'll confirm the lean: shopping carts, sessions and user settings are typical uses, where losing availability costs more than briefly reading an older value. <span class="stage">Interviewer agrees.</span></p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>"AP or CP?" is the first fork. Choose with a use case so it isn't abstract.</li>
+        <li><b>Draw now</b>The API in one line and "AP, tunable" in a box.</li>
+        <li><b>Seniority signal</b>Saying range scans are out of scope <em>because</em> they'd change hash partitioning to range partitioning.</li>
+        <li><b>Common mistake</b>Promising strong consistency, high availability and low latency all at once.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Let me size the cluster so the numbers decide the node count.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Replication factor N = 3. Quorum reads R = 2, writes W = 2. 8 TB NVMe per node, filled to at most 60% to leave room for compaction and repair. Bloom filters at 10 bits per key (≈ 1% false positives).</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Raw data</td><td>50 × 10<sup>9</sup> keys × 1 KB</td><td>50 TB</td></tr>
+            <tr><td>With 3 replicas</td><td>50 TB × 3</td><td>150 TB</td></tr>
+            <tr><td>Nodes for storage</td><td>150 TB ÷ (8 TB × 0.6)</td><td>31.25 → 36 (12 per zone)</td></tr>
+            <tr><td>Replica reads, peak</td><td>350,000 × R = 2</td><td>700,000 /s</td></tr>
+            <tr><td>Replica writes, peak</td><td>150,000 × N = 3</td><td>450,000 /s</td></tr>
+            <tr class="total"><td>Ops per node</td><td>1,150,000 ÷ 36</td><td>≈ 32,000 /s</td></tr>
+            <tr><td>Write bandwidth per node</td><td>150,000 × 1 KB × 3 ÷ 36</td><td>12.5 MB/s</td></tr>
+            <tr><td>Bloom filters per node</td><td>(50 × 10<sup>9</sup> × 3 ÷ 36) keys × 10 bits</td><td>≈ 5.2 GB RAM</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>So 36 nodes, about 4.2 TB of data each. 32,000 operations a second per node is comfortable for an LSM engine on NVMe. 12.5 MB/s of incoming writes becomes maybe 10 times that after compaction rewrites data, still well within an NVMe drive. And Bloom filters need about 5 GB of RAM per node, which tells me the node size: 64 GB of RAM leaves plenty for the page cache.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>The 60% fill factor and compaction write amplification show you've run an LSM store.</li>
+        <li><b>Draw now</b>Table in the corner; circle "36 nodes, 12 per zone".</li>
+        <li><b>Seniority signal</b>Multiplying client ops by R and N to get replica ops.</li>
+        <li><b>Common mistake</b>Dividing client QPS by node count and forgetting replication multiplies the work.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The API contract</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The API has one unusual part: <code>get</code> returns a <strong>context</strong>, the version information, and <code>put</code> passes it back. That's how the store knows which version a write replaces, so it can detect concurrent writes instead of silently losing one.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>Client API (gRPC or HTTP; HTTP shown)</figcaption>
+        <pre><code>GET /v1/kv/cart:u42?consistency=QUORUM
+HTTP/1.1 200 OK
+X-KV-Context: eyJBIjozLCJCIjoxfQ          // opaque: encodes the vector clock {A:3, B:1}
+{ "values": ["{\"items\":[\"book\",\"pen\",\"mug\"]}"] }   // 2+ values = concurrent siblings
+
+PUT /v1/kv/cart:u42?consistency=QUORUM
+X-KV-Context: eyJBIjozLCJCIjoxfQ          // the version this write supersedes
+X-KV-TTL: 2592000
+{ "value": "{\"items\":[\"book\",\"pen\",\"mug\",\"lamp\"]}" }
+HTTP/1.1 204 No Content
+
+DELETE /v1/kv/cart:u42                    // writes a tombstone, not an erase</code></pre>
+      </figure>
+      <p>Consistency levels: <code>ONE</code> (fastest, may be stale), <code>QUORUM</code> (R or W = 2 of 3), <code>ALL</code>. Most callers use QUORUM for both, which gives read-your-writes when nothing is failing.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>The context round trip sets up the conflict-resolution deep dive. Plant it here.</li>
+        <li><b>Seniority signal</b>Delete as a tombstone: you know deletes are writes in a replicated store.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">What a record looks like on disk</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Each stored record is the value plus enough metadata to replicate and resolve it:</p>
+      <figure class="sd-code" data-lang="text">
+        <figcaption>Record and SSTable layout on one node</figcaption>
+        <pre><code>record   = key | version (vector clock or timestamp) | flags (tombstone?) | expires_at | value
+memtable = sorted map in RAM (skip list), ~128 MB, plus a commit log (WAL) on disk
+SSTable  = immutable sorted file:
+             data blocks (64 KB, compressed)
+             sparse index: first key of every block -> offset
+             Bloom filter: "is key maybe in this file?"
+             footer: min/max key, max timestamp, checksum</code></pre>
+      </figure>
+      <p>The cluster metadata is small: the token ring (which node owns which ranges), node states and the schema. Every node holds a copy, spread by gossip, so there's no master to fail.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>Showing the record carries its version and a tombstone flag explains how replication and deletes work later.</li>
+        <li><b>Draw now</b>One record as a row of five cells.</li>
+        <li><b>Common mistake</b>Drawing a "metadata master". Dynamo-style stores are deliberately leaderless.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>All nodes are equal. Any node can take a request and act as the <strong>coordinator</strong> for it. Let me draw one write and one read.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Leaderless key-value store: request path and healing</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 430" role="img" aria-label="A client sends a request to any node, which acts as coordinator. The coordinator hashes the key, finds three replicas in three zones and sends the write to all three, waiting for two acknowledgements. Reads ask two replicas and repair stale ones. When a replica is down, the coordinator stores a hint on another node in the same zone. Nodes gossip membership and run Merkle-tree repair in the background.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 196)"><rect width="112" height="52" rx="6"/><text class="sd-t" x="56" y="23">Client</text><text class="sd-ts" x="56" y="40">token-aware driver</text></g>
+        <g class="sd-svc focal" transform="translate(184 196)"><rect width="144" height="52" rx="6"/><text class="sd-t" x="72" y="23">Coordinator</text><text class="sd-ts" x="72" y="40">any node · hash(key)</text></g>
+        <path class="sd-arrow" d="M128 222 H184"/>
+        <g class="sd-num" transform="translate(156 222)"><circle r="9"/><text>1</text></g>
+        <g class="sd-zone" transform="translate(400 20)"><rect width="464" height="122" rx="8"/><text x="10" y="18">Zone a</text></g>
+        <g class="sd-zone" transform="translate(400 152)"><rect width="464" height="122" rx="8"/><text x="10" y="18">Zone b</text></g>
+        <g class="sd-zone" transform="translate(400 284)"><rect width="464" height="132" rx="8"/><text x="10" y="18">Zone c</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-store" transform="translate(440 44)"><path d="M0 10 V70 A70 10 0 0 0 140 70 V10"/><ellipse cx="70" cy="10" rx="70" ry="10"/><text class="sd-t" x="70" y="44">Node C</text><text class="sd-ts" x="70" y="60">replica 1 · LSM</text></g>
+        <g class="sd-store" transform="translate(440 176)"><path d="M0 10 V70 A70 10 0 0 0 140 70 V10"/><ellipse cx="70" cy="10" rx="70" ry="10"/><text class="sd-t" x="70" y="44">Node D</text><text class="sd-ts" x="70" y="60">replica 2 · LSM</text></g>
+        <g class="sd-store" transform="translate(440 308)"><path d="M0 10 V70 A70 10 0 0 0 140 70 V10"/><ellipse cx="70" cy="10" rx="70" ry="10"/><text class="sd-t" x="70" y="44">Node E</text><text class="sd-ts" x="70" y="60">replica 3 · LSM</text></g>
+        <path class="sd-arrow focal" d="M328 206 H372 V84 H440"/>
+        <path class="sd-arrow focal" d="M328 222 H440"/>
+        <path class="sd-arrow focal" d="M328 238 H372 V348 H440"/>
+        <text class="sd-elabel end" x="364" y="160">put v · W = 2</text>
+        <g class="sd-num" transform="translate(406 222)"><circle r="9"/><text>2</text></g>
+        <path class="sd-arrow reply" d="M440 100 H392 V212 H328"/>
+        <g class="sd-num" transform="translate(392 130)"><circle r="9"/><text>3</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-note" transform="translate(16 290)"><rect width="230" height="56" rx="3"/><text x="8" y="17">read: ask 2 replicas (1 full, 1 digest)</text><text x="8" y="33">digests differ? fetch both, newest wins,</text><text x="8" y="49">write it back to the stale one (read repair)</text></g>
+      </g>
+      <g data-only="4,5">
+        <g class="sd-store fail" transform="translate(440 308)"><path d="M0 10 V70 A70 10 0 0 0 140 70 V10"/><ellipse cx="70" cy="10" rx="70" ry="10"/><text class="sd-t" x="70" y="44">Node E down</text><text class="sd-ts" x="70" y="60">missed writes</text></g>
+        <g class="sd-svc" transform="translate(680 320)"><rect width="160" height="56" rx="6"/><text class="sd-t" x="80" y="24">Node F</text><text class="sd-ts" x="80" y="42">holds hint for E</text></g>
+        <path class="sd-arrow" d="M256 248 V400 H760 V376"/>
+        <text class="sd-elabel mid" x="320" y="416">sloppy quorum: hinted handoff</text>
+        <path class="sd-arrow async" d="M680 348 H580"/>
+        <text class="sd-elabel mid" x="630" y="340">replay</text>
+      </g>
+      <g data-step="5">
+        <path class="sd-arrow async nohead" d="M580 84 H640 V216 H580"/>
+        <g class="sd-svc" transform="translate(680 60)"><rect width="164" height="64" rx="6"/><text class="sd-t" x="82" y="22">Background</text><text class="sd-ts" x="82" y="40">gossip every 1 s · φ detector</text><text class="sd-ts" x="82" y="54">Merkle-tree repair</text></g>
+        <path class="sd-arrow async" d="M680 92 H640"/>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Any node coordinates"><b>Any node coordinates.</b> (1) The client's driver knows the token ring, so it sends the request straight to a node that holds the key. That node hashes the key and finds its preference list. Replicas sit in three different zones.</li>
+      <li data-title="Write path, W = 2"><b>Write path.</b> (2) The coordinator sends the write to all three replicas in parallel. (3) It answers the client as soon as two have appended it to their commit log and memtable. The third catches up a moment later.</li>
+      <li data-title="Read path, R = 2"><b>Read path.</b> The coordinator asks two replicas, one for the full value and one for a digest (a hash). If they match, done. If not, it fetches both, returns the newest, and writes it back to the stale replica: <strong>read repair</strong>.</li>
+      <li data-title="Replica down: hinted handoff"><b>Replica down.</b> Node E is unreachable, so the coordinator writes E's copy to Node F with a <strong>hint</strong> saying "this belongs to E". The write still gets W = 2. When gossip says E is back, F replays the hint and deletes it.</li>
+      <li data-title="Background healing"><b>Background healing.</b> Nodes gossip state every second and use a φ-accrual failure detector to decide who is down. Anti-entropy repair compares Merkle trees of each key range between replicas and streams only the ranges that differ.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / reply</li><li><i class="focal"></i>replica writes</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>The arithmetic that makes this work: with N = 3, W = 2 and R = 2, <strong>R + W &gt; N</strong>, so every read set overlaps every write set in at least one replica. A quorum read therefore sees the latest acknowledged quorum write, as long as the quorum is made of the key's real home replicas. Callers who want speed use R = 1 and accept stale reads.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>R + W &gt; N is the one formula this question is built on. Say it, then say when it doesn't hold.</li>
+        <li><b>Draw now</b>Client, one coordinator, three replicas in three zones, three parallel arrows.</li>
+        <li><b>Seniority signal</b>Digest reads (saving bandwidth) and token-aware clients (saving a hop).</li>
+        <li><b>Common mistake</b>A leader per partition with followers. That's a valid CP design, but not the leaderless design you said you were building.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>There are three deep areas: <strong>partitioning</strong>, <strong>consistency and conflicts</strong>, and <strong>the storage engine</strong>. I'll go in that order unless you'd like a particular one.</p>
+      <p class="stage">Default path if time is short: ring, then N/W/R quorums, then last-write-wins. Vector clocks, Merkle trees and LSM internals: go deep on one only if asked.</p>
+      <h3>Deep dive A: partitioning with consistent hashing</h3>
+      <p>Plain <code>hash(key) mod 36</code> would move almost every key when we add a 37th node. Instead, I hash both nodes and keys onto a ring of 2<sup>64</sup> positions. A key belongs to the first node clockwise from it, and the next distinct nodes in other zones hold the other replicas. Adding a node moves only the keys between it and its predecessor: about 1/37 of the data.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-30</span></p>
+      <ul>
+        <li><b>Why say this</b>Start from why mod-N fails; consistent hashing is the fix, virtual nodes are the fix for the fix.</li>
+        <li><b>Draw now</b>The ring: six nodes, one key, an arc to the next three.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="ring-title">
+    <p class="sd-fig-title" id="ring-title">The token ring: a key and its preference list</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Ring diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 720 300" role="img" aria-label="A hash ring with six nodes A to F. A key hashes to a point between B and C. Walking clockwise, the key's preference list is C, D and E, which hold its three replicas.">
+      <circle class="sd-arrow nohead muted" cx="150" cy="150" r="108"/>
+      <path class="sd-arrow focal" d="M283.7 140.7 A134 134 0 0 1 47.4 236.1"/>
+      <g class="sd-svc" transform="translate(150 42)"><rect x="-16" y="-16" width="32" height="32" rx="16"/><text class="sd-t" y="5">A</text></g>
+      <g class="sd-svc" transform="translate(244 96)"><rect x="-16" y="-16" width="32" height="32" rx="16"/><text class="sd-t" y="5">B</text></g>
+      <g class="sd-svc focal" transform="translate(244 204)"><rect x="-16" y="-16" width="32" height="32" rx="16"/><text class="sd-t" y="5">C</text></g>
+      <g class="sd-svc focal" transform="translate(150 258)"><rect x="-16" y="-16" width="32" height="32" rx="16"/><text class="sd-t" y="5">D</text></g>
+      <g class="sd-svc focal" transform="translate(56 204)"><rect x="-16" y="-16" width="32" height="32" rx="16"/><text class="sd-t" y="5">E</text></g>
+      <g class="sd-svc" transform="translate(56 96)"><rect x="-16" y="-16" width="32" height="32" rx="16"/><text class="sd-t" y="5">F</text></g>
+      <g class="sd-num" transform="translate(256 131)"><circle r="7"/><text>k</text></g>
+      <text class="sd-elabel start" x="292" y="128">hash(k)</text>
+      <text class="sd-elabel start" x="300" y="200">walk clockwise:</text>
+      <text class="sd-elabel start" x="300" y="216">replicas on C, D, E</text>
+      <text class="sd-ann" x="420" y="60">Real ring: 2<tspan baseline-shift="super" font-size="9">64</tspan> positions, 36 nodes,</text>
+      <text class="sd-ann" x="420" y="80">128 virtual nodes each (4,608 tokens).</text>
+      <text class="sd-ann" x="420" y="116">Replicas skip nodes in a zone</text>
+      <text class="sd-ann" x="420" y="136">already used: one copy per zone.</text>
+      <text class="sd-ann" x="420" y="172">Add a node: it takes ≈ 1/37 of</text>
+      <text class="sd-ann" x="420" y="192">the keys, from many nodes at once.</text>
+    </svg>
+    </div>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>With one position per node, load is uneven and a new node takes data from only one neighbour. So each physical node gets many <strong>virtual nodes</strong>, here 128. A new node then takes small slices from every other node, streaming in parallel, and a bigger machine can simply own more virtual nodes.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="40">
+        <figcaption>ring.py · runnable: <code>python3 ring.py</code></figcaption>
+        <pre><code>"""Consistent hashing ring with virtual nodes and a zone-aware preference list."""
+from __future__ import annotations
+
+import bisect
+import hashlib
+import statistics
+from dataclasses import dataclass
+
+
+def h64(s: str) -&gt; int:
+    return int.from_bytes(hashlib.blake2b(s.encode(), digest_size=8).digest(), "big")
+
+
+@dataclass(frozen=True)
+class Node:
+    name: str
+    zone: str
+
+
+class Ring:
+    def __init__(self, vnodes: int = 128) -&gt; None:
+        self.vnodes = vnodes
+        self._tokens: list[int] = []          # sorted positions on the ring
+        self._owner: dict[int, Node] = {}     # token -&gt; physical node
+
+    def add(self, node: Node) -&gt; None:
+        for i in range(self.vnodes):
+            t = h64(f"{node.name}#{i}")
+            self._owner[t] = node
+            bisect.insort(self._tokens, t)
+
+    def remove(self, node: Node) -&gt; None:
+        self._tokens = [t for t in self._tokens if self._owner[t] != node]
+        self._owner = {t: n for t, n in self._owner.items() if n != node}
+
+    def preference_list(self, key: str, n: int = 3) -&gt; list[Node]:
+        """Walk clockwise from hash(key); take n distinct nodes in distinct zones
+        (falling back to distinct nodes if there are fewer zones than n)."""
+        if not self._tokens:
+            raise LookupError("empty ring")
+        start = bisect.bisect_right(self._tokens, h64(key))
+        picked: list[Node] = []
+        zones: set[str] = set()
+        spill: list[Node] = []
+        for i in range(len(self._tokens)):
+            node = self._owner[self._tokens[(start + i) % len(self._tokens)]]
+            if node in picked or node in spill:
+                continue
+            if node.zone in zones:
+                spill.append(node)            # same zone: only if we run out of zones
+                continue
+            picked.append(node)
+            zones.add(node.zone)
+            if len(picked) == n:
+                return picked
+        return (picked + spill)[:n]
+
+
+if __name__ == "__main__":
+    nodes = [Node(f"n{i}", f"zone-{'abc'[i % 3]}") for i in range(12)]
+    ring = Ring(vnodes=128)
+    for nd in nodes:
+        ring.add(nd)
+
+    keys = [f"user:{i}" for i in range(60_000)]
+    before = {k: ring.preference_list(k) for k in keys}
+    assert all(len({x.zone for x in p}) == 3 for p in before.values())   # one replica per zone
+
+    primaries = [p[0].name for p in before.values()]
+    load = [primaries.count(nd.name) for nd in nodes]
+    spread = statistics.pstdev(load) / statistics.mean(load)
+    print(f"primary keys per node: min {min(load)}, max {max(load)}, cv {spread:.1%}")
+    assert spread &lt; 0.15
+
+    ring.add(Node("n12", "zone-a"))
+    moved = sum(before[k][0] != ring.preference_list(k)[0] for k in keys)
+    print(f"adding a 13th node moved {moved / len(keys):.1%} of primaries (ideal {1 / 13:.1%})")
+    assert 0.04 &lt; moved / len(keys) &lt; 0.12</code></pre>
+      </figure>
+      <p>Running it: with 12 nodes and 128 virtual nodes each, the busiest node owns about 19% more than average, and adding a 13th node moves about 7% of keys, close to the ideal 1/13. Production stores now often use fewer tokens per node (Cassandra 4 defaults to 16) with a smarter token allocator, because fewer tokens make repair cheaper.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-30</span></p>
+      <ul>
+        <li><b>Seniority signal</b>Zone-aware preference lists, and knowing the token-count trade-off (balance vs repair cost).</li>
+        <li><b>Common mistake</b>Saying "consistent hashing" without explaining what moves when a node joins.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: consistency and conflicts</h3>
+      <p>R + W &gt; N guarantees overlap only if the quorum is the key's home replicas. With hinted handoff, the stand-in counts toward W. Say the key's home replicas are C, D and E. If D and E are unreachable from the coordinator, the write is acknowledged by C plus a hint on F: W = 2 is met, but only one home replica has the value. That is a <strong>sloppy quorum</strong>. A later read from D and E (R = 2, both home replicas) misses it completely. (If the write had reached C and D, any 2 of the 3 home replicas would still overlap it; the danger is a quorum made of one home replica plus a stand-in.) That's the price of "always writable", and the reason I call this eventual consistency with good odds, not strong consistency.</p>
+      <p>Concurrent writes are the harder problem. Two clients update the same cart on different sides of a partition. Two strategies:</p>
+      <ul>
+        <li><strong>Last write wins</strong> by timestamp. Simple, and what Cassandra does per column. But clock skew decides the winner, and one write is silently lost.</li>
+        <li><strong>Vector clocks</strong>. Each version carries a counter per node that coordinated it. If one clock is less than or equal to the other in every entry, it's older and can be dropped. Otherwise the writes were concurrent: keep both as <strong>siblings</strong>, return both on read, and let the client merge, for a cart by taking the union.</li>
+      </ul>
+      <figure class="sd-code" data-lang="python" data-collapse="40">
+        <figcaption>vclock.py · runnable: <code>python3 vclock.py</code></figcaption>
+        <pre><code>"""Vector clocks: detect concurrent writes instead of silently dropping one."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+
+
+class Order(Enum):
+    BEFORE = "before"         # a happened before b: b supersedes a
+    AFTER = "after"
+    EQUAL = "equal"
+    CONCURRENT = "concurrent"  # neither saw the other: keep both as siblings
+
+
+@dataclass(frozen=True)
+class VClock:
+    counters: dict[str, int] = field(default_factory=dict)
+
+    def bump(self, node: str) -&gt; "VClock":
+        c = dict(self.counters)
+        c[node] = c.get(node, 0) + 1
+        return VClock(c)
+
+    def merge(self, other: "VClock") -&gt; "VClock":
+        keys = self.counters.keys() | other.counters.keys()
+        return VClock({k: max(self.counters.get(k, 0), other.counters.get(k, 0)) for k in keys})
+
+    def compare(self, other: "VClock") -&gt; Order:
+        keys = self.counters.keys() | other.counters.keys()
+        le = all(self.counters.get(k, 0) &lt;= other.counters.get(k, 0) for k in keys)
+        ge = all(self.counters.get(k, 0) &gt;= other.counters.get(k, 0) for k in keys)
+        if le and ge:
+            return Order.EQUAL
+        if le:
+            return Order.BEFORE
+        if ge:
+            return Order.AFTER
+        return Order.CONCURRENT
+
+
+@dataclass(frozen=True)
+class Version:
+    value: str
+    clock: VClock
+
+
+def reconcile(versions: list[Version]) -&gt; list[Version]:
+    """Drop every version that another version supersedes; what is left are siblings."""
+    keep: list[Version] = []
+    for v in versions:
+        if any(v.clock.compare(o.clock) is Order.BEFORE for o in versions):
+            continue
+        if any(v.clock.compare(k.clock) is Order.EQUAL for k in keep):
+            continue
+        keep.append(v)
+    return keep
+
+
+if __name__ == "__main__":
+    v0 = Version("cart=[book]", VClock().bump("A"))                 # {A:1}
+    v1 = Version("cart=[book,pen]", v0.clock.bump("A"))             # {A:2}
+    v2 = Version("cart=[book,mug]", v0.clock.bump("B"))             # {A:1,B:1}, written during a partition
+    assert v0.clock.compare(v1.clock) is Order.BEFORE
+    assert v1.clock.compare(v2.clock) is Order.CONCURRENT
+
+    siblings = reconcile([v0, v1, v2])
+    assert {s.value for s in siblings} == {"cart=[book,pen]", "cart=[book,mug]"}
+
+    # The client reads both, merges (union for a cart) and writes back with the merged clock.
+    merged_clock = v1.clock.merge(v2.clock).bump("A")               # {A:3,B:1}
+    v3 = Version("cart=[book,pen,mug]", merged_clock)
+    assert reconcile([v1, v2, v3]) == [v3]
+    print("ok:", merged_clock.counters)</code></pre>
+      </figure>
+      <p>I'd make it a per-table choice: LWW by default because most data is overwrite-style, and vector clocks for tables like carts where losing a write is visible. For counters and sets, CRDTs avoid sibling merging altogether.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 30-34</span></p>
+      <ul>
+        <li><b>Why say this</b>Admitting sloppy quorums weaken R + W &gt; N is a strong signal; most candidates claim quorums give strong consistency.</li>
+        <li><b>Draw now</b>Two version boxes {A:2} and {A:1, B:1}, a "concurrent" label, then the merged {A:3, B:1}.</li>
+        <li><b>Seniority signal</b>Per-table conflict policy and mentioning CRDTs as the third option.</li>
+        <li><b>Common mistake</b>Saying "we use timestamps" without saying a write can be lost to clock skew.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: the storage engine on one node</h3>
+      <p>Writes dominate the cost, so each node uses a <strong>log-structured merge tree</strong>:</p>
+      <ol>
+        <li><strong>Write:</strong> append to the commit log, then insert into the memtable, a sorted skip list in RAM. Both are sequential or in-memory, so a write takes microseconds. The commit log is fsynced in groups every 10 ms or so; with three replicas, losing 10 ms on one node is covered by the others.</li>
+        <li><strong>Flush:</strong> when the memtable reaches about 128 MB, it's written out as an immutable sorted SSTable.</li>
+        <li><strong>Read:</strong> check the memtable, then SSTables from newest to oldest. A Bloom filter per SSTable skips files that can't contain the key, so most reads touch one or two files.</li>
+        <li><strong>Compaction:</strong> merges SSTables, keeping the newest version of each key and dropping expired data. <em>Size-tiered</em> compaction writes less but reads more and needs up to 50% free disk; <em>leveled</em> compaction keeps reads to about one file per level at roughly 10 times the write amplification. For our 70% read mix, I'd pick leveled.</li>
+      </ol>
+      <p>Deletes are <strong>tombstones</strong> that compaction removes only after a grace period, 10 days by default in Cassandra. If a replica misses a delete and repair doesn't run within that window, the old value comes back: data resurrection. So full repair has to run more often than the grace period.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 34-38</span></p>
+      <ul>
+        <li><b>Why say this</b>WAL, memtable, SSTable, Bloom filter, compaction: five words that prove you know how the node works.</li>
+        <li><b>Draw now</b>A vertical stack: memtable (RAM) over L0, L1, L2 SSTables (disk), with a WAL beside it.</li>
+        <li><b>Seniority signal</b>Choosing the compaction strategy from the read/write mix, and the tombstone resurrection trap.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">One node down briefly</th><td>Its replicas miss writes</td><td>Hinted handoff (hints kept up to 3 hours), then read repair and Merkle repair</td></tr>
+            <tr><th scope="row">Node dead for good</th><td>One replica of ≈ 4.2 TB missing</td><td>Replace it; with virtual nodes, all peers stream ranges in parallel, so rebuild takes hours, not days</td></tr>
+            <tr><th scope="row">Whole zone down</th><td>One of three replicas gone for every key</td><td>QUORUM still works with 2 zones; zone-aware placement guarantees it</td></tr>
+            <tr><th scope="row">Hot key</th><td>Three replicas overloaded</td><td>Cache in front; for read-hot keys, allow reads at ONE across all three replicas; split write-hot keys in the application</td></tr>
+            <tr><th scope="row">Network partition</th><td>Both sides accept writes</td><td>Siblings or LWW resolve on heal; callers needing linearizability use a Paxos-based compare-and-set, at about 4 round trips</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The big trade-off is <strong>availability over consistency</strong>: always writable, with sloppy quorums and conflict resolution as the cost. Within that, <strong>R and W are knobs</strong>: R = 1, W = 1 for speed, QUORUM for read-your-writes, and a lightweight transaction for the rare compare-and-set. Second, <strong>leaderless over leader-per-partition</strong>: no failover pause, but more complex reads and repair.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>The partition row is CAP made concrete; the Paxos CAS row shows you know the escape hatch and its price.</li>
+        <li><b>Seniority signal</b>Rebuild time with virtual nodes; hint expiry.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up: a leaderless, AP key-value store on 36 nodes across 3 zones. Consistent hashing with virtual nodes places keys; each key has 3 replicas, one per zone. Quorums of 2 give read-your-writes in the normal case; hinted handoff keeps writes available during failures; read repair and Merkle-tree anti-entropy heal. Conflicts resolve by last-write-wins or vector clocks per table. Each node runs an LSM engine with leveled compaction and Bloom filters.</p>
+      <p>Next I'd look at multi-region replication (asynchronous, with LOCAL_QUORUM per region), and a tiered storage option that moves cold SSTables to object storage.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>One sentence per layer: placement, replication, healing, conflicts, storage.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How would you make it strongly consistent instead?</summary><div class="ans"><p>Put a Raft group on each partition: one leader per range takes all writes and replicates to a majority before acknowledging, as in etcd, TiKV or CockroachDB. Reads go to the leader or use read leases. The cost is unavailability for a range while it elects a new leader, a few seconds, and writes that need a majority even during a partition.</p></div></details>
+    <details><summary>How does the failure detector decide a node is down?</summary><div class="ans"><p>Every node gossips heartbeats every second to a few random peers. The φ-accrual detector tracks the distribution of heartbeat gaps per peer and computes a suspicion level φ instead of a fixed timeout; above about 8 the node is marked down. That adapts to slow networks without hard-coded thresholds.</p></div></details>
+    <details><summary>How do Merkle trees make repair cheap?</summary><div class="ans"><p>Each replica builds a hash tree over a key range: leaves hash small sub-ranges, parents hash their children. Two replicas compare roots; if equal, the whole range matches. If not, they walk down only the differing branches and stream only the sub-ranges that differ, instead of comparing 4 TB key by key.</p></div></details>
+    <details><summary>What if I need range scans?</summary><div class="ans"><p>Hash partitioning scatters adjacent keys, so a range scan would hit every node. I'd either use a compound key, partition key plus a sorted clustering key within the partition, as Cassandra does, or switch to range partitioning with automatic split and merge of ranges, as Bigtable and HBase do, accepting hot spots on sequential keys.</p></div></details>
+    <details><summary>Why an LSM tree and not a B-tree?</summary><div class="ans"><p>An LSM tree turns random writes into sequential appends, so write throughput is much higher and SSDs wear less. A B-tree updates pages in place and reads with fewer lookups. Our workload is 30% writes with replication tripling them, so I take the LSM tree and pay with compaction and Bloom filters on reads.</p></div></details>
+    <details><summary>How do you add capacity without downtime?</summary><div class="ans"><p>A new node joins, takes 128 tokens, and streams the matching ranges from current owners while still accepting writes for those ranges as a pending replica. When streaming finishes it becomes a full owner, and the old owners clean up their copies. Gossip spreads the new ring in seconds.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"Quorums make it strongly consistent."</p><p class="yes">"R + W &gt; N makes reads see the latest quorum write, but sloppy quorums during failures break that, so it's eventual with good odds."</p></li>
+    <li><p class="no">"We shard by hash mod number of nodes."</p><p class="yes">"Consistent hashing with 128 virtual nodes each, so adding a node moves about 1/37 of keys, streamed from every peer in parallel."</p></li>
+    <li><p class="no">"Newest timestamp wins."</p><p class="yes">"Last-write-wins by default, vector clocks with siblings where a lost write is visible, like carts."</p></li>
+    <li><p class="no">"Each node stores data in a database."</p><p class="yes">"Each node runs an LSM engine: commit log, memtable, SSTables with Bloom filters, leveled compaction for our read-heavy mix."</p></li>
+    <li><p class="no">"If a node fails, replication handles it."</p><p class="yes">"Hinted handoff for short outages, read repair on access, Merkle-tree anti-entropy within the 10-day tombstone grace period."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>An AP, leaderless store: 50 TB raw, 150 TB with 3 replicas, on 36 nodes across 3 zones at about 32,000 operations a second each.</li>
+      <li>Consistent hashing with virtual nodes places keys; the preference list puts one replica in each zone.</li>
+      <li>Any node coordinates; N = 3, W = 2, R = 2 gives overlap, and hinted handoff keeps writes available when a replica is down.</li>
+      <li>Conflicts resolve by last-write-wins or vector clocks with siblings; read repair and Merkle trees heal replicas.</li>
+      <li>Each node is an LSM engine: commit log, memtable, SSTables, Bloom filters, leveled compaction, tombstones with a grace period.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="unique-id.html"><small>← Previous</small><span class="title">Design a distributed unique ID generator</span></a>
+  <a class="next" href="notification.html"><small>Next →</small><span class="title">Design a notification system</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

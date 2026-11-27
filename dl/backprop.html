@@ -1,0 +1,862 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backpropagation · Visual DL notes</title>
+<meta name="description" content="Backpropagation as the chain rule run backwards through a computation graph, and why gradients vanish or explode in deep networks.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+  .formula-map > li { min-width: 0; }   /* long formulas scroll inside their card on phones */
+  .stepbox { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--paper); font-family: var(--mono); font-size: 0.88rem; color: var(--ink); min-height: 2.6em; }
+  .stepbox .lbl { display: block; font-family: var(--sans); font-size: 0.78rem; font-weight: 600; color: var(--muted); }
+  svg .lbl-mono.f-blue { fill: var(--blue); }
+  svg .lbl-mono.f-violet { fill: var(--violet); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="index.html" aria-current="page">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Deep learning &amp; generative AI</a></li>
+    <li aria-current="page">Backpropagation</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Deep learning · Topic 4 of 17 · Neural network basics</p>
+  <h1>Backpropagation &amp; vanishing gradients</h1>
+  <p class="big-idea">Backpropagation is <em>the chain rule, run backwards, one step at a time</em>. It finds how every weight affects the loss in a single backward sweep. In deep networks that sweep multiplies many factors, which can shrink the signal to nothing or blow it up.</p>
+  <div class="hero-meta"><span>About 25 minutes</span><span>Needs: neurons and loss (topics 1 to 3); the idea of a derivative</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>A factory assembly line ships a faulty product. The final inspector knows how bad it is. She tells the last station how much it contributed. That station works out its own share and passes the rest of the blame to the station before it. Station by station, the blame flows back to the start. Every station learns how to adjust, and nobody had to rerun the whole line.</p>
+  </div>
+  <p>A network is a chain of simple steps. Training needs the slope of the loss with respect to every weight: the <span class="t">gradient</span>. <span class="t">Backpropagation</span> computes all of these in one backward sweep, reusing the values stored on the way forward.</p>
+  <ul>
+    <li>The <strong>assembly line</strong> is the <span class="t">computation graph</span>: every simple operation is a node, and arrows show which values feed which.</li>
+    <li>Running the line once is the <span class="t">forward pass</span>: compute and store every intermediate value.</li>
+    <li>Passing the blame back is the <span class="t">backward pass</span>. Each station multiplies the incoming blame by its own local slope. That is the <span class="t">chain rule</span>.</li>
+    <li>If a value is used in two places, its blame from both uses <strong>adds up</strong>.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Step through one training step of a tiny network</h3>
+    <p>The network is <i>z</i> = <i>w</i><sub>1</sub><i>x</i>, <i>h</i> = ReLU(<i>z</i>), <i>ŷ</i> = <i>w</i><sub>2</sub><i>h</i>, loss <i>J</i> = ½(<i>ŷ</i> − <i>y</i>)<sup>2</sup>, with input <i>x</i> = 2 and target <i>y</i> = 1. Press Forward to fill in values left to right, then Backward to pass gradients right to left.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="Computation graph from input x through z, h and prediction y-hat to loss J, with weights w1 and w2 feeding in. Values appear on the forward pass and gradients on the backward pass."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">forward value</span></li>
+    <li class="c-violet"><span class="swatch dot"></span><span class="c-muted">gradient ∂J/∂(this)</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">node being computed</span></li>
+  </ul>
+  <div class="stepbox" aria-live="polite"><span class="lbl">This step</span><span id="v1-explain">Press Forward to start.</span></div>
+  <div class="controls">
+    <div class="control grow">
+      <label for="v1-w1">Weight <span class="m"><i>w</i><sub>1</sub></span></label>
+      <input type="range" id="v1-w1" min="-1" max="1" step="0.01" value="0.5">
+      <output id="v1-w1-out" for="v1-w1"></output>
+    </div>
+    <div class="control grow">
+      <label for="v1-w2">Weight <span class="m"><i>w</i><sub>2</sub></span></label>
+      <input type="range" id="v1-w2" min="-4" max="4" step="0.01" value="3">
+      <output id="v1-w2-out" for="v1-w2"></output>
+    </div>
+    <div class="btn-row">
+      <button class="btn" type="button" id="v1-fwd">Forward step</button>
+      <button class="btn" type="button" id="v1-bwd">Backward step</button>
+      <button class="btn primary" type="button" id="v1-upd">Update weights</button>
+      <button class="btn" type="button" id="v1-reset">Reset</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout accent"><span class="k">Loss J</span><span class="v" id="v1-J">—</span></div>
+    <div class="readout"><span class="k">∂J/∂w₁</span><span class="v" id="v1-g1">—</span></div>
+    <div class="readout"><span class="k">∂J/∂w₂</span><span class="v" id="v1-g2">—</span></div>
+    <div class="readout"><span class="k">Updates done</span><span class="v" id="v1-n">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>The worked example.</strong> <span class="m"><i>w</i><sub>1</sub> = 0.5</span>, <span class="m"><i>w</i><sub>2</sub> = 3</span>. Run 4 forward and 6 backward steps: loss 2, gradients 12 and 2. Press Update: the weights become 0.38 and 2.98 and the loss drops to about 0.80.</span><button class="btn small" type="button" data-try="base">Set it up</button></li>
+    <li><span><strong>One click, whole pass.</strong> Press Update straight away. It runs any missing forward and backward steps first, then updates. Keep pressing to watch the loss fall.</span><button class="btn small" type="button" data-try="many">Set it up</button></li>
+    <li><span><strong>A dead ReLU.</strong> Set <span class="m"><i>w</i><sub>1</sub> = −0.5</span>. Now <i>z</i> = −1, so ReLU outputs 0 and its slope is 0. Both gradients come out 0: neither weight can learn, however wrong the answer is.</span><button class="btn small" type="button" data-try="dead">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Learning rate</strong> <i>η</i> = 0.01. Each backward step uses one rule: gradient of the input = gradient of the output × local slope.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Forward: compute and remember.</strong> Evaluate the nodes in order, inputs first (a <span class="t">topological order</span>). Store every intermediate value; the backward pass needs them.</li>
+    <li><strong>Seed the backward pass.</strong> The loss's slope with respect to itself is 1: <span class="m">∂<i>J</i>/∂<i>J</i> = 1</span>.</li>
+    <li><strong>Walk backwards.</strong> For each node <i>u</i> fed by an input <i>v</i>: <span class="m">∂<i>J</i>/∂<i>v</i> += ∂<i>J</i>/∂<i>u</i> · ∂<i>u</i>/∂<i>v</i></span>. "Incoming blame times local slope."</li>
+    <li><strong>Read off the weight gradients.</strong> For a multiply node, the weight's gradient is "blame at the output × the input that fed the weight". Here ∂<i>J</i>/∂<i>w</i><sub>1</sub> = 6 × 2 = 12.</li>
+    <li><strong>Update.</strong> Step every weight against its gradient: <span class="m"><i>w</i> ← <i>w</i> − <i>η</i> · ∂<i>J</i>/∂<i>w</i></span>.</li>
+  </ol>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Step</th><th>Rule</th><th class="num">Value</th></tr></thead>
+      <tbody>
+        <tr><td>∂<i>J</i>/∂<i>ŷ</i></td><td><i>ŷ</i> − <i>y</i></td><td class="num">3 − 1 = 2</td></tr>
+        <tr><td>∂<i>J</i>/∂<i>w</i><sub>2</sub></td><td>∂<i>J</i>/∂<i>ŷ</i> · <i>h</i></td><td class="num">2 × 1 = 2</td></tr>
+        <tr><td>∂<i>J</i>/∂<i>h</i></td><td>∂<i>J</i>/∂<i>ŷ</i> · <i>w</i><sub>2</sub></td><td class="num">2 × 3 = 6</td></tr>
+        <tr><td>∂<i>J</i>/∂<i>z</i></td><td>∂<i>J</i>/∂<i>h</i> · ReLU′(<i>z</i>)</td><td class="num">6 × 1 = 6</td></tr>
+        <tr><td>∂<i>J</i>/∂<i>w</i><sub>1</sub></td><td>∂<i>J</i>/∂<i>z</i> · <i>x</i></td><td class="num">6 × 2 = 12</td></tr>
+      </tbody>
+      <caption>Update with η = 0.01: w₂ = 3 − 0.02 = 2.98, w₁ = 0.5 − 0.12 = 0.38. New forward pass: z = 0.76, h = 0.76, ŷ = 2.98 × 0.76 ≈ 2.265, J = ½(1.265)² ≈ 0.80. The loss fell from 2 to 0.80.</caption>
+    </table>
+  </div>
+  <h3>Four ways to get derivatives</h3>
+  <p>A computer could estimate each slope by nudging one weight and re-running the network. With a million weights that is a million runs. Backprop gets every slope in one backward sweep. The table names the options, for when you meet them in code.</p>
+  <details class="more">
+  <summary>The four methods compared</summary>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Method</th><th>Idea</th><th>Good for</th><th>Bad for</th></tr></thead>
+      <tbody>
+        <tr><td><span class="t">Finite differences</span></td><td>(<i>f</i>(<i>x</i> + <i>h</i>) − <i>f</i>(<i>x</i>)) / <i>h</i></td><td>checking a backprop implementation</td><td>slow with many inputs; approximate</td></tr>
+        <tr><td><span class="t">Symbolic differentiation</span></td><td>algebra rules, as in school</td><td>readable formulas</td><td>expressions blow up</td></tr>
+        <tr><td><strong><span class="t">Reverse-mode autodiff</span></strong></td><td>chain rule from the output backwards</td><td>one output, many inputs</td><td>many outputs</td></tr>
+        <tr><td><span class="t">Forward-mode autodiff</span></td><td>chain rule from the input forwards</td><td>one input, many outputs</td><td>many inputs</td></tr>
+      </tbody>
+      <caption>A network has one loss and millions of weights, so reverse mode wins: all the gradients for about the cost of one extra forward pass. Backprop is reverse-mode <span class="t">automatic differentiation</span> applied to a network.</caption>
+    </table>
+  </div>
+  </details>
+  <p>Finite differences on <i>f</i>(<i>x</i>) = <i>x</i><sup>2</sup> at <i>x</i> = 3 with <i>h</i> = 0.001 give (3.001<sup>2</sup> − 9)/0.001 = 6.001, close to the exact 6. But it needs one extra forward pass per parameter: hopeless for millions of them.</p>
+</section>
+
+<!-- ============ 03 VANISHING ============ -->
+<section class="story" aria-labelledby="s-van">
+  <h2 id="s-van"><span class="num">03</span>Deep networks: vanishing and exploding gradients</h2>
+  <p>Unroll the backward pass through many layers. The gradient that reaches the first layer is a <strong>product</strong> of one factor per later layer: (activation slope × weight). Multiply 0.5 by itself ten times and you get about 0.001. Multiply 2 by itself ten times and you get 1024.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Factor per layer</th><th class="num">1 layer back</th><th class="num">2 back</th><th class="num">3 back</th><th>Name</th></tr></thead>
+      <tbody>
+        <tr><td>0.1</td><td class="num">0.1</td><td class="num">0.01</td><td class="num">0.001</td><td><span class="t">vanishing gradient</span>: layer 1 barely moves</td></tr>
+        <tr><td>3.0</td><td class="num">3</td><td class="num">9</td><td class="num">27</td><td><span class="t">exploding gradient</span>: huge, unstable updates</td></tr>
+        <tr><td>1 (active ReLU, well-scaled weights)</td><td class="num">1</td><td class="num">1</td><td class="num">1</td><td>healthy</td></tr>
+      </tbody>
+      <caption>An error signal of 1.0 at the output, followed backwards.</caption>
+    </table>
+  </div>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Send a gradient back through a deep network</h3>
+    <p>A real network: 32 neurons per layer, random weights. Each bar is the size of the gradient reaching that layer, compared with the last layer (= 1). The vertical axis is logarithmic: each grid line is 100 times the one below.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Bar chart of gradient size per layer on a log scale."></svg>
+  </div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-act-label">Activation</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-act-label">
+        <input type="radio" name="v2-act" id="v2-act-sig" value="sigmoid" checked><label for="v2-act-sig">Sigmoid</label>
+        <input type="radio" name="v2-act" id="v2-act-tanh" value="tanh"><label for="v2-act-tanh">Tanh</label>
+        <input type="radio" name="v2-act" id="v2-act-relu" value="relu"><label for="v2-act-relu">ReLU</label>
+      </div>
+    </div>
+    <div class="control">
+      <span class="label" id="v2-init-label">Weight init</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-init-label">
+        <input type="radio" name="v2-init" id="v2-init-small" value="small"><label for="v2-init-small">Tiny (std 0.01)</label>
+        <input type="radio" name="v2-init" id="v2-init-xavier" value="xavier" checked><label for="v2-init-xavier">Xavier 1/n</label>
+        <input type="radio" name="v2-init" id="v2-init-he" value="he"><label for="v2-init-he">He 2/n</label>
+        <input type="radio" name="v2-init" id="v2-init-large" value="large"><label for="v2-init-large">Large 9/n</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v2-L">Depth (layers)</label>
+      <input type="range" id="v2-L" min="2" max="30" step="1" value="10">
+      <output id="v2-L-out" for="v2-L"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout accent"><span class="k">Gradient at layer 1 (last = 1)</span><span class="v" id="v2-first">0</span></div>
+    <div class="readout"><span class="k">Average factor per layer</span><span class="v" id="v2-fac">0</span></div>
+    <div class="readout"><span class="k">Weight variance</span><span class="v" id="v2-var">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Sigmoid fades.</strong> Sigmoid, Xavier, 20 layers. The first layer gets around a millionth of a millionth of the signal. Sigmoid's slope is at most 0.25, and 0.25<sup>10</sup> alone is about 9.5 × 10<sup>−7</sup>.</span><button class="btn small" type="button" data-try2="sig">Set it up</button></li>
+    <li><span><strong>ReLU with He init.</strong> ReLU, He, 20 layers. The bars stay roughly level: the factor per layer is close to 1.</span><button class="btn small" type="button" data-try2="he">Set it up</button></li>
+    <li><span><strong>Right activation, wrong scale.</strong> ReLU with Xavier, 20 layers. ReLU throws away half the signal at each layer, and Xavier does not make up for it, so the gradient slowly fades.</span><button class="btn small" type="button" data-try2="relux">Set it up</button></li>
+    <li><span><strong>Explosion.</strong> ReLU with large weights, 20 layers. Each layer multiplies the signal by about 2, so it grows into the millions.</span><button class="btn small" type="button" data-try2="boom">Set it up</button></li>
+    <li><span><strong>Too timid.</strong> Tiny weights with any activation. Everything shrinks at once, the forward signal and the gradient.</span><button class="btn small" type="button" data-try2="tiny">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> no biases, inputs and the output gradient drawn from a standard normal, weights from a normal with the chosen variance. Each bar is the root-mean-square over 8 random networks (seeded, so the picture is repeatable). "n" is the number of inputs to each neuron, here 32.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-fix">
+  <h2 id="s-fix"><span class="num">04</span>Remedies and initialization</h2>
+  <p>Vanishing makes early layers learn extremely slowly or not at all. It comes from saturating activations (sigmoid, tanh) and small weights. Exploding makes updates huge; the loss oscillates and can become <strong>NaN</strong> ("not a number"). It comes from large weights, too high a learning rate, and long recurrences in RNNs.</p>
+  <ul>
+    <li><strong>ReLU-family activations</strong>: slope 1 on the active side.</li>
+    <li><strong>Proper weight initialization</strong> (below).</li>
+    <li><strong>Batch normalization</strong> keeps activations in a sensible range.</li>
+    <li><strong>Residual (skip) connections</strong>, as in ResNet, give gradients a direct path.</li>
+    <li><span class="t">Auxiliary classifiers</span> in the middle of the network (GoogLeNet) inject gradient early.</li>
+    <li><span class="t">Gradient clipping</span> rescales the gradient when its size (norm) passes a threshold. If the total norm is 50 and the limit is 1, every gradient is multiplied by 1/50. It fixes exploding only.</li>
+    <li>A <strong>lower learning rate</strong> for exploding. <strong>LSTM/GRU</strong> cells for recurrent networks.</li>
+  </ul>
+  <p><strong>For coders.</strong> Debugging an exploding run: print each parameter's gradient norm after computing gradients and before the update step (in PyTorch, <code>p.grad.norm()</code> after <code>loss.backward()</code>). In one real case the learning rate was 10; lowering it to 10<sup>−3</sup> fixed it.</p>
+  <h3>Why the starting weights matter</h3>
+  <ul>
+    <li><strong>All zeros (or all equal)</strong>: every neuron in a layer computes the same thing and gets the same gradient, so they stay identical forever. <span class="t">Symmetry</span> is never broken. Never do this.</li>
+    <li><strong>Random but the wrong size</strong>: too small and signals shrink layer by layer; too large and they grow or saturate sigmoid and tanh.</li>
+    <li><strong>The goal</strong>: keep the spread (variance) of the activations the same from layer to layer. Each neuron adds up <i>n</i><sub>in</sub> random terms, and the spread of a sum grows with the number of terms. So make each weight's variance proportional to 1/<i>n</i><sub>in</sub>.</li>
+  </ul>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">05</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Gradient (∇f)</dt><dd>The list of partial derivatives ∂f/∂x<sub>i</sub>, one per input. It points in the direction of steepest increase.</dd></div>
+    <div><dt>Chain rule</dt><dd>If <i>y</i> depends on <i>u</i> and <i>u</i> on <i>x</i>: d<i>y</i>/d<i>x</i> = (d<i>y</i>/d<i>u</i>)(d<i>u</i>/d<i>x</i>). Paths add.</dd></div>
+    <div><dt>Backpropagation</dt><dd>Chain rule applied backwards through the network, reusing stored forward values.</dd></div>
+    <div><dt>Computation graph</dt><dd>The calculation drawn as nodes (simple operations) and arrows (which value feeds which).</dd></div>
+    <div><dt>Forward pass / backward pass</dt><dd>Compute and store values in order / pass gradients back in reverse order.</dd></div>
+    <div><dt>Topological order</dt><dd>An order where every node comes after all the nodes that feed it.</dd></div>
+    <div><dt>Automatic differentiation</dt><dd>Computing exact derivatives by applying the chain rule to the program's operations.</dd></div>
+    <div><dt>Reverse mode / forward mode</dt><dd>Chain rule from output back (best for one output, many inputs) / from input forward (best for one input, many outputs).</dd></div>
+    <div><dt>Finite differences</dt><dd>Approximate a slope by nudging the input; used to check backprop code.</dd></div>
+    <div><dt>Symbolic differentiation</dt><dd>Derivatives by algebra rules; formulas can blow up in size.</dd></div>
+    <div><dt>Error signal δ</dt><dd>δ<sup>(l)</sup> = ∂L/∂z<sup>(l)</sup>: the gradient at a layer's pre-activations.</dd></div>
+    <div><dt>Vanishing gradient</dt><dd>Gradients shrink exponentially going back, so early layers stop learning.</dd></div>
+    <div><dt>Exploding gradient</dt><dd>Gradients grow exponentially going back; training becomes unstable or NaN.</dd></div>
+    <div><dt>Gradient clipping</dt><dd>Rescale the gradient when its norm exceeds a limit. Fixes exploding only.</dd></div>
+    <div><dt>Auxiliary classifier</dt><dd>An extra output in the middle of a network that injects gradient early.</dd></div>
+    <div><dt>Symmetry breaking</dt><dd>Random starting weights so neurons in a layer learn different things.</dd></div>
+    <div><dt>Fan-in (n<sub>in</sub>) / fan-out (n<sub>out</sub>)</dt><dd>Number of inputs to / outputs from a neuron.</dd></div>
+    <div><dt>Xavier / Glorot init</dt><dd>Weight variance 1/<i>n</i><sub>in</sub> (or 2/(<i>n</i><sub>in</sub> + <i>n</i><sub>out</sub>)); for tanh and sigmoid.</dd></div>
+    <div><dt>He / Kaiming init</dt><dd>Weight variance 2/<i>n</i><sub>in</sub>; for ReLU, whose zeroing halves the signal.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">06</span>The maths, gently</h2>
+  <h3>The chain rule</h3>
+  <div class="math">d<i>y</i>/d<i>x</i> = (d<i>y</i>/d<i>u</i>) · (d<i>u</i>/d<i>x</i>)</div>
+  <dl class="where">
+    <div><dt><i>u</i></dt><dd>an in-between value: <i>y</i> depends on <i>u</i>, and <i>u</i> depends on <i>x</i></dd></div>
+  </dl>
+  <p>Example: <i>y</i> = (3<i>x</i>)<sup>2</sup> with <i>u</i> = 3<i>x</i> gives d<i>y</i>/d<i>x</i> = 2<i>u</i> · 3 = 18<i>x</i>. If <i>x</i> reaches <i>y</i> by two different paths, the two contributions add.</p>
+<details class="more">
+  <summary>Extra practice: a value used twice, and an autograd check (skip on first read)</summary>
+    <p>A graph with a reused value: <i>J</i> = cos(sin(<i>x</i><sup>2</sup>) + 3<i>x</i><sup>2</sup>). Forward: <i>t</i> = <i>x</i><sup>2</sup>, <i>u</i><sub>1</sub> = sin <i>t</i>, <i>u</i><sub>2</sub> = 3<i>t</i>, <i>u</i> = <i>u</i><sub>1</sub> + <i>u</i><sub>2</sub>, <i>J</i> = cos <i>u</i>. Backward: ∂<i>J</i>/∂<i>u</i> = −sin <i>u</i>; a sum passes gradient through unchanged; <i>t</i> is used twice, so ∂<i>J</i>/∂<i>t</i> = ∂<i>J</i>/∂<i>u</i><sub>1</sub> · cos <i>t</i> + ∂<i>J</i>/∂<i>u</i><sub>2</sub> · 3; finally ∂<i>J</i>/∂<i>x</i> = ∂<i>J</i>/∂<i>t</i> · 2<i>x</i>. Result: −sin(sin <i>x</i><sup>2</sup> + 3<i>x</i><sup>2</sup>) · (cos <i>x</i><sup>2</sup> + 3) · 2<i>x</i>.</p>
+  <p>An autograd check: <i>z</i> = <i>x</i><sup>2</sup><i>y</i> + ln <i>y</i> at <i>x</i> = 3, <i>y</i> = 4 gives ∂<i>z</i>/∂<i>x</i> = 2<i>xy</i> = 24 and ∂<i>z</i>/∂<i>y</i> = <i>x</i><sup>2</sup> + 1/<i>y</i> = 9.25.</p>
+  </details>
+
+  <h3>Backprop through a whole layer</h3>
+  <p>In words first: a layer's error is the next layer's error sent back through the same weights, scaled by the local slope. A weight's gradient is "error at its neuron × the input that fed it". The block below says exactly this for a whole layer at once.</p>
+  <div class="math left">forward:&nbsp; <i>z</i><sup>(<i>l</i>)</sup> = <i>W</i><sup>(<i>l</i>)</sup><i>a</i><sup>(<i>l</i>−1)</sup> + <i>b</i><sup>(<i>l</i>)</sup>,&nbsp; <i>a</i><sup>(<i>l</i>)</sup> = <i>f</i>(<i>z</i><sup>(<i>l</i>)</sup>)<br>output error:&nbsp; <i>δ</i><sup>(<i>L</i>)</sup> = ∂L/∂<i>a</i><sup>(<i>L</i>)</sup> ⊙ <i>f</i>′(<i>z</i><sup>(<i>L</i>)</sup>)<br>backward:&nbsp; <i>δ</i><sup>(<i>l</i>)</sup> = ((<i>W</i><sup>(<i>l</i>+1)</sup>)<sup>T</sup><i>δ</i><sup>(<i>l</i>+1)</sup>) ⊙ <i>f</i>′(<i>z</i><sup>(<i>l</i>)</sup>)<br>gradients:&nbsp; ∂L/∂<i>W</i><sup>(<i>l</i>)</sup> = <i>δ</i><sup>(<i>l</i>)</sup>(<i>a</i><sup>(<i>l</i>−1)</sup>)<sup>T</sup>,&nbsp; ∂L/∂<i>b</i><sup>(<i>l</i>)</sup> = <i>δ</i><sup>(<i>l</i>)</sup></div>
+  <dl class="where">
+    <div><dt><i>l</i>, <i>L</i></dt><dd>the layer number; <i>L</i> is the last layer</dd></div>
+    <div><dt><i>a</i>, <i>z</i></dt><dd>activations (outputs) and pre-activations (weighted sums)</dd></div>
+    <div><dt><i>f</i>, <i>f</i>′</dt><dd>the activation function and its slope</dd></div>
+    <div><dt>⊙</dt><dd>multiply entry by entry</dd></div>
+    <div><dt><i>δ</i><sup>(<i>l</i>)</sup></dt><dd>the error signal ∂L/∂<i>z</i><sup>(<i>l</i>)</sup> at layer <i>l</i></dd></div>
+    <div><dt>(<i>W</i>)<sup>T</sup></dt><dd>the transposed weights: they send the error back along the same connections</dd></div>
+  </dl>
+  <p>Shapes: if layer <i>l</i> has <i>n</i><sub><i>l</i></sub> neurons, <i>δ</i><sup>(<i>l</i>)</sup>(<i>a</i><sup>(<i>l</i>−1)</sup>)<sup>T</sup> is <i>n</i><sub><i>l</i></sub> × <i>n</i><sub><i>l</i>−1</sub>, the same shape as <i>W</i><sup>(<i>l</i>)</sup>.</p>
+
+  <h3>Why sigmoid networks vanish</h3>
+  <p>Sigmoid's slope is at most 0.25. From the activations alone, <i>n</i> sigmoid layers multiply the gradient by at most 0.25<sup><i>n</i></sup>. For <i>n</i> = 10 that is 0.25<sup>10</sup> ≈ 9.5 × 10<sup>−7</sup>.</p>
+
+  <h3>Keeping the variance steady</h3>
+  <p>Take one layer. First <i>h</i> = ReLU(<i>z</i>), then the next layer's weighted sum is <i>z</i><sub>next</sub> = <i>W</i><i>h</i>. Each entry of <i>z</i><sub>next</sub> adds up <i>n</i><sub>in</sub> terms of the form (weight × input):</p>
+  <div class="math">Var(<i>z</i><sub>next</sub>) = <i>n</i><sub>in</sub> · Var(<i>w</i>) · E[<i>h</i><sup>2</sup>] = <i>n</i><sub>in</sub> · Var(<i>w</i>) · Var(<i>z</i>) / 2</div>
+  <dl class="where">
+    <div><dt><i>z</i>, <i>z</i><sub>next</sub></dt><dd>the weighted sums (pre-activations) of this layer and of the next layer</dd></div>
+    <div><dt><i>W</i>, <i>w</i></dt><dd>the next layer's weight matrix and one of its entries: independent, average 0, variance Var(<i>w</i>)</dd></div>
+    <div><dt><i>n</i><sub>in</sub></dt><dd>the number of inputs to each neuron (the fan-in)</dd></div>
+    <div><dt>Var, E</dt><dd>variance (spread) and expected value (average)</dd></div>
+    <div><dt>/ 2</dt><dd>ReLU zeroes the negative half of a symmetric input, halving E[<i>h</i><sup>2</sup>]</dd></div>
+  </dl>
+  <p>For independent, zero-mean <i>w</i> and <i>x</i>, Var(<i>wx</i>) = Var(<i>w</i>) · E[<i>x</i><sup>2</sup>], and the variances of independent terms add. Setting Var(<i>z</i><sub>next</sub>) = Var(<i>z</i>) gives 1 = <i>n</i><sub>in</sub> · Var(<i>w</i>) / 2, so Var(<i>w</i>) = 2/<i>n</i><sub>in</sub>. Without the ReLU halving you get 1/<i>n</i><sub>in</sub>. These are the two standard rules:</p>
+  <div class="math left">He / Kaiming (ReLU):&nbsp; Var(<i>W</i>) = 2 / <i>n</i><sub>in</sub><br>Xavier / Glorot (tanh, sigmoid):&nbsp; Var(<i>W</i>) = 1 / <i>n</i><sub>in</sub>&nbsp; or&nbsp; 2 / (<i>n</i><sub>in</sub> + <i>n</i><sub>out</sub>)</div>
+  <dl class="where">
+    <div><dt><i>n</i><sub>in</sub>, <i>n</i><sub>out</sub></dt><dd>fan-in and fan-out; the 2/(<i>n</i><sub>in</sub> + <i>n</i><sub>out</sub>) version balances the forward signal and the backward gradient</dd></div>
+  </dl>
+  <p>With <i>n</i><sub>in</sub> = 256: He gives variance 2/256 ≈ 0.0078, standard deviation ≈ 0.088. Xavier gives 1/256, standard deviation 1/16 = 0.0625. Small numbers, shrinking as layers get wider.</p>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>Clipping cannot fix vanishing gradients: you cannot clip something that is already tiny. And the "2" in He init exists only because ReLU throws away half the signal.</p>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">07</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>Backprop = chain rule applied backwards, reusing stored forward values. Gradients from several paths add.</li>
+      <li>Each backward step: gradient in = gradient out × local slope. A weight's gradient = error at its neuron × its input.</li>
+      <li>Reverse-mode autodiff gives every weight's gradient for about the cost of one extra forward pass.</li>
+      <li>Deep gradients are products of per-layer factors: below 1 they vanish, above 1 they explode.</li>
+      <li>Never start with equal weights. He (2/<i>n</i><sub>in</sub>) for ReLU, Xavier (1/<i>n</i><sub>in</sub>) for tanh/sigmoid.</li>
+      <li>Clipping fixes exploding only; ReLU, good init, BatchNorm and skip connections fight vanishing.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ 08 GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">08</span>Go deeper</h2>
+  <p>A full training step done by hand, the vanishing and exploding story in numbers, every formula in one place, and the traps people fall into.</p>
+
+  <!-- 1. Worked examples -->
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" id="ws1" role="group" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: one full training step on a tiny network</h4>
+      <p>Input <span class="m"><i>x</i> = 2</span>, target <span class="m"><i>y</i> = 1</span>. Model <span class="m"><i>z</i> = <i>w</i><sub>1</sub><i>x</i></span>, <span class="m"><i>h</i> = ReLU(<i>z</i>)</span>, <span class="m"><i>ŷ</i> = <i>w</i><sub>2</sub><i>h</i></span>. Loss <span class="m"><i>J</i> = ½(<i>ŷ</i> − <i>y</i>)<sup>2</sup></span>. Start <span class="m"><i>w</i><sub>1</sub> = 0.5</span>, <span class="m"><i>w</i><sub>2</sub> = 3</span>, learning rate <span class="m"><i>η</i> = 0.01</span>.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="The computation graph x, z, h, y-hat, J in a row with the weights w1 and w2 below. Forward values appear above each node in blue; gradients appear below in violet as the backward pass reaches them. The node being worked on is highlighted."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Forward: <i>z</i> = 0.5 × 2 = 1, &nbsp;<i>h</i> = ReLU(1) = 1.</div>
+          <p class="step-why">We ran the first two boxes and stored their outputs. The backward pass will need them.</p></li>
+        <li><div class="step-work"><i>ŷ</i> = 3 × 1 = 3, &nbsp;<i>J</i> = ½(3 − 1)<sup>2</sup> = 2.</div>
+          <p class="step-why">The guess is 3 but the answer is 1, so the loss is 2. The forward pass is done.</p></li>
+        <li><div class="step-work">∂<i>J</i>/∂<i>ŷ</i> = <i>ŷ</i> − <i>y</i> = 2. &nbsp;∂<i>J</i>/∂<i>w</i><sub>2</sub> = 2 × <i>h</i> = 2 × 1 = 2.</div>
+          <p class="step-why">Backward starts at the loss. <i>w</i><sub>2</sub>'s gradient is "blame at its output × the input that fed it".</p></li>
+        <li><div class="step-work">∂<i>J</i>/∂<i>h</i> = 2 × <i>w</i><sub>2</sub> = 2 × 3 = 6.</div>
+          <p class="step-why">Blame passes back through the multiply by the other factor, <i>w</i><sub>2</sub>. Because <i>w</i><sub>2</sub> is 3, the blame triples.</p></li>
+        <li><div class="step-work">∂<i>J</i>/∂<i>z</i> = 6 × ReLU′(1) = 6 × 1 = 6.</div>
+          <p class="step-why"><i>z</i> was positive, so ReLU's slope is 1 and the blame passes through unchanged. Had <i>z</i> been negative, it would have stopped here at 0.</p></li>
+        <li><div class="step-work">∂<i>J</i>/∂<i>w</i><sub>1</sub> = 6 × <i>x</i> = 6 × 2 = 12.</div>
+          <p class="step-why">Same rule as for <i>w</i><sub>2</sub>: blame at the output (6) times the input that fed the weight (2). Both gradients from one backward sweep.</p></li>
+        <li><div class="step-work">Update: <i>w</i><sub>2</sub> = 3 − 0.01 × 2 = 2.98, &nbsp;<i>w</i><sub>1</sub> = 0.5 − 0.01 × 12 = 0.38.</div>
+          <p class="step-why">Each weight steps against its gradient. <i>w</i><sub>1</sub> had the bigger gradient, so it moved more.</p></li>
+        <li><div class="step-work">New forward: <i>z</i> = 0.76, <i>h</i> = 0.76, <i>ŷ</i> = 2.98 × 0.76 ≈ 2.265, <i>J</i> = ½(1.265)<sup>2</sup> ≈ 0.80.</div>
+          <p class="step-why">One step of backprop plus gradient descent cut the loss from 2 to about 0.80.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" id="ws2" role="group" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: vanishing, exploding and healthy gradients</h4>
+      <p>An error signal of 1.0 at the output travels back three layers. At each layer it is multiplied by one factor (activation slope × weight). In Example 1 that factor was ReLU′ × <i>w</i><sub>2</sub> = 1 × 3 = 3, which is why the blame tripled.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="Gradient size on a log scale against the number of layers travelled back, from 0 to 3. Lines appear for factor 0.1 (falling), factor 3 (rising) and factor 1 (flat)."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">At the output the error signal is 1.0.</div>
+          <p class="step-why">This is where the backward pass starts. Every earlier layer gets this number times a chain of factors.</p></li>
+        <li><div class="step-work">Factor 0.1 per layer: 0.1, 0.01, 0.001.</div>
+          <p class="step-why">Vanishing. Three layers back the gradient is a thousand times smaller, so the first layer barely learns.</p></li>
+        <li><div class="step-work">Factor 3 per layer: 3, 9, 27.</div>
+          <p class="step-why">Exploding. The first layer gets huge updates, the loss jumps about and can become NaN.</p></li>
+        <li><div class="step-work">Factor 1 per layer: 1, 1, 1.</div>
+          <p class="step-why">Healthy. An active ReLU (slope 1) with well-scaled weights keeps the signal steady. That is the goal of good activations and initialisation.</p></li>
+        <li><div class="step-work">Ten sigmoid layers, best case: 0.25<sup>10</sup> ≈ 9.5 × 10<sup>−7</sup>.</div>
+          <p class="step-why">Sigmoid's slope is never above 0.25, so a deep sigmoid network vanishes even before the weights are counted.</p></li>
+        <li><div class="step-work">Clipping: if the gradient norm is 50 and the limit is 1, multiply every gradient by 1/50. New norm 1.</div>
+          <p class="step-why">Clipping shrinks gradients that are too big, so it tames exploding. It cannot grow a tiny gradient, so it does nothing for vanishing.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws3-title">
+    <div class="stepper-head">
+      <h4 id="ws3-title">Example 3: He and Xavier initialisation for 256 inputs</h4>
+      <p>A ReLU layer whose neurons each have <span class="m"><i>n</i><sub>in</sub> = 256</span> inputs.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">He: Var(<i>W</i>) = 2 / <i>n</i><sub>in</sub> = 2 / 256 ≈ 0.0078.</div>
+          <p class="step-why">The variance rule for ReLU layers. The 2 makes up for ReLU zeroing half of its inputs.</p></li>
+        <li><div class="step-work">Standard deviation = √0.0078 ≈ 0.088.</div>
+          <p class="step-why">So each weight is drawn from a bell curve centred at 0 with spread about 0.088: small numbers.</p></li>
+        <li><div class="step-work">Each sum <i>z</i><sub>next</sub> adds 256 terms <i>w</i><sub><i>i</i></sub> · <i>a</i><sub><i>i</i></sub>. So Var(<i>z</i><sub>next</sub>) = 256 × Var(<i>w</i>) × E[<i>a</i><sup>2</sup>].</div>
+          <p class="step-why">Independent terms add their variances. Each term has variance Var(<i>w</i>) · E[<i>a</i><sup>2</sup>], because the weight has mean 0.</p></li>
+        <li><div class="step-work">ReLU zeroes the negative half of a symmetric <i>z</i>, so E[<i>a</i><sup>2</sup>] = Var(<i>z</i>) / 2.</div>
+          <p class="step-why">Half of the values become 0 and the other half keep their size, so the average square halves. This is the "/2" that He makes up for.</p></li>
+        <li><div class="step-work">Check: Var(<i>z</i><sub>next</sub>) = 256 × (2/256) × Var(<i>z</i>) / 2 = Var(<i>z</i>).</div>
+          <p class="step-why">With this choice the spread of the weighted sums is the same in every layer: no shrinking, no growing.</p></li>
+        <li><div class="step-work">Xavier (tanh, sigmoid): Var(<i>W</i>) = 1/256, standard deviation 1/16 = 0.0625.</div>
+          <p class="step-why">Without ReLU's halving there is no 2. Xavier weights are a little smaller than He weights.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <!-- 2. Formula map -->
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Chain rule</h4>
+      <div class="math">d<i>y</i>/d<i>x</i> = (d<i>y</i>/d<i>u</i>) · (d<i>u</i>/d<i>x</i>)<span class="eq-note"><i>y</i> = (3<i>x</i>)<sup>2</sup>: d<i>y</i>/d<i>x</i> = 2<i>u</i> · 3 = 18<i>x</i></span></div>
+      <dl class="where">
+        <div><dt><i>u</i></dt><dd>in-between value: <i>y</i> depends on <i>u</i>, <i>u</i> on <i>x</i></dd></div>
+      </dl>
+      <p class="use-when">you need the slope through a chain of simple steps; if <i>x</i> reaches <i>y</i> by two paths, add the two.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Backward-pass rule for one node</h4>
+      <div class="math">∂<i>J</i>/∂<i>v</i> += ∂<i>J</i>/∂<i>u</i> · ∂<i>u</i>/∂<i>v</i>,&nbsp; starting from ∂<i>J</i>/∂<i>J</i> = 1</div>
+      <dl class="where">
+        <div><dt><i>u</i></dt><dd>a node of the graph</dd></div>
+        <div><dt><i>v</i></dt><dd>one of its inputs</dd></div>
+        <div><dt>+=</dt><dd>add on: a value used twice collects blame from both uses</dd></div>
+      </dl>
+      <p class="use-when">you backprop through any computation graph by hand (Example 1).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Finite differences</h4>
+      <div class="math">(<i>f</i>(<i>x</i> + <i>h</i>) − <i>f</i>(<i>x</i>)) / <i>h</i><span class="eq-note"><i>x</i><sup>2</sup> at 3, <i>h</i> = 0.001: 6.001 (exact 6)</span></div>
+      <dl class="where">
+        <div><dt><i>h</i></dt><dd>a tiny nudge to the input</dd></div>
+      </dl>
+      <p class="use-when">you want to check backprop code on a few parameters; too slow for training.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Backprop through a layer</h4>
+      <div class="math left"><i>z</i><sup>(<i>l</i>)</sup> = <i>W</i><sup>(<i>l</i>)</sup><i>a</i><sup>(<i>l</i>−1)</sup> + <i>b</i><sup>(<i>l</i>)</sup>,&nbsp; <i>a</i><sup>(<i>l</i>)</sup> = <i>f</i>(<i>z</i><sup>(<i>l</i>)</sup>)<br><i>δ</i><sup>(<i>L</i>)</sup> = ∂L/∂<i>a</i><sup>(<i>L</i>)</sup> ⊙ <i>f</i>′(<i>z</i><sup>(<i>L</i>)</sup>)<br><i>δ</i><sup>(<i>l</i>)</sup> = ((<i>W</i><sup>(<i>l</i>+1)</sup>)<sup>T</sup><i>δ</i><sup>(<i>l</i>+1)</sup>) ⊙ <i>f</i>′(<i>z</i><sup>(<i>l</i>)</sup>)<br>∂L/∂<i>W</i><sup>(<i>l</i>)</sup> = <i>δ</i><sup>(<i>l</i>)</sup>(<i>a</i><sup>(<i>l</i>−1)</sup>)<sup>T</sup>,&nbsp; ∂L/∂<i>b</i><sup>(<i>l</i>)</sup> = <i>δ</i><sup>(<i>l</i>)</sup></div>
+      <dl class="where">
+        <div><dt><i>δ</i><sup>(<i>l</i>)</sup></dt><dd>error signal ∂L/∂<i>z</i> at layer <i>l</i></dd></div>
+        <div><dt>⊙</dt><dd>multiply entry by entry</dd></div>
+        <div><dt><i>W</i><sup>T</sup></dt><dd>sends the error back along the same connections</dd></div>
+        <div><dt><i>f</i>′</dt><dd>slope of the activation</dd></div>
+      </dl>
+      <p class="use-when">you implement backprop for a whole dense layer at once, with matrices.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Sigmoid vanishing bound</h4>
+      <div class="math">gradient factor ≤ 0.25<sup><i>n</i></sup><span class="eq-note"><i>n</i> = 10: ≈ 9.5 × 10<sup>−7</sup></span></div>
+      <dl class="where">
+        <div><dt><i>n</i></dt><dd>number of sigmoid layers</dd></div>
+        <div><dt>0.25</dt><dd>sigmoid's largest slope</dd></div>
+      </dl>
+      <p class="use-when">you need to show why deep sigmoid networks stop learning.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Variance through a ReLU layer</h4>
+      <div class="math">Var(<i>z</i><sub>next</sub>) = <i>n</i><sub>in</sub> · Var(<i>w</i>) · Var(<i>z</i>) / 2</div>
+      <dl class="where">
+        <div><dt><i>n</i><sub>in</sub></dt><dd>fan-in: inputs per neuron</dd></div>
+        <div><dt>Var(<i>w</i>)</dt><dd>spread of the random weights</dd></div>
+        <div><dt>/ 2</dt><dd>ReLU zeroes half of a symmetric input</dd></div>
+      </dl>
+      <p class="use-when">you derive an initialisation rule: set the two variances equal.</p>
+    </li>
+    <li class="formula-card">
+      <h4>He and Xavier initialisation</h4>
+      <div class="math left">He (ReLU): Var(<i>W</i>) = 2 / <i>n</i><sub>in</sub><br>Xavier (tanh, sigmoid): 1 / <i>n</i><sub>in</sub> or 2 / (<i>n</i><sub>in</sub> + <i>n</i><sub>out</sub>)</div>
+      <dl class="where">
+        <div><dt><i>n</i><sub>out</sub></dt><dd>fan-out: outputs per neuron</dd></div>
+      </dl>
+      <p class="use-when">you create a new layer and must pick the spread of its random starting weights.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Gradient clipping by norm</h4>
+      <div class="math"><i>g</i> ← <i>g</i> × (max_norm / ‖<i>g</i>‖) if ‖<i>g</i>‖ &gt; max_norm<span class="eq-note">norm 50, max_norm 1: multiply by 1/50</span></div>
+      <dl class="where">
+        <div><dt><i>g</i></dt><dd>all the gradients, as one long list</dd></div>
+        <div><dt>‖<i>g</i>‖</dt><dd>its length (norm)</dd></div>
+      </dl>
+      <p class="use-when">gradients explode (loss jumps or turns NaN), especially in RNNs.</p>
+    </li>
+  </ul>
+
+  <!-- 3. Common mistakes -->
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Start all weights at zero, training will sort them out"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Zero is a neutral, safe starting point.</p></div>
+        <div class="mistake-right"><p>Equal weights make every neuron in a layer compute the same thing and get the same gradient, so they stay identical forever. Start with small random weights (He or Xavier).</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Clipping fixes vanishing gradients too"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Clip the gradients and both problems go away.</p></div>
+        <div class="mistake-right"><p>Clipping only shrinks big gradients. A tiny gradient stays tiny. Vanishing needs ReLU, good initialisation, normalisation or skip connections.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk2-svg" role="img" aria-label="Two arrows before and after clipping at length 1. A long arrow of length 50 is cut down to length 1. A tiny arrow of length 0.001 stays tiny."></svg>
+        <figcaption>Clipping cuts the long arrow down to the limit; the tiny one is left as it is.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"A value used twice gets its gradient from one path"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Pick one of the paths from the value to the loss and take its gradient.</p></div>
+        <div class="mistake-right"><p>Add the gradients from every path. In <i>J</i> = cos(sin <i>t</i> + 3<i>t</i>), let <i>u</i><sub>1</sub> = sin <i>t</i>, <i>u</i><sub>2</sub> = 3<i>t</i>, <i>u</i> = <i>u</i><sub>1</sub> + <i>u</i><sub>2</sub>, <i>J</i> = cos <i>u</i>. Both paths carry ∂<i>J</i>/∂<i>u</i> = −sin <i>u</i>. Add them: ∂<i>J</i>/∂<i>t</i> = −sin <i>u</i> · cos <i>t</i> + (−sin <i>u</i>) · 3 = −sin <i>u</i> (cos <i>t</i> + 3).</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Backprop is a different learning algorithm from gradient descent"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Backprop updates the weights.</p></div>
+        <div class="mistake-right"><p>Backprop only computes the gradients. Gradient descent (or Adam, …) then uses them to update the weights. In Example 1, steps 3-6 are backprop, step 7 is the update.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"The forward values can be thrown away once the loss is known"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Only the loss matters after the forward pass.</p></div>
+        <div class="mistake-right"><p>The backward pass reuses them: ∂<i>J</i>/∂<i>w</i><sub>2</sub> needs <i>h</i>, and ReLU′ needs the sign of <i>z</i>. That stored memory is why training uses more memory than prediction.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <!-- 4. Where this leads -->
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="optimizers.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Optimizers: SGD, momentum, RMSProp, Adam</span><span class="lead-why">What to do with the gradients once backprop has computed them.</span></a></li>
+    <li><a class="lead-card" href="regularization-normalization.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Regularization, dropout &amp; normalization</span><span class="lead-why">BatchNorm is one of the main fixes for vanishing and exploding gradients.</span></a></li>
+    <li><a class="lead-card" href="rnn-lstm.html"><span class="lead-kicker">Further on</span><span class="lead-title">RNNs, LSTM &amp; GRU</span><span class="lead-why">Backprop through time: the longest chains of factors, and how the LSTM keeps them near 1.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="loss-functions.html"><small>← Previous</small><span class="title">Loss functions</span></a>
+  <a class="next" href="optimizers.html"><small>Next →</small><span class="title">Optimizers: SGD, momentum, RMSProp, Adam</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ================= VIZ 1: computation graph ================= */
+  var X = 2, Y = 1, ETA = 0.01;
+  var s1 = { w1: 0.5, w2: 3, f: 0, b: 0, n: 0, prevJ: null, msg: '' };
+  function fw() {
+    var z = s1.w1 * X, h = Math.max(0, z), yh = s1.w2 * h, J = 0.5 * (yh - Y) * (yh - Y);
+    var dy = yh - Y, dw2 = dy * h, dh = dy * s1.w2, rp = z > 0 ? 1 : 0, dz = dh * rp, dw1 = dz * X;
+    return { z: z, h: h, yh: yh, J: J, dJ: 1, dy: dy, dw2: dw2, dh: dh, rp: rp, dz: dz, dw1: dw1 };
+  }
+  var n4 = function (v) { return V.num(v, 4); };
+
+  var svg = V.$('#v1-svg');
+  V.attr(svg, { viewBox: '0 0 640 270' });
+  var arrow = V.arrowMarker(svg, 'ink2', 7);
+  var NODES = {
+    x: { p: [44, 180], name: 'x' }, z: { p: [184, 180], name: 'z' }, h: { p: [324, 180], name: 'h' },
+    yh: { p: [464, 180], name: 'ŷ' }, J: { p: [596, 180], name: 'J' },
+    w1: { p: [114, 64], name: 'w₁' }, w2: { p: [394, 64], name: 'w₂' }, y: { p: [534, 64], name: 'y' }
+  };
+  var eg = V.svg('g', {}, svg), ng = V.svg('g', {}, svg);
+  function edge(a, b, op) {
+    var A = NODES[a].p, B = NODES[b].p, dx = B[0] - A[0], dy = B[1] - A[1], d = Math.hypot(dx, dy);
+    V.svg('line', { x1: A[0] + dx / d * 24, y1: A[1] + dy / d * 24, x2: B[0] - dx / d * 26, y2: B[1] - dy / d * 26, 'class': 'edge', 'marker-end': arrow }, eg);
+    if (op) V.svg('text', { x: (A[0] + B[0]) / 2, y: A[1] - 10, 'text-anchor': 'middle', 'class': 'lbl-mono', text: op }, eg);
+  }
+  edge('x', 'z', '× w₁'); edge('z', 'h', 'ReLU'); edge('h', 'yh', '× w₂'); edge('yh', 'J', '½(ŷ−y)²');
+  edge('w1', 'z'); edge('w2', 'yh'); edge('y', 'J');
+  Object.keys(NODES).forEach(function (k) {
+    var N = NODES[k], top = N.p[1] < 100;
+    N.c = V.svg('circle', { cx: N.p[0], cy: N.p[1], r: 22, 'class': 'node' }, ng);
+    V.svg('text', { x: N.p[0], y: N.p[1] + 6, 'text-anchor': 'middle', 'class': 'lbl-math', text: N.name }, ng);
+    var tx = top ? N.p[0] + 30 : N.p[0], ta = top ? 'start' : 'middle';
+    N.v = V.svg('text', { x: tx, y: top ? N.p[1] - 4 : N.p[1] + 44, 'text-anchor': ta, 'class': 'lbl-mono f-blue' }, ng);
+    N.g = V.svg('text', { x: tx, y: top ? N.p[1] + 14 : N.p[1] + 62, 'text-anchor': ta, 'class': 'lbl-mono f-violet' }, ng);
+  });
+
+  var FWD = [
+    function (r) { return ['z', 'z = w₁ · x = ' + n4(s1.w1) + ' × 2 = ' + n4(r.z)]; },
+    function (r) { return ['h', 'h = ReLU(z) = max(0, ' + n4(r.z) + ') = ' + n4(r.h)]; },
+    function (r) { return ['yh', 'ŷ = w₂ · h = ' + n4(s1.w2) + ' × ' + n4(r.h) + ' = ' + n4(r.yh)]; },
+    function (r) { return ['J', 'J = ½(ŷ − y)² = ½(' + n4(r.yh) + ' − 1)² = ' + n4(r.J)]; }
+  ];
+  var BWD = [
+    function (r) { return ['J', 'Start the backward pass: ∂J/∂J = 1']; },
+    function (r) { return ['yh', '∂J/∂ŷ = ŷ − y = ' + n4(r.yh) + ' − 1 = ' + n4(r.dy)]; },
+    function (r) { return ['w2', '∂J/∂w₂ = ∂J/∂ŷ · h = ' + n4(r.dy) + ' × ' + n4(r.h) + ' = ' + n4(r.dw2)]; },
+    function (r) { return ['h', '∂J/∂h = ∂J/∂ŷ · w₂ = ' + n4(r.dy) + ' × ' + n4(s1.w2) + ' = ' + n4(r.dh)]; },
+    function (r) { return ['z', '∂J/∂z = ∂J/∂h · ReLU′(z) = ' + n4(r.dh) + ' × ' + r.rp + ' = ' + n4(r.dz) + (r.rp ? '' : '   (z ≤ 0, so the slope is 0)')]; },
+    function (r) { return ['w1', '∂J/∂w₁ = ∂J/∂z · x = ' + n4(r.dz) + ' × 2 = ' + n4(r.dw1)]; }
+  ];
+  var GKEY = { J: 'dJ', yh: 'dy', w2: 'dw2', h: 'dh', z: 'dz', w1: 'dw1' };
+  var GORDER = ['J', 'yh', 'w2', 'h', 'z', 'w1'];
+
+  function draw1(focus) {
+    var r = fw();
+    var shownV = { x: true, w1: true, w2: true, y: true, z: s1.f >= 1, h: s1.f >= 2, yh: s1.f >= 3, J: s1.f >= 4 };
+    var val = { x: X, w1: s1.w1, w2: s1.w2, y: Y, z: r.z, h: r.h, yh: r.yh, J: r.J };
+    Object.keys(NODES).forEach(function (k) {
+      var N = NODES[k];
+      N.c.setAttribute('class', k === focus ? 'node focal' : (k === 'x' || k === 'y' || k === 'w1' || k === 'w2' ? 'node soft' : 'node'));
+      V.text(N.v, shownV[k] ? '= ' + n4(val[k]) : '');
+      var gi = GORDER.indexOf(k);
+      V.text(N.g, gi >= 0 && s1.b > gi ? 'grad ' + n4(r[GKEY[k]]) : '');
+    });
+    V.text('#v1-J', s1.f >= 4 ? n4(r.J) : '—');
+    var LG = s1.lastG;
+    V.text('#v1-g1', s1.b >= 6 ? n4(r.dw1) : (LG ? n4(LG[0]) + ' (before update)' : '—'));
+    V.text('#v1-g2', s1.b >= 3 ? n4(r.dw2) : (LG ? n4(LG[1]) + ' (before update)' : '—'));
+    V.text('#v1-n', s1.n);
+    V.text('#v1-explain', s1.msg);
+    V.$('#v1-bwd').disabled = s1.f < 4 || s1.b >= 6;
+    V.$('#v1-fwd').disabled = s1.f >= 4;
+    var el = V.$('#v1-verdict'), cls = '', msg = '';
+    if ((s1.b >= 6 || s1.n > 0) && r.dw1 === 0 && r.dw2 === 0 && r.J > 0) { msg = 'Both gradients are 0 although the loss is ' + n4(r.J) + '. The ReLU is dead (z ≤ 0): no blame can pass through it, and h = 0 also kills w₂\'s gradient.'; cls = 'bad'; }
+    else if (s1.prevJ !== null && s1.f >= 4) { msg = 'After ' + s1.n + ' update' + (s1.n > 1 ? 's' : '') + ' the loss went from ' + n4(s1.prevJ) + ' to ' + n4(r.J) + '.'; cls = r.J < s1.prevJ ? 'good' : 'bad'; }
+    else if (s1.b >= 6) msg = 'Backward pass complete. Every weight now knows which way to move. Press Update weights.';
+    else if (s1.f >= 4) msg = 'Forward pass complete. Every value is stored for the backward pass.';
+    else msg = 'Forward pass: ' + s1.f + ' of 4 steps.';
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  function fStep() { if (s1.f >= 4) return; var o = FWD[s1.f](fw()); s1.f++; s1.msg = o[1]; draw1(o[0]); }
+  function bStep() { if (s1.f < 4 || s1.b >= 6) return; if (s1.b === 0) s1.lastG = null; var o = BWD[s1.b](fw()); s1.b++; s1.msg = o[1]; draw1(o[0]); }
+  var w1S = V.bindSlider('#v1-w1', { out: '#v1-w1-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s1.w1 = v; clearRun(); } });
+  var w2S = V.bindSlider('#v1-w2', { out: '#v1-w2-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s1.w2 = v; clearRun(); } });
+  function clearRun() { s1.lastG = null; s1.f = 0; s1.b = 0; s1.n = 0; s1.prevJ = null; s1.msg = 'Press Forward to start.'; draw1(); }
+  function update() {
+    while (s1.f < 4) fStep();
+    while (s1.b < 6) bStep();
+    var r = fw();
+    if (s1.prevJ === null) s1.prevJ = r.J;
+    var nw1 = s1.w1 - ETA * r.dw1, nw2 = s1.w2 - ETA * r.dw2;
+    s1.msg = 'w₂ ← ' + n4(s1.w2) + ' − 0.01 × ' + n4(r.dw2) + ' = ' + n4(nw2) + ';  w₁ ← ' + n4(s1.w1) + ' − 0.01 × ' + n4(r.dw1) + ' = ' + n4(nw1);
+    s1.lastG = [r.dw1, r.dw2];
+    s1.w1 = nw1; s1.w2 = nw2;
+    w1S.set(V.clamp(nw1, -1, 1), true); w2S.set(V.clamp(nw2, -4, 4), true);
+    V.text('#v1-w1-out', V.fmt(nw1, 4)); V.text('#v1-w2-out', V.fmt(nw2, 4));
+    s1.n++; s1.f = 4; s1.b = 0;
+    draw1('J');
+  }
+  V.$('#v1-fwd').addEventListener('click', fStep);
+  V.$('#v1-bwd').addEventListener('click', bStep);
+  V.$('#v1-upd').addEventListener('click', update);
+  function setW(a, b) { s1.w1 = a; s1.w2 = b; w1S.set(a, true); w2S.set(b, true); clearRun(); }
+  V.$('#v1-reset').addEventListener('click', function () { setW(0.5, 3); });
+  var TRY1 = { base: [0.5, 3], many: [0.5, 3], dead: [-0.5, 3] };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var t = TRY1[b.getAttribute('data-try')];
+      setW(t[0], t[1]);
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  clearRun();
+
+  /* ================= VIZ 2: gradient through depth ================= */
+  var WIDTH = 32, TRIALS = 8;
+  var ACT = {
+    sigmoid: [V.sigmoid, function (z) { var s = V.sigmoid(z); return s * (1 - s); }],
+    tanh: [Math.tanh, function (z) { var t = Math.tanh(z); return 1 - t * t; }],
+    relu: [function (z) { return z > 0 ? z : 0; }, function (z) { return z > 0 ? 1 : 0; }]
+  };
+  var VARS = { small: 0.0001, xavier: 1 / WIDTH, he: 2 / WIDTH, large: 9 / WIDTH };
+  function simulate(act, init, L) {
+    var f = ACT[act][0], df = ACT[act][1], sd = Math.sqrt(VARS[init]);
+    var sq = []; for (var l = 0; l < L; l++) sq.push(0);
+    for (var t = 0; t < TRIALS; t++) {
+      var r = V.rng(100 + t), n = WIDTH, i, j, l2;
+      var a = []; for (i = 0; i < n; i++) a.push(V.gauss(r));
+      var Ws = [], zs = [];
+      for (l2 = 0; l2 < L; l2++) {
+        var W = [];
+        for (i = 0; i < n; i++) { var row = []; for (j = 0; j < n; j++) row.push(V.gauss(r) * sd); W.push(row); }
+        Ws.push(W);
+        var z = W.map(function (row) { var s = 0; for (var k = 0; k < n; k++) s += row[k] * a[k]; return s; });
+        zs.push(z); a = z.map(f);
+      }
+      var g = []; for (i = 0; i < n; i++) g.push(V.gauss(r));
+      for (l2 = L - 1; l2 >= 0; l2--) {
+        var d = g.map(function (gi, ii) { return gi * df(zs[l2][ii]); });
+        var s2 = 0; d.forEach(function (v) { s2 += v * v; }); sq[l2] += s2;
+        var W2 = Ws[l2]; g = [];
+        for (j = 0; j < n; j++) { var s = 0; for (i = 0; i < n; i++) s += W2[i][j] * d[i]; g.push(s); }
+      }
+    }
+    var last = sq[L - 1];
+    return sq.map(function (v) { return last > 0 ? Math.sqrt(v / last) : 0; });
+  }
+
+  var svg2 = V.$('#v2-svg');
+  var P2 = V.plot(svg2, { w: 640, h: 320, m: { t: 20, r: 16, b: 40, l: 56 }, x: [0, 30], y: [-16, 8] });
+  var axG = P2.layer('axes', true), barG = P2.layer('bars'), refG = P2.layer('ref', true);
+  (function () {
+    for (var e = -16; e <= 8; e += 2) {
+      var y = P2.ys(e);
+      V.svg('line', { x1: P2.x0, x2: P2.x1, y1: y, y2: y, 'class': e === 0 ? 'ax' : 'grid' }, axG);
+      if (e % 4 === 0) V.svg('text', { x: P2.x0 - 6, y: y + 4, 'text-anchor': 'end', 'class': 'tick', text: e === 0 ? '1' : '10' + V.supText(e) }, axG);
+    }
+    V.svg('line', { x1: P2.x0, x2: P2.x0, y1: P2.y1, y2: P2.y0, 'class': 'ax' }, axG);
+    V.svg('text', { x: P2.x1, y: P2.y0 + 32, 'text-anchor': 'end', 'class': 'lbl-muted', text: 'layer (1 = closest to the input)' }, axG);
+    V.svg('text', { x: P2.x0 + 4, y: P2.y1 - 6, 'class': 'lbl-muted', text: 'gradient size (log scale)' }, axG);
+  })();
+  var s2 = { act: 'sigmoid', init: 'xavier', L: 10 };
+  function draw2() {
+    var L = s2.L, norms = simulate(s2.act, s2.init, L);
+    var bw = P2.iw / L;
+    V.clear(barG); V.clear(refG);
+    norms.forEach(function (v, i) {
+      var e = v > 0 ? Math.log10(v) : -99, ec = V.clamp(e, -16, 8);
+      var x = P2.x0 + i * bw + bw * 0.15, w = bw * 0.7, y0 = P2.ys(0), y = P2.ys(ec);
+      var cls = e < -2 ? 'fs-red s-red' : (e > 2 ? 'fs-red s-red' : 'fs-green s-green');
+      if (i === 0) cls = 'fs-accent s-accent';
+      V.svg('rect', { x: x, y: Math.min(y, y0), width: w, height: Math.max(Math.abs(y - y0), 1), 'class': cls }, barG);
+      if (e < -16 || e > 8) V.svg('text', { x: x + w / 2, y: e < -16 ? P2.y0 - 4 : P2.y1 + 10, 'text-anchor': 'middle', 'class': 'lbl-mono', text: e < -16 ? '↓' : '↑' }, refG);
+      if (L <= 15 || i % 5 === 4 || i === 0) V.svg('text', { x: x + w / 2, y: P2.y0 + 16, 'text-anchor': 'middle', 'class': 'tick', text: String(i + 1) }, refG);
+    });
+    var first = norms[0], fac = Math.pow(first, 1 / (L - 1));
+    V.text('#v2-first', V.num(first, 3));
+    V.text('#v2-fac', V.num(fac, 3));
+    V.text('#v2-var', { small: '0.0001', xavier: '1/32', he: '2/32', large: '9/32' }[s2.init]);
+    var el = V.$('#v2-verdict'), msg, cls;
+    if (first < 1e-2) { msg = 'Vanishing: layer 1 gets ' + V.num(first, 2) + ' of the last layer\'s gradient. Its weights will barely change.'; cls = 'bad'; }
+    else if (first > 1e2) { msg = 'Exploding: layer 1 gets ' + V.num(first, 2) + ' times the last layer\'s gradient. Training would be unstable.'; cls = 'bad'; }
+    else { msg = 'Healthy: every layer gets a gradient of a similar size (layer 1 gets ' + V.num(first, 2) + ' of the last).'; cls = 'good'; }
+    el.className = 'verdict ' + cls;
+    V.text(el, msg);
+  }
+  var actR = V.bindRadios('v2-act', function (v) { s2.act = v; draw2(); });
+  var initR = V.bindRadios('v2-init', function (v) { s2.init = v; draw2(); });
+  var LS = V.bindSlider('#v2-L', { out: '#v2-L-out', fmt: function (v) { return String(v); }, onInput: function (v) { s2.L = v; draw2(); } });
+  var TRY2 = { sig: ['sigmoid', 'xavier', 20], he: ['relu', 'he', 20], relux: ['relu', 'xavier', 20], boom: ['relu', 'large', 20], tiny: ['tanh', 'small', 10] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var t = TRY2[b.getAttribute('data-try2')];
+      actR.set(t[0], true); initR.set(t[1], true); LS.set(t[2], true);
+      s2.act = t[0]; s2.init = t[1]; s2.L = t[2];
+      draw2();
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  s2.L = LS.get();
+  draw2();
+})();
+/* ================= GO DEEPER: worked-example steppers and mistake pictures ================= */
+(function () {
+  'use strict';
+
+  /* ---- Example 1: one training step on x -> z -> h -> y-hat -> J ---- */
+  var X = 2, T = 1, ETA = 0.01;
+  function forward(w1, w2) { var z = w1 * X, h = Math.max(0, z), yh = w2 * h; return { x: X, z: z, h: h, yh: yh, J: 0.5 * (yh - T) * (yh - T) }; }
+  var W0 = [0.5, 3], F0 = forward(W0[0], W0[1]);
+  var g = {}; g.yh = F0.yh - T; g.w2 = g.yh * F0.h; g.h = g.yh * W0[1]; g.z = g.h * (F0.z > 0 ? 1 : 0); g.w1 = g.z * X;
+  var W1 = [W0[0] - ETA * g.w1, W0[1] - ETA * g.w2], F1 = forward(W1[0], W1[1]);
+  var NODES = [{ k: 'x', t: 'x', x: 30 }, { k: 'z', t: 'z', x: 95 }, { k: 'h', t: 'h', x: 160 }, { k: 'yh', t: 'ŷ', x: 225 }, { k: 'J', t: 'J', x: 290 }];
+  var WN = [{ k: 'w1', t: 'w₁', x: 62 }, { k: 'w2', t: 'w₂', x: 192 }];
+  // per step: forward nodes shown, gradients shown, focus node, which weights/forward set
+  var STATE_A = [
+    { fwd: ['x', 'z', 'h'], grad: [], focus: 'h' },
+    { fwd: ['x', 'z', 'h', 'yh', 'J'], grad: [], focus: 'J' },
+    { fwd: ['x', 'z', 'h', 'yh', 'J'], grad: ['yh', 'w2'], focus: 'w2' },
+    { fwd: ['x', 'z', 'h', 'yh', 'J'], grad: ['yh', 'w2', 'h'], focus: 'h' },
+    { fwd: ['x', 'z', 'h', 'yh', 'J'], grad: ['yh', 'w2', 'h', 'z'], focus: 'z' },
+    { fwd: ['x', 'z', 'h', 'yh', 'J'], grad: ['yh', 'w2', 'h', 'z', 'w1'], focus: 'w1' },
+    { fwd: ['x', 'z', 'h', 'yh', 'J'], grad: ['yh', 'w2', 'h', 'z', 'w1'], focus: 'w1', newW: true },
+    { fwd: ['x', 'z', 'h', 'yh', 'J'], grad: [], focus: 'J', newW: true, newF: true }
+  ];
+  var svgA = V.$('#ws1-svg');
+  V.attr(svgA, { viewBox: '0 54 320 172' });
+  var arrow = V.arrowMarker(svgA, 'ink2');
+  NODES.forEach(function (n, i) {
+    if (i < NODES.length - 1) V.svg('line', { x1: n.x + 16, y1: 100, x2: NODES[i + 1].x - 18, y2: 100, 'class': 'edge', 'marker-end': arrow }, svgA);
+  });
+  WN.forEach(function (n) { V.svg('line', { x1: n.x, y1: 160, x2: n.x + 10, y2: 108, 'class': 'edge', 'marker-end': arrow }, svgA); });
+  V.svg('text', { x: 316, y: 220, 'text-anchor': 'end', 'class': 'lbl-sm', text: 'blue: forward value, violet: gradient' }, svgA);
+  var dyn = V.svg('g', {}, svgA);
+  function drawA(i) {
+    var st = STATE_A[i], F = st.newF ? F1 : F0, W = st.newW ? W1 : W0;
+    V.clear(dyn);
+    NODES.forEach(function (n) {
+      V.svg('circle', { cx: n.x, cy: 100, r: 15, 'class': 'node' + (st.focus === n.k ? ' focal' : '') }, dyn);
+      V.svg('text', { x: n.x, y: 105, 'text-anchor': 'middle', 'class': 'lbl-math', text: n.t }, dyn);
+      if (st.fwd.indexOf(n.k) >= 0) V.svg('text', { x: n.x, y: 74, 'text-anchor': 'middle', 'class': 'lbl-mono f-blue', text: V.num(F[n.k], 4) }, dyn);
+      if (st.grad.indexOf(n.k) >= 0) V.svg('text', { x: n.x, y: 134, 'text-anchor': 'middle', 'class': 'lbl-mono f-violet', text: V.num(g[n.k], 3) }, dyn);
+    });
+    WN.forEach(function (n, j) {
+      V.svg('rect', { x: n.x - 26, y: 162, width: 52, height: 24, rx: 4, 'class': 'node' + (st.focus === n.k ? ' focal' : '') }, dyn);
+      V.svg('text', { x: n.x, y: 179, 'text-anchor': 'middle', 'class': 'lbl-sm', text: n.t + ' = ' + V.num(W[j], 3) }, dyn);
+      if (st.grad.indexOf(n.k) >= 0) V.svg('text', { x: n.x, y: 202, 'text-anchor': 'middle', 'class': 'lbl-mono f-violet', text: 'grad ' + V.num(g[n.k], 3) }, dyn);
+    });
+    V.text('#ws1-cap', (st.newF ? 'after the update: ' : '') + 'loss J = ' + V.fmt(F.J, 2) + (st.newW ? ', w₁ = ' + V.num(W[0], 3) + ', w₂ = ' + V.num(W[1], 3) : ''));
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Example 2: gradient size layer by layer (log scale) ---- */
+  var LINES = [{ f: 0.1, cls: 's-blue', name: '× 0.1' }, { f: 3, cls: 's-red', name: '× 3' }, { f: 1, cls: 's-green', name: '× 1' }];
+  var svgB = V.$('#ws2-svg');
+  var PB = V.plot(svgB, { w: 320, h: 230, m: { t: 18, r: 40, b: 34, l: 44 }, x: [0, 3], y: [-3.3, 1.6] });
+  V.axes(PB.layer('axes', true), PB.xs, PB.ys, { xTicks: 3, yTicks: 5, xLabel: 'layers back', yLabel: 'gradient', fmtY: function (v) { return Number.isInteger(v) ? V.num(Math.pow(10, v), 3) : ''; } });
+  var linesG = PB.layer('lines', true);
+  var SHOW = [0, 1, 2, 3, 3, 3];
+  function drawB(i) {
+    V.clear(linesG);
+    V.svg('circle', { cx: PB.xs(0), cy: PB.ys(0), r: 6, 'class': 'f-accent' }, linesG);
+    for (var k = 0; k < SHOW[i]; k++) {
+      var L = LINES[k], pts = [0, 1, 2, 3].map(function (n) { return [PB.xs(n), PB.ys(Math.log10(Math.pow(L.f, n)))]; });
+      V.svg('path', { 'class': 'curve ' + L.cls, d: V.path(pts) }, linesG);
+      pts.slice(1).forEach(function (p) { V.svg('circle', { cx: p[0], cy: p[1], r: 3.5, 'class': L.cls.replace('s-', 'f-') }, linesG); });
+      V.svg('text', { x: pts[3][0] + 6, y: pts[3][1] + 4, 'class': 'lbl-sm', text: L.name }, linesG);
+    }
+    var cap = ['error 1.0 at the output', 'factor 0.1: 0.1, 0.01, 0.001', 'factor 3: 3, 9, 27', 'factor 1: 1, 1, 1',
+      '10 sigmoid layers: at most ' + V.num(Math.pow(0.25, 10), 2), 'clipped: 50 × (1/50) = 1'];
+    V.text('#ws2-cap', cap[i]);
+  }
+  V.stepper('#ws2', { onStep: drawB });
+
+  /* ---- Mistake picture 2: clipping big vs tiny ---- */
+  var svgM = V.$('#mk2-svg');
+  V.attr(svgM, { viewBox: '0 0 420 150' });
+  var arrM = V.arrowMarker(svgM, 'accent');
+  function arrowRow(y, len, label) { V.svg('line', { x1: 20, y1: y, x2: 20 + len, y2: y, 'class': 'curve s-accent', 'marker-end': arrM }, svgM); V.svg('text', { x: 20, y: y - 10, 'class': 'lbl-sm', text: label }, svgM); }
+  V.svg('text', { x: 20, y: 20, 'class': 'lbl', text: 'before' }, svgM);
+  V.svg('text', { x: 250, y: 20, 'class': 'lbl', text: 'after (limit 1)' }, svgM);
+  arrowRow(60, 180, 'norm 50 (drawn shortened)');
+  arrowRow(120, 6, 'norm 0.001');
+  V.svg('line', { x1: 250, y1: 60, x2: 290, y2: 60, 'class': 'curve s-accent', 'marker-end': arrM }, svgM);
+  V.svg('text', { x: 250, y: 50, 'class': 'lbl-sm', text: 'norm 1' }, svgM);
+  V.svg('line', { x1: 250, y1: 120, x2: 256, y2: 120, 'class': 'curve s-accent', 'marker-end': arrM }, svgM);
+  V.svg('text', { x: 250, y: 110, 'class': 'lbl-sm', text: 'still 0.001' }, svgM);
+})();
+</script>
+</body>
+</html>

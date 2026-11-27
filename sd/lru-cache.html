@@ -1,0 +1,876 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LRU cache · System design</title>
+<meta name="description" content="Design an LRU cache in an LLD round: O(1) with a hash map and doubly linked list, then thread-safe, then TTL, with a complete Python implementation and tests.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">LRU cache</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD foundations 7 of 7</p>
+  <h1>Design an LRU cache</h1>
+  <p class="big-idea">A hash map finds the entry in O(1); a doubly linked list moves or drops it in O(1). <em>Together they make every operation constant time</em>; the rest of the round is locks and expiry.</p>
+  <div class="hero-meta"><span>45-minute LLD round</span><span>Level: mid to senior</span><span>Uses: <a href="concurrency.html">concurrency</a>, <a href="caching.html">caching</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design and implement an LRU cache with O(1) get and put. Then make it thread-safe. Then add a time-to-live per entry.</p>
+    <p class="sd-q-meta">The most common LLD warm-up. The first part is a data-structure question; the second and third are where the level is decided.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know <strong>why</strong> it's a hash map plus a doubly linked list, and can you write the pointer surgery without bugs?</li>
+      <li>Do you see that <strong>get is a write</strong> (it changes recency), so a read-write lock doesn't help, and how you'd scale past one lock?</li>
+      <li>Can you add TTL with an <strong>injectable clock</strong>, lazy expiry and tests that don't sleep?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute LLD round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:4"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-4</span></a></li>
+    <li style="--m:3"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">4-7</span></a></li>
+    <li style="--m:5"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">7-12</span></a></li>
+    <li style="--m:2"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">12-14</span></a></li>
+    <li style="--m:16"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">14-30</span></a></li>
+    <li style="--m:8"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Concurrency</span><span class="tb-min">30-38</span></a></li>
+    <li style="--m:4"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Scope: the API and the three versions</h2><span class="phase-time">min 0-4</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Before I code, let me pin down the API and what "full" means, because those change the data structure.</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> <code>get(key)</code> returns the value or a default, and marks the key most recently used.</li>
+        <li><b>F2</b> <code>put(key, value)</code> inserts or updates; when the cache is full, it evicts the <strong>least recently used</strong> entry.</li>
+        <li><b>F3</b> <code>delete(key)</code>, and a callback on eviction so callers can close resources or count evictions.</li>
+        <li><b>F4</b> Optional TTL per entry, with a default TTL for the cache; expired entries behave as missing.</li>
+        <li><b>N1</b> <code>get</code>, <code>put</code> and <code>delete</code> in <strong>O(1)</strong> average time.</li>
+        <li><b>N2</b> Safe under many threads; a single process, in memory.</li>
+        <li class="out"><b>—</b> Out of scope: persistence, distribution across machines, size in bytes (I'll say how to add it), LFU.</li>
+      </ul>
+      <p>Two questions I ask: "Is capacity a <strong>count of entries</strong> or <strong>bytes</strong>?" I'll assume count. And "Does a <code>put</code> on an existing key count as a use?" I'll assume yes, as most caches do.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-4</span></p>
+      <ul>
+        <li><b>Why say this</b>Announcing the three versions (O(1), thread-safe, TTL) shows you know where the round is going and lets you pace it.</li>
+        <li><b>Draw now</b>The API as four signatures and the requirement list.</li>
+        <li><b>Common mistake</b>Starting to code <code>OrderedDict</code> before agreeing whether that's allowed.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">The core idea: map plus doubly linked list</h2><span class="phase-time">min 4-7</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I need two things in O(1): <strong>find an entry by key</strong>, and <strong>know and change the recency order</strong>. A hash map gives the first. For the second I need a list where I can unlink any entry and move it to the front in O(1), which means a <strong>doubly linked list</strong>: with only a <code>next</code> pointer, unlinking needs the previous node, which is an O(n) walk.</p>
+      <p>So the map stores <code>key → node</code>, and each node sits in the list with the most recent at the front. Two <strong>sentinel</strong> nodes, a dummy head and a dummy tail, mean every real node has a <code>prev</code> and a <code>next</code>, so there are no <code>None</code> checks at the ends.</p>
+      <ul class="script">
+        <li>The node stores its key as well as its value, so when I evict the tail I know which map entry to delete.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 4-7</span></p>
+      <ul>
+        <li><b>Why say this</b>Justifying "doubly" and "key in the node" pre-empts the two questions interviewers always ask.</li>
+        <li><b>Draw now</b>The figure below, and walk get and put through it.</li>
+        <li><b>Seniority signal</b>Mentioning sentinels before writing the code.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="ds" aria-labelledby="ds-title">
+    <p class="sd-fig-title" id="ds-title">Hash map + doubly linked list, capacity 3</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="LRU data structure diagram, scrollable">
+      <svg class="sd-diagram" viewBox="0 0 880 290" role="img" aria-label="Step 1: after putting a, b and c, the list from head to tail is c, b, a, and the map holds a pointer to each node. Step 2: get a unlinks node a and pushes it to the front, so the list is a, c, b. Step 3: put d when full removes the node before the tail, b, from the list and the map, then pushes d to the front, so the list is d, a, c.">
+        <g>
+          <g class="sd-ext" transform="translate(40 50)"><rect width="90" height="52" rx="6"/><text class="sd-t" x="45" y="23">HEAD</text><text class="sd-ts" x="45" y="40">sentinel</text></g>
+          <g class="sd-ext" transform="translate(640 50)"><rect width="90" height="52" rx="6"/><text class="sd-t" x="45" y="23">TAIL</text><text class="sd-ts" x="45" y="40">sentinel</text></g>
+          <path class="sd-arrow both" d="M130 76 H190"/><path class="sd-arrow both" d="M290 76 H340"/><path class="sd-arrow both" d="M440 76 H490"/><path class="sd-arrow both" d="M590 76 H640"/>
+          <text class="sd-ann" x="40" y="34">most recent →</text>
+          <text class="sd-ann" x="560" y="34">← least recent (evict here)</text>
+          <g class="sd-zone" transform="translate(170 150)"><rect width="440" height="100" rx="8"/><text x="10" y="92">dict: key → node (O(1) lookup)</text></g>
+        </g>
+        <g data-only="1">
+          <g class="sd-svc" transform="translate(190 50)"><rect width="100" height="52" rx="6"/><text class="sd-t" x="50" y="23">c</text><text class="sd-ts" x="50" y="40">value 3</text></g>
+          <g class="sd-svc" transform="translate(340 50)"><rect width="100" height="52" rx="6"/><text class="sd-t" x="50" y="23">b</text><text class="sd-ts" x="50" y="40">value 2</text></g>
+          <g class="sd-svc" transform="translate(490 50)"><rect width="100" height="52" rx="6"/><text class="sd-t" x="50" y="23">a</text><text class="sd-ts" x="50" y="40">value 1</text></g>
+          <g class="sd-cache" transform="translate(210 184)"><rect width="60" height="36" rx="6"/><text class="sd-t" x="30" y="23">"c"</text></g>
+          <g class="sd-cache" transform="translate(360 184)"><rect width="60" height="36" rx="6"/><text class="sd-t" x="30" y="23">"b"</text></g>
+          <g class="sd-cache" transform="translate(510 184)"><rect width="60" height="36" rx="6"/><text class="sd-t" x="30" y="23">"a"</text></g>
+          <path class="sd-arrow" d="M240 184 V102"/><path class="sd-arrow" d="M390 184 V102"/><path class="sd-arrow" d="M540 184 V102"/>
+          <text class="sd-ann" x="40" y="276">put(a), put(b), put(c): each new node is pushed right after HEAD.</text>
+        </g>
+        <g data-only="2">
+          <g class="sd-svc focal" transform="translate(190 50)"><rect width="100" height="52" rx="6"/><text class="sd-t" x="50" y="23">a</text><text class="sd-ts" x="50" y="40">value 1</text></g>
+          <g class="sd-svc" transform="translate(340 50)"><rect width="100" height="52" rx="6"/><text class="sd-t" x="50" y="23">c</text><text class="sd-ts" x="50" y="40">value 3</text></g>
+          <g class="sd-svc" transform="translate(490 50)"><rect width="100" height="52" rx="6"/><text class="sd-t" x="50" y="23">b</text><text class="sd-ts" x="50" y="40">value 2</text></g>
+          <g class="sd-cache focal" transform="translate(210 184)"><rect width="60" height="36" rx="6"/><text class="sd-t" x="30" y="23">"a"</text></g>
+          <g class="sd-cache" transform="translate(360 184)"><rect width="60" height="36" rx="6"/><text class="sd-t" x="30" y="23">"c"</text></g>
+          <g class="sd-cache" transform="translate(510 184)"><rect width="60" height="36" rx="6"/><text class="sd-t" x="30" y="23">"b"</text></g>
+          <path class="sd-arrow focal" d="M240 184 V102"/><path class="sd-arrow" d="M390 184 V102"/><path class="sd-arrow" d="M540 184 V102"/>
+          <text class="sd-ann" x="40" y="276">get(a): map finds the node, unlink it (4 pointer writes), push it after HEAD. O(1).</text>
+        </g>
+        <g data-only="3">
+          <g class="sd-svc focal" transform="translate(190 50)"><rect width="100" height="52" rx="6"/><text class="sd-t" x="50" y="23">d</text><text class="sd-ts" x="50" y="40">value 4</text></g>
+          <g class="sd-svc" transform="translate(340 50)"><rect width="100" height="52" rx="6"/><text class="sd-t" x="50" y="23">a</text><text class="sd-ts" x="50" y="40">value 1</text></g>
+          <g class="sd-svc" transform="translate(490 50)"><rect width="100" height="52" rx="6"/><text class="sd-t" x="50" y="23">c</text><text class="sd-ts" x="50" y="40">value 3</text></g>
+          <g class="sd-cache focal" transform="translate(210 184)"><rect width="60" height="36" rx="6"/><text class="sd-t" x="30" y="23">"d"</text></g>
+          <g class="sd-cache" transform="translate(360 184)"><rect width="60" height="36" rx="6"/><text class="sd-t" x="30" y="23">"a"</text></g>
+          <g class="sd-cache" transform="translate(510 184)"><rect width="60" height="36" rx="6"/><text class="sd-t" x="30" y="23">"c"</text></g>
+          <path class="sd-arrow focal" d="M240 184 V102"/><path class="sd-arrow" d="M390 184 V102"/><path class="sd-arrow" d="M540 184 V102"/>
+          <g class="sd-svc fail" transform="translate(760 50)"><rect width="100" height="52" rx="6"/><text class="sd-t" x="50" y="23">b</text><text class="sd-ts" x="50" y="40">evicted</text></g>
+          <path class="sd-arrow bad" d="M730 76 H760"/>
+          <text class="sd-ann" x="40" y="276">put(d) when full: drop TAIL.prev (b) from list and map, call on_evict(b), push d. O(1).</text>
+        </g>
+      </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Three puts"><b>Three puts.</b> Each new node goes right after HEAD; the map points at it.</li>
+      <li data-title="get(a) moves a to the front"><b>Get.</b> Look up the node in the map, unlink it, push it after HEAD. The other nodes don't move.</li>
+      <li data-title="put(d) evicts the tail"><b>Evict.</b> The cache is full, so the node just before TAIL is the least recent. Remove it from both structures, then insert d.</li>
+    </ol>
+  </figure>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Classes, built up in four steps</h2><span class="phase-time">min 7-12</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>I keep the list as its own small class, so the pointer surgery is in one place and the cache reads like the algorithm: "find, move to front, maybe evict". Then I add what the three versions need: the lock, the clock, the stats, and the eviction callback.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">LRU cache: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 400" role="img" aria-label="Class diagram. LRUCache owns a _DoublyLinkedList and a dict of _Node objects; the list links many _Nodes. LRUCache owns CacheStats, calls an injected Clock, and calls an EvictionListener with an EvictionReason enum. ShardedLRUCache owns many LRUCache instances."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Node and list"><b>Node and list.</b> <code>_Node</code> holds key, value, expiry and two pointers. <code>_DoublyLinkedList</code> owns the sentinels and the four O(1) operations.</li>
+      <li data-title="The cache"><b>The cache.</b> LRUCache owns the map and the list, plus one lock. Its public API is just get, put, delete, purge and stats.</li>
+      <li data-title="Clock, stats, eviction"><b>Clock, stats, eviction.</b> The clock is injected so tests control time. Evictions report a reason, and the listener runs outside the lock.</li>
+      <li data-title="Sharding for scale"><b>Sharding.</b> ShardedLRUCache picks one of N caches by key hash, so N locks share the load.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>◆ composition</li><li>→ uses</li><li>⇢ depends on</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>The node and the list are private, with leading underscores: callers should never hold a node, because the cache moves them around. The value types are generic, <code>LRUCache[K, V]</code>, so a type checker catches a cache of sessions being used for user profiles.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 7-12</span></p>
+      <ul>
+        <li><b>Why say this</b>Separating the list from the cache is the SRP move that makes the code easy to read and test.</li>
+        <li><b>Draw now</b>Steps 1 and 2 before coding. Add 3 and 4 when you reach those versions.</li>
+        <li><b>Common mistake</b>A diagram with Cache, CacheManager, CacheFactory and CacheEntryWrapper. Eight boxes, and no managers or factories.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">Few patterns, on purpose</h2><span class="phase-time">min 12-14</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>This is a data-structure question, so I keep patterns to what the requirements ask for:</p>
+      <ul>
+        <li><strong>Observer</strong>: the eviction callback. Closing a connection or writing a metric on eviction doesn't belong inside the cache.</li>
+        <li><strong>Dependency injection</strong> for the clock: <code>time.monotonic</code> in production, a fake in tests. Monotonic, not wall-clock, so an NTP adjustment can't expire everything at once.</li>
+        <li><strong>Strategy</strong>, only if they ask for LFU or FIFO: an <code>EvictionPolicy</code> interface with <code>on_access</code>, <code>on_insert</code> and <code>victim()</code>. I won't build it unprompted.</li>
+      </ul>
+      <ul class="script">
+        <li>No Singleton: two caches with different capacities are a normal thing to want, and tests need fresh ones.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 12-14</span></p>
+      <ul>
+        <li><b>Why say this</b>Restraint scores. The monotonic-clock remark is a small detail that shows production experience.</li>
+        <li><b>If told to skip</b>Go straight to code; mention the clock when you write TTL.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code: the list, the cache, then TTL</h2><span class="phase-time">min 14-30</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>First I mention the short answer, so they know I know it: in Python, <code>OrderedDict</code> is already a hash map with a doubly linked list, and <code>move_to_end</code> and <code>popitem(last=False)</code> are O(1).</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>lru_ordereddict.py · runnable: <code>python3 lru_ordereddict.py</code></figcaption>
+        <pre><code>"""The short version: OrderedDict is a hash map + doubly linked list already.
+
+Run:  python3 lru_ordereddict.py
+"""
+from collections import OrderedDict
+
+
+class LRU:
+    def __init__(self, capacity: int) -&gt; None:
+        self.cap, self.d = capacity, OrderedDict()
+
+    def get(self, key, default=None):
+        if key not in self.d:
+            return default
+        self.d.move_to_end(key)                # O(1): most recent at the end
+        return self.d[key]
+
+    def put(self, key, value) -&gt; None:
+        self.d[key] = value
+        self.d.move_to_end(key)
+        if len(self.d) &gt; self.cap:
+            self.d.popitem(last=False)         # O(1): drop the least recent
+
+
+if __name__ == "__main__":
+    c = LRU(2)
+    c.put("a", 1)
+    c.put("b", 2)
+    c.get("a")
+    c.put("c", 3)
+    assert list(c.d) == ["a", "c"] and c.get("b") is None
+    print("lru_ordereddict: all checks passed")</code></pre>
+      </figure>
+      <p>Then, assuming they want it from scratch, the full version. I write it in this order: the node, the list with its four operations, then <code>get</code> and <code>put</code>, run the demo, and only then add the lock, TTL, stats and listener.</p>
+      <ul class="script">
+        <li>Push-front is four pointer writes: the new node's prev and next, then head.next.prev, then head.next. In that order, so I never lose the old first node.</li>
+      </ul>
+      <p class="core-lead"><strong>Type this first</strong> (57 lines, about 15 minutes). Node, sentinel head and tail, <code>_remove</code>, <code>_add_front</code>, <code>get</code> and <code>put</code> with eviction, and the one lock. This is what "from scratch" asks for first. Version 3 adds <code>expires_at</code> (about 8 lines); the file below is version 4.</p>
+      <figure class="sd-code core" data-lang="python">
+        <figcaption>lru_core.py · version 1, with version 2 (the lock) already in · runnable: <code>python3 lru_core.py</code></figcaption>
+        <pre><code>"""Version 1, from scratch: a dict for O(1) lookup, a doubly linked list for O(1) order."""
+import threading
+
+
+class Node:
+    def __init__(self, key=None, val=None):
+        self.key, self.val = key, val
+        self.prev = self.next = None
+
+
+class LRU:
+    def __init__(self, capacity: int) -&gt; None:
+        self.cap, self.map = capacity, {}
+        self.head, self.tail = Node(), Node()        # sentinels: no None checks anywhere
+        self.head.next, self.tail.prev = self.tail, self.head
+        self.lock = threading.Lock()                 # version 2: get() writes, so one lock
+
+    def _remove(self, n: Node) -&gt; None:
+        n.prev.next, n.next.prev = n.next, n.prev
+
+    def _add_front(self, n: Node) -&gt; None:           # the four pointers, in this order:
+        n.prev, n.next = self.head, self.head.next   # 1, 2: the new node points out
+        self.head.next.prev = n                      # 3: old first points back to it
+        self.head.next = n                           # 4: head points to it, last
+
+    def get(self, key):
+        with self.lock:
+            n = self.map.get(key)
+            if n is None:
+                return None
+            self._remove(n)                          # a read moves the node: it is a write
+            self._add_front(n)
+            return n.val
+
+    def put(self, key, val) -&gt; None:
+        with self.lock:
+            if key in self.map:
+                self._remove(self.map.pop(key))
+            elif len(self.map) &gt;= self.cap:
+                lru = self.tail.prev                 # least recently used sits at the back
+                self._remove(lru)
+                del self.map[lru.key]                # the node keeps its key for this line
+            n = Node(key, val)
+            self.map[key] = n
+            self._add_front(n)
+        # version 3: Node gets expires_at; get() treats an expired node as a miss
+
+
+if __name__ == "__main__":
+    c = LRU(2)
+    c.put("a", 1); c.put("b", 2)
+    assert c.get("a") == 1                           # a is now most recent
+    c.put("c", 3)                                    # evicts b
+    assert c.get("b") is None and c.get("a") == 1 and c.get("c") == 3
+    c.put("a", 10)                                   # update in place
+    assert c.get("a") == 10 and len(c.map) == 2
+    print("version 1 ok")</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="60">
+        <figcaption>lru_cache.py · version 4, full reference (generics, TTL, stats, listener, sharding) · complete and runnable: <code>python3 lru_cache.py</code></figcaption>
+        <pre><code>"""LRU cache: O(1) get/put with a hash map + doubly linked list, thread-safe, with TTL.
+
+Run:  python3 lru_cache.py
+"""
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass
+from enum import Enum
+from typing import Callable, Generic, Hashable, Optional, TypeVar
+
+K = TypeVar("K", bound=Hashable)
+V = TypeVar("V")
+Clock = Callable[[], float]
+
+
+class EvictionReason(Enum):
+    CAPACITY = "capacity"
+    EXPIRED = "expired"
+    EXPLICIT = "explicit"
+
+
+@dataclass(slots=True, eq=False)
+class _Node(Generic[K, V]):
+    key: Optional[K]
+    value: Optional[V]
+    expires_at: float = float("inf")
+    prev: Optional[_Node[K, V]] = None
+    next: Optional[_Node[K, V]] = None
+
+
+class _DoublyLinkedList(Generic[K, V]):
+    """Most recent at the front. Sentinels mean no None checks at the ends."""
+
+    def __init__(self) -&gt; None:
+        self.head: _Node[K, V] = _Node(None, None)
+        self.tail: _Node[K, V] = _Node(None, None)
+        self.head.next, self.tail.prev = self.tail, self.head
+
+    def push_front(self, node: _Node[K, V]) -&gt; None:
+        node.prev, node.next = self.head, self.head.next
+        self.head.next.prev = node
+        self.head.next = node
+
+    def unlink(self, node: _Node[K, V]) -&gt; None:
+        node.prev.next, node.next.prev = node.next, node.prev
+        node.prev = node.next = None
+
+    def move_to_front(self, node: _Node[K, V]) -&gt; None:
+        self.unlink(node)
+        self.push_front(node)
+
+    def last(self) -&gt; Optional[_Node[K, V]]:
+        return None if self.tail.prev is self.head else self.tail.prev
+
+
+@dataclass
+class CacheStats:
+    hits: int = 0
+    misses: int = 0
+    evictions: int = 0
+    expirations: int = 0
+
+    @property
+    def hit_rate(self) -&gt; float:
+        total = self.hits + self.misses
+        return self.hits / total if total else 0.0
+
+
+EvictionListener = Callable[[K, V, EvictionReason], None]
+
+
+class LRUCache(Generic[K, V]):
+    def __init__(self, capacity: int, default_ttl: float | None = None,
+                 clock: Clock = time.monotonic,
+                 on_evict: EvictionListener | None = None) -&gt; None:
+        if capacity &lt;= 0:
+            raise ValueError("capacity must be positive")
+        if default_ttl is not None and default_ttl &lt;= 0:
+            raise ValueError("ttl must be positive")
+        self._cap, self._ttl, self._clock, self._on_evict = capacity, default_ttl, clock, on_evict
+        self._map: dict[K, _Node[K, V]] = {}
+        self._list: _DoublyLinkedList[K, V] = _DoublyLinkedList()
+        self._lock = threading.Lock()   # get() mutates the list, so reads need it too
+        self._stats = CacheStats()
+
+    # ---------- public API ----------
+    def get(self, key: K, default: V | None = None) -&gt; V | None:
+        evicted: list[tuple[K, V, EvictionReason]] = []
+        with self._lock:
+            node = self._map.get(key)
+            if node is not None and node.expires_at &lt;= self._clock():
+                evicted.append(self._remove(node, EvictionReason.EXPIRED))   # lazy expiry
+                node = None
+            if node is None:
+                self._stats.misses += 1
+                result = default
+            else:
+                self._stats.hits += 1
+                self._list.move_to_front(node)
+                result = node.value
+        self._notify(evicted)
+        return result
+
+    def put(self, key: K, value: V, ttl: float | None = None) -&gt; None:
+        ttl = self._ttl if ttl is None else ttl
+        if ttl is not None and ttl &lt;= 0:
+            raise ValueError("ttl must be positive")
+        evicted: list[tuple[K, V, EvictionReason]] = []
+        with self._lock:
+            expires = self._clock() + ttl if ttl is not None else float("inf")
+            node = self._map.get(key)
+            if node is not None:                       # update in place, refresh recency
+                node.value, node.expires_at = value, expires
+                self._list.move_to_front(node)
+            else:
+                if len(self._map) &gt;= self._cap:
+                    lru = self._list.last()
+                    reason = (EvictionReason.EXPIRED if lru.expires_at &lt;= self._clock()
+                              else EvictionReason.CAPACITY)
+                    evicted.append(self._remove(lru, reason))
+                node = _Node(key, value, expires)
+                self._map[key] = node
+                self._list.push_front(node)
+        self._notify(evicted)
+
+    def delete(self, key: K) -&gt; bool:
+        with self._lock:
+            node = self._map.get(key)
+            if node is None:
+                return False
+            evicted = [self._remove(node, EvictionReason.EXPLICIT)]
+        self._notify(evicted)
+        return True
+
+    def purge_expired(self) -&gt; int:
+        """O(n) sweep; call from a background timer if memory matters more than CPU."""
+        with self._lock:
+            now = self._clock()
+            dead = [n for n in self._map.values() if n.expires_at &lt;= now]
+            evicted = [self._remove(n, EvictionReason.EXPIRED) for n in dead]
+        self._notify(evicted)
+        return len(evicted)
+
+    def keys_mru(self) -&gt; list[K]:
+        with self._lock:
+            out, n = [], self._list.head.next
+            while n is not self._list.tail:
+                out.append(n.key)
+                n = n.next
+            return out
+
+    def stats(self) -&gt; CacheStats:
+        with self._lock:
+            s = self._stats
+            return CacheStats(s.hits, s.misses, s.evictions, s.expirations)
+
+    def __len__(self) -&gt; int:
+        with self._lock:
+            return len(self._map)
+
+    # ---------- internals (caller holds the lock) ----------
+    def _remove(self, node: _Node[K, V], reason: EvictionReason) -&gt; tuple[K, V, EvictionReason]:
+        self._list.unlink(node)
+        del self._map[node.key]
+        if reason is EvictionReason.CAPACITY:
+            self._stats.evictions += 1
+        elif reason is EvictionReason.EXPIRED:
+            self._stats.expirations += 1
+        return node.key, node.value, reason
+
+    def _notify(self, evicted: list[tuple[K, V, EvictionReason]]) -&gt; None:
+        if self._on_evict:                             # outside the lock: a slow or
+            for key, value, reason in evicted:         # re-entrant listener cannot block us
+                self._on_evict(key, value, reason)
+
+
+class ShardedLRUCache(Generic[K, V]):
+    """N independent LRUs chosen by hash(key): N times less lock contention,
+    at the cost of approximate (per-shard) recency."""
+
+    def __init__(self, capacity: int, shards: int = 16, **kw) -&gt; None:
+        if not 0 &lt; shards &lt;= capacity:
+            raise ValueError("need 1 &lt;= shards &lt;= capacity")
+        base, extra = divmod(capacity, shards)          # totals exactly `capacity`
+        self._shards = [LRUCache[K, V](base + (i &lt; extra), **kw) for i in range(shards)]
+
+    def _shard(self, key: K) -&gt; LRUCache[K, V]:
+        return self._shards[hash(key) % len(self._shards)]
+
+    def get(self, key: K, default: V | None = None) -&gt; V | None:
+        return self._shard(key).get(key, default)
+
+    def put(self, key: K, value: V, ttl: float | None = None) -&gt; None:
+        self._shard(key).put(key, value, ttl)
+
+    def delete(self, key: K) -&gt; bool:
+        return self._shard(key).delete(key)
+
+    def __len__(self) -&gt; int:
+        return sum(len(s) for s in self._shards)
+
+
+if __name__ == "__main__":
+    # 1. LRU order and O(1) eviction
+    log: list[str] = []
+    c: LRUCache[str, int] = LRUCache(3, on_evict=lambda k, v, r: log.append(f"{k}:{r.value}"))
+    for k, v in [("a", 1), ("b", 2), ("c", 3)]:
+        c.put(k, v)
+    assert c.get("a") == 1                     # a is now most recent
+    c.put("d", 4)                              # evicts b, the least recent
+    assert c.keys_mru() == ["d", "a", "c"] and log == ["b:capacity"]
+    assert c.get("b") is None
+
+    # 2. TTL with an injected clock (no sleeping in tests)
+    now = [100.0]
+    t: LRUCache[str, str] = LRUCache(10, default_ttl=30, clock=lambda: now[0])
+    t.put("session", "s1")
+    t.put("token", "t1", ttl=5)
+    now[0] = 106.0
+    assert t.get("token") is None and t.get("session") == "s1"
+    now[0] = 131.0
+    assert t.purge_expired() == 1 and len(t) == 0
+    assert t.stats().expirations == 2
+
+    # 3. Thread safety: 8 threads, 20,000 mixed ops each, size never above capacity
+    shared: LRUCache[int, int] = LRUCache(100)
+    def worker(seed: int) -&gt; None:
+        for i in range(20_000):
+            k = (seed * 7919 + i) % 300
+            if i % 3:
+                shared.get(k)
+            else:
+                shared.put(k, i)
+    ts = [threading.Thread(target=worker, args=(s,)) for s in range(8)]
+    for th in ts:
+        th.start()
+    for th in ts:
+        th.join()
+    assert len(shared) == 100 == len(shared.keys_mru())   # map and list agree
+    st = shared.stats()
+    gets = 8 * sum(1 for i in range(20_000) if i % 3)
+    assert st.hits + st.misses == gets                 # no lost stat updates
+
+    sharded: ShardedLRUCache[int, int] = ShardedLRUCache(1_000, shards=8)
+    for i in range(5_000):
+        sharded.put(i, i)
+    assert len(sharded) == 1_000 and sharded.get(4_999) == 4_999
+    odd: ShardedLRUCache[int, int] = ShardedLRUCache(1_000, shards=16)   # 1000 = 16 x 62 + 8
+    for i in range(5_000):
+        odd.put(i, i)
+    assert len(odd) == 1_000                           # never more than asked for
+    assert odd.delete(4_999) and odd.get(4_999) is None and not odd.delete(4_999)
+    print("lru_cache: all checks passed")</code></pre>
+      </figure>
+      <p>How TTL works: each node carries <code>expires_at</code>, infinity if it has no TTL. Expiry is <strong>lazy</strong>: <code>get</code> checks the deadline and treats an expired entry as a miss, removing it. Expired entries that are never read again still take space, so <code>purge_expired()</code> sweeps them; a background timer can call it every few seconds. When the cache is full and the least recent entry has already expired, the eviction is counted as an expiry, which keeps the stats honest.</p>
+      <p>Memory (a flex fact: say it only if you can defend it): in CPython each entry costs about 150 bytes on top of the key and value (a 72-byte slotted node, the dict slot and the expiry float; measured with <code>tracemalloc</code> on 100,000 entries of this <code>LRUCache</code>: 148 bytes). So a million entries is about 150 MB of overhead, which is worth saying before someone sets the capacity to 10 million.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 14-30</span></p>
+      <ul>
+        <li><b>Why say this</b>Mentioning OrderedDict first is honest and quick; then building it shows you can.</li>
+        <li><b>Seniority signal</b><code>slots=True</code> on the node, generics, the listener outside the lock, stats copied under the lock.</li>
+        <li><b>Common mistake</b>Forgetting to delete the evicted key from the map, or updating an existing key by inserting a second node.</li>
+        <li><b>If short on time</b>Get, put and the list first, running. TTL is ten more lines.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. CONCURRENCY ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">Thread safety, scaling past one lock, and the next requirement</h2><span class="phase-time">min 30-38</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The shared state is the map and the list, and they must change together. The key point is that <span class="hl">get is a write</span>: it moves a node. So a read-write lock buys nothing, and every operation takes the same plain lock. The critical sections are a few pointer writes, so they're short.</p>
+      <p>Three details in the code:</p>
+      <ul>
+        <li>The <strong>eviction listener runs after the lock is released</strong>. A slow listener doesn't block the cache, and a listener that calls back into the cache can't deadlock it; there's a test for exactly that.</li>
+        <li><code>stats()</code> returns a <strong>copy</strong> made under the lock, so the caller never sees a half-updated set of counters.</li>
+        <li>The 8-thread demo checks the invariant that matters: map size equals list length equals capacity, and no stat update is lost.</li>
+      </ul>
+      <p>When one lock becomes the bottleneck, I have two options:</p>
+      <ul>
+        <li><strong>Sharding</strong>: N independent caches chosen by key hash, each with its own lock, as in <code>ShardedLRUCache</code>. Contention drops by about N times. The cost: recency is per shard, so it's approximately LRU, and one hot shard can evict while others have room. Guava's cache uses segments like this.</li>
+        <li><strong>Buffered reads</strong>: record each read in a small lock-free buffer and replay the recency updates under the lock in batches. That's how Caffeine in Java gets near-lock-free reads. It's also why production caches often use a better policy than strict LRU: Caffeine uses W-TinyLFU, and Redis approximates LRU by sampling 5 keys (<code>maxmemory-samples</code>) and evicting the oldest.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 30-35</span></p>
+      <ul>
+        <li><b>Why say this</b>"Get is a write" is the one insight they're listening for in this phase.</li>
+        <li><b>Seniority signal</b>Naming the trade-off of sharding (approximate recency). Caffeine, W-TinyLFU and Redis's sampled LRU are flex facts: name them only if you can answer one probe on each. The core line stays "get is a write, so one plain lock".</li>
+        <li><b>Common mistake</b>A read-write lock with get under the read lock. That's a data race on the list.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Then the next requirements, and which part changes:</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">New requirement</th><th scope="col">What changes</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">"Capacity in bytes"</th><td>Each node stores its size; <code>put</code> evicts from the tail in a loop until <code>used + size ≤ max</code>; reject single items larger than max</td></tr>
+            <tr><th scope="row">"LFU instead"</th><td>An eviction policy: map of frequency → doubly linked list, plus the current minimum frequency; still O(1)</td></tr>
+            <tr><th scope="row">"Expire without reads"</th><td>A min-heap or timing wheel keyed by <code>expires_at</code>, drained by a background thread; or Redis-style sampling of 20 keys, 10 times a second</td></tr>
+            <tr><th scope="row">"Load on miss"</th><td><code>get_or_load(key, loader)</code> with one in-flight load per key, so a stampede makes one call</td></tr>
+            <tr><th scope="row">"Shared by 50 servers"</th><td>Not this class any more: Redis or Memcached, with consistent hashing across nodes</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+      <ul>
+        <li><b>Why say this</b>Pre-empting extensions turns the last ten minutes into your agenda instead of theirs.</li>
+        <li><b>Seniority signal</b>The O(1) LFU structure and the load-on-miss coalescing.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The edge cases I list: <strong>capacity 1</strong>; <strong>updating an existing key</strong> must not evict anything; <strong>get refreshes recency</strong>; <strong>expiry exactly at the deadline</strong>; rewriting a key <strong>resets its TTL</strong>; a <strong>listener that calls back</strong> into the cache; <strong>bad configuration</strong>; and the size invariant under <strong>concurrent puts</strong>. The fake clock means no test sleeps.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>test_lru_cache.py · <code>python3 -m unittest test_lru_cache</code> (next to lru_cache.py)</figcaption>
+        <pre><code>import threading
+import unittest
+
+from lru_cache import EvictionReason, LRUCache
+
+
+class FakeClock:
+    def __init__(self, t: float = 0.0) -&gt; None:
+        self.t = t
+
+    def __call__(self) -&gt; float:
+        return self.t
+
+
+class LRUCacheTest(unittest.TestCase):
+    def test_get_refreshes_recency_so_the_other_key_is_evicted(self) -&gt; None:
+        c = LRUCache(2)
+        c.put("a", 1)
+        c.put("b", 2)
+        c.get("a")
+        c.put("c", 3)
+        self.assertIsNone(c.get("b"))
+        self.assertEqual(c.keys_mru(), ["c", "a"])
+
+    def test_put_existing_key_updates_without_evicting(self) -&gt; None:
+        c = LRUCache(2)
+        c.put("a", 1)
+        c.put("b", 2)
+        c.put("a", 10)
+        self.assertEqual((len(c), c.get("a"), c.get("b")), (2, 10, 2))
+
+    def test_capacity_one(self) -&gt; None:
+        c = LRUCache(1)
+        c.put("a", 1)
+        c.put("b", 2)
+        self.assertEqual(c.keys_mru(), ["b"])
+
+    def test_expired_entry_is_a_miss_exactly_at_the_deadline(self) -&gt; None:
+        clock = FakeClock()
+        c = LRUCache(4, default_ttl=10, clock=clock)
+        c.put("k", "v")
+        clock.t = 9.999
+        self.assertEqual(c.get("k"), "v")
+        clock.t = 10.0
+        self.assertIsNone(c.get("k"))
+
+    def test_rewrite_resets_ttl(self) -&gt; None:
+        clock = FakeClock()
+        c = LRUCache(4, default_ttl=10, clock=clock)
+        c.put("k", 1)
+        clock.t = 8
+        c.put("k", 2)
+        clock.t = 15
+        self.assertEqual(c.get("k"), 2)
+
+    def test_listener_gets_reason_and_runs_outside_the_lock(self) -&gt; None:
+        seen = []
+        c: LRUCache[str, int] = LRUCache(1, on_evict=lambda k, v, r: (seen.append((k, r)), c.get("x")))
+        c.put("a", 1)
+        c.put("b", 2)                          # listener calls back into the cache: no deadlock
+        self.assertTrue(c.delete("b"))
+        self.assertEqual(seen, [("a", EvictionReason.CAPACITY), ("b", EvictionReason.EXPLICIT)])
+
+    def test_rejects_bad_config(self) -&gt; None:
+        for kwargs in ({"capacity": 0}, {"capacity": 1, "default_ttl": 0}):
+            with self.assertRaises(ValueError):
+                LRUCache(**kwargs)
+
+    def test_concurrent_puts_never_exceed_capacity(self) -&gt; None:
+        c = LRUCache(50)
+        ts = [threading.Thread(target=lambda s=s: [c.put((s, i), i) for i in range(2_000)])
+              for s in range(8)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(len(c), 50)
+        self.assertEqual(len(c.keys_mru()), 50)
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>The deadline-boundary test and the re-entrant listener test are the ones that find real bugs.</li>
+        <li><b>If no time</b>Say the list of cases; it still scores.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>It's a hash map to doubly linked list with sentinels, so get, put and delete are O(1). One lock guards both, because get changes recency; listeners run outside it. TTL is lazy on read plus a purge sweep, with an injected monotonic clock. To scale, I'd shard by key hash and accept approximate LRU.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>Ticks off the three versions you announced at minute 1.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why not a singly linked list or an array?</summary><div class="ans"><p>To unlink a node from a singly linked list I need its predecessor, which is an O(n) walk. An array keeps order but moving an element to the front shifts everything, O(n). A heap of timestamps makes every get O(log n). Only the doubly linked list gives O(1) unlink and push.</p></div></details>
+    <details><summary>How would you implement LFU in O(1)?</summary><div class="ans"><p>A map from key to node, and a map from frequency to a doubly linked list of nodes with that frequency, plus the current minimum frequency. A get moves the node from list f to list f + 1 and bumps the minimum if list f is now empty. Eviction takes the tail of the minimum-frequency list, which breaks ties by recency.</p></div></details>
+    <details><summary>Why is your lock not a read-write lock?</summary><div class="ans"><p>Because a get moves the node to the front, so it writes the list. Under a read lock, two gets could both rewire the same pointers and corrupt the list. If reads must not block each other, I'd buffer the recency updates and apply them in batches, the way Caffeine does.</p></div></details>
+    <details><summary>How does Redis implement LRU eviction?</summary><div class="ans"><p>Approximately. Each key has a 24-bit LRU clock; on eviction Redis samples a few keys, 5 by default with <code>maxmemory-samples</code>, and evicts the least recent among them, using a small pool of candidates across rounds. That avoids a linked list per key and is close to true LRU in practice. Redis also offers LFU policies.</p></div></details>
+    <details><summary>What about expired entries that are never read?</summary><div class="ans"><p>Lazy expiry alone leaks them until capacity eviction reaches them. I add a periodic purge. My version scans in O(n); for big caches I'd keep a min-heap or a hierarchical timing wheel by expiry time, so each purge touches only expired entries.</p></div></details>
+    <details><summary>How do you stop a cache stampede when a hot key expires?</summary><div class="ans"><p>Per-key request coalescing: the first miss loads, others wait on the same future. Add jitter to TTLs so keys written together don't expire together, and optionally refresh hot keys a little before they expire, sometimes called probabilistic early expiration.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"I'll use a list and move the item to the front."</p><p class="yes">"A dict to nodes in a doubly linked list with sentinels: lookup, unlink and push-front are all O(1)."</p></li>
+    <li><p class="no">"Reads don't change anything, so I'll use a read lock for get."</p><p class="yes">"Get moves the node, so it's a write; one lock guards the map and the list together."</p></li>
+    <li><p class="no">"For TTL I'll start a timer thread per key."</p><p class="yes">"Each node stores expires_at from an injected monotonic clock; get expires lazily and a periodic purge sweeps the rest."</p></li>
+    <li><p class="no">"It'll be fast because it's in memory."</p><p class="yes">"About 150 bytes of overhead per entry in CPython, so a million entries costs about 150 MB before keys and values."</p></li>
+    <li><p class="no">"For more throughput I'll add more threads."</p><p class="yes">"Shard into N caches by key hash: N locks, at the cost of per-shard recency."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>A dict maps keys to nodes of a doubly linked list with sentinels, most recent at the front.</li>
+      <li>Get moves the node to the front; put inserts at the front and, when full, removes the node before the tail from both structures.</li>
+      <li>Get is a write, so one lock guards both structures, and eviction listeners run after the lock is released.</li>
+      <li>TTL is an expires_at per node from an injected monotonic clock, expired lazily on read and swept by a purge.</li>
+      <li>To scale, shard by key hash for N locks with approximate LRU, or batch recency updates like Caffeine.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="concurrency.html"><small>← Previous</small><span class="title">Concurrency for LLD</span></a>
+  <a class="next" href="parking-lot.html"><small>Next →</small><span class="title">Design a parking lot</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: node + list
+  var node = box({ x: 20, y: 20, w: 220, name: '_Node[K, V]', stereo: '«slots»', fields: ['key: K', 'value: V', 'expires_at: float', 'prev: _Node', 'next: _Node'], step: 1 });
+  var dll = box({ x: 20, y: 206, w: 220, name: '_DoublyLinkedList', fields: ['head: _Node (sentinel)', 'tail: _Node (sentinel)'], methods: ['+push_front(node)', '+unlink(node)', '+move_to_front(node)', '+last() _Node | None'], step: 1 });
+  SD.relate(svg, dll, node, { kind: 'assoc', from: 'top', to: 'bottom', label: 'links', m2: '*', step: 1 });
+  // Step 2: the cache
+  var c = box({ x: 300, y: 20, w: 300, name: 'LRUCache[K, V]', focal: true, fields: ['-_map: dict[K, _Node]', '-_list: _DoublyLinkedList', '-_lock: threading.Lock', '-_cap, -_ttl, -_clock'], methods: ['+get(key, default) V | None', '+put(key, value, ttl)', '+delete(key) bool', '+purge_expired() int', '+stats() CacheStats'], step: 2 });
+  SD.relate(svg, c, node, { kind: 'compose', from: 'left', ft: 0.2, to: 'right', tt: (c.y + c.h * 0.2 - node.y) / node.h, label: 'map: *', step: 2 });
+  SD.relate(svg, c, dll, { kind: 'compose', from: 'left', ft: 0.8, to: 'right', tt: 0.4, elbow: 'h', step: 2 });
+  // Step 3: clock, stats, eviction
+  var clock = box({ x: 660, y: 20, w: 200, name: 'Clock', stereo: '«callable»', methods: ['+__call__() float'], step: 3 });
+  var lis = box({ x: 660, y: 120, w: 200, name: 'EvictionListener', stereo: '«callable»', methods: ['+(key, value, reason)'], step: 3 });
+  var stats = box({ x: 300, y: 262, w: 190, name: 'CacheStats', fields: ['hits, misses: int', 'evictions: int', 'expirations: int'], methods: ['+hit_rate float'], step: 3 });
+  var reason = box({ x: 510, y: 262, w: 150, name: 'EvictionReason', kind: 'enum', fields: ['CAPACITY', 'EXPIRED', 'EXPLICIT'], step: 3 });
+  SD.relate(svg, c, clock, { kind: 'assoc', from: 'right', ft: (clock.y + clock.h / 2 - c.y) / c.h, to: 'left', step: 3 });
+  SD.relate(svg, c, lis, { kind: 'assoc', from: 'right', ft: (lis.y + lis.h / 2 - c.y) / c.h, to: 'left', label: 'on_evict', step: 3 });
+  SD.relate(svg, c, stats, { kind: 'compose', from: 'bottom', ft: (395 - 300) / 300, to: 'top', tt: 0.5, step: 3 });
+  // Step 4: sharding
+  var sh = box({ x: 690, y: 262, w: 180, name: 'ShardedLRUCache', fields: ['-_shards: list[LRUCache]'], methods: ['+get / +put / +delete'], step: 4 });
+  SD.relate(svg, sh, c, { kind: 'compose', from: 'top', ft: 0.85, to: 'right', tt: 0.92, via: [[843, 236], [640, 236], [640, c.y + c.h * 0.92]], m2: 'N', step: 4 });
+})();
+</script>
+</body>
+</html>

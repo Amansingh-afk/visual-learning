@@ -1,0 +1,1011 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Behavioral patterns · System design</title>
+<meta name="description" content="Strategy, Observer, State, Command, Chain of Responsibility and Template Method: the signal in the prompt, the class shape and runnable Python for each.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Behavioral patterns</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD foundations 5 of 7</p>
+  <h1>Behavioral patterns</h1>
+  <p class="big-idea">Behavioral patterns decide <em>who chooses what happens next</em>: the caller (Strategy), the object's own state (State), a queue of requests (Command), a line of handlers (Chain) or a fixed recipe (Template Method).</p>
+  <div class="hero-meta"><span>Concept question, ≈ 16 min</span><span>Level: mid to senior</span><span>Uses: <a href="solid.html">open/closed</a>, <a href="concurrency.html">locks</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Strategy and State look identical on a class diagram. What's the difference? And when would you reach for Observer, Command, Chain of Responsibility or Template Method?</p>
+    <p class="sd-q-meta">These six cover almost every LLD question: vending machine, parking lot, elevator, logger, editor, ATM. Knowing which one a prompt is asking for is half the round.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Can you separate look-alike patterns by <strong>who decides</strong> and <strong>who knows whom</strong>?</li>
+      <li>Do you hear the <strong>signal in a prompt</strong> ("notify", "undo", "depending on its status", "escalate") and pick the right pattern?</li>
+      <li>Do you handle the <strong>production details</strong>: listener failures, thread safety of transitions, bounded undo history?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Talk time per part, about 16 minutes">
+  <span class="sd-label"><span>Talk time</span><span>≈ 16 min</span></span>
+  <ol>
+    <li style="--m:2"><a href="#p-answer"><span class="tb-n">1</span><span class="tb-name">The answer</span><span class="tb-min">≈2</span></a></li>
+    <li style="--m:10"><a href="#p-how"><span class="tb-n">2</span><span class="tb-name">How each works</span><span class="tb-min">≈10</span></a></li>
+    <li style="--m:2"><a href="#p-use"><span class="tb-n">3</span><span class="tb-name">In a design</span><span class="tb-min">≈2</span></a></li>
+    <li style="--m:2"><a href="#p-compare"><span class="tb-n">4</span><span class="tb-name">Compare</span><span class="tb-min">≈2</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. THE ANSWER ===================== -->
+<section class="phase" id="p-answer" aria-labelledby="h-answer">
+  <div class="phase-head"><span class="phase-tag">1 · The answer</span><h2 id="h-answer">Six patterns, one question each</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Strategy and State have the same shape, but in Strategy the <strong>caller</strong> picks the algorithm and the strategies don't know each other. In State, the <strong>states</strong> pick the next state, so the object changes its own behaviour as it moves through a lifecycle.</li>
+      </ul>
+      <p>And the other four, each with the phrase in a prompt that tells me to use it:</p>
+      <ul class="req">
+        <li><b>St</b> <strong>Strategy</strong>, "different ways to compute": fare rules, parking fees, room selection. Interchangeable algorithms behind one interface.</li>
+        <li><b>Sa</b> <strong>State</strong>, "depending on its status": vending machine, order, ATM, elevator. Each state is a class that allows some actions and refuses the rest.</li>
+        <li><b>Ob</b> <strong>Observer</strong>, "notify", "when X happens also do Y": a subject keeps a list of listeners and calls them on events, without knowing who they are.</li>
+        <li><b>Cm</b> <strong>Command</strong>, "undo", "queue", "replay", "schedule": a request becomes an object with <code>execute</code> and often <code>undo</code>.</li>
+        <li><b>Ch</b> <strong>Chain of Responsibility</strong>, "escalate", "approval levels", "middleware": handlers in a line; each either handles the request or passes it on.</li>
+        <li><b>TM</b> <strong>Template Method</strong>, "same steps, different details": a base class fixes the order of steps and subclasses fill some in.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Answer the direct question first (Strategy vs State), then widen. Interviewers note whether you answered what was asked.</li>
+        <li><b>Draw now</b>A two-column list: signal phrase on the left, pattern on the right.</li>
+        <li><b>Seniority signal</b>"Who decides" as the organising idea, not six memorised definitions.</li>
+        <li><b>If told to skip</b>If they asked only Strategy vs State, stop after about 90 seconds and offer the rest. The six files below are reference for home practice; on the board, one sentence and a five-line skeleton per pattern is enough.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. HOW IT WORKS ===================== -->
+<section class="phase" id="p-how" aria-labelledby="h-how">
+  <div class="phase-head"><span class="phase-tag">2 · How it works</span><h2 id="h-how">Each pattern: shape, code, trade-off</h2><span class="phase-time">≈ 10 min</span></div>
+
+  <figure class="sd-fig" data-stepper id="shapes" aria-labelledby="shapes-title">
+    <p class="sd-fig-title" id="shapes-title">Six behavioral patterns, one view each</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Behavioral pattern class diagrams, scrollable">
+      <svg class="sd-diagram" id="shapes-svg" viewBox="0 0 880 300" role="img" aria-label="Six views. Strategy: FareCalculator holds a FareStrategy, implemented by MeteredFare, FlatFare and SurgeFare, which wraps another strategy. Observer: OrderEvents notifies many OrderListeners, implemented by EmailListener and AnalyticsListener. State: Order delegates to an OrderState, extended by Created, Paid, Shipped, Delivered and Cancelled. Command: Editor keeps undo and redo stacks of Commands; Insert and Delete implement Command and act on a Document. Chain of Responsibility: an Approver holds the next Approver; PolicyCheck and LimitApprover extend it, and at runtime the chain runs policy, team lead, manager, director. Template Method: ReportJob fixes run and declares render and hooks; CsvReport and JsonReport fill them in.">
+        <g id="v-strategy" data-only="1"></g>
+        <g id="v-observer" data-only="2"></g>
+        <g id="v-state" data-only="3"></g>
+        <g id="v-command" data-only="4"></g>
+        <g id="v-chain" data-only="5"></g>
+        <g id="v-template" data-only="6"></g>
+      </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Strategy"><b>Strategy.</b> The calculator holds one FareStrategy and never branches on type. Whoever configures it picks the strategy, and can swap it at runtime.</li>
+      <li data-title="Observer"><b>Observer.</b> The subject knows only the listener interface. Adding a listener changes no existing class.</li>
+      <li data-title="State"><b>State.</b> Same shape as Strategy, but the arrows of control differ: each state object moves the order to the next state.</li>
+      <li data-title="Command"><b>Command.</b> Each edit is an object that can do and undo itself. The editor only keeps two stacks.</li>
+      <li data-title="Chain of Responsibility"><b>Chain.</b> Each approver either decides or hands over to <code>_next</code>. The order is assembled at start-up, not hard-coded.</li>
+      <li data-title="Template Method"><b>Template Method.</b> <code>run()</code> is fixed in the base class; subclasses override the abstract step and any hooks they need.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>→ uses</li><li>△ implements / extends</li><li>◇ holds</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Strategy: the caller picks the algorithm</h3>
+      <p>A fare can be metered, flat for an airport run, or surged. The calculator holds a <code>FareStrategy</code> and calls <code>fare(trip)</code>; there's no <code>if</code> on fare type anywhere. <code>SurgeFare</code> wraps another strategy, so surge applies to any base fare, and it caps the multiplier at 2.5× so a demand spike can't produce an absurd price.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>strategy.py · runnable: <code>python3 strategy.py</code></figcaption>
+        <pre><code>"""Strategy: the caller picks one interchangeable algorithm; the context just uses it.
+
+Run:  python3 strategy.py
+"""
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
+
+
+@dataclass(frozen=True)
+class Trip:
+    km: Decimal
+    minutes: int
+    demand_ratio: Decimal = Decimal("1")     # requests / free drivers in the area
+
+
+class FareStrategy(ABC):
+    @abstractmethod
+    def fare(self, trip: Trip) -&gt; Decimal: ...
+
+
+class MeteredFare(FareStrategy):
+    def __init__(self, base: str, per_km: str, per_min: str) -&gt; None:
+        self.base, self.per_km, self.per_min = Decimal(base), Decimal(per_km), Decimal(per_min)
+
+    def fare(self, trip: Trip) -&gt; Decimal:
+        return self.base + self.per_km * trip.km + self.per_min * trip.minutes
+
+
+class FlatFare(FareStrategy):                # airport transfer: price fixed up front
+    def __init__(self, amount: str) -&gt; None:
+        self.amount = Decimal(amount)
+
+    def fare(self, trip: Trip) -&gt; Decimal:
+        return self.amount
+
+
+class SurgeFare(FareStrategy):               # wraps another strategy (they compose)
+    def __init__(self, inner: FareStrategy, cap: str = "2.5") -&gt; None:
+        self.inner, self.cap = inner, Decimal(cap)
+
+    def fare(self, trip: Trip) -&gt; Decimal:
+        mult = min(max(trip.demand_ratio, Decimal("1")), self.cap)
+        return self.inner.fare(trip) * mult
+
+
+class FareCalculator:                        # the context: no if/elif on fare type
+    def __init__(self, strategy: FareStrategy) -&gt; None:
+        self.strategy = strategy             # can be swapped at runtime
+
+    def quote(self, trip: Trip) -&gt; Decimal:
+        return self.strategy.fare(trip).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+
+
+if __name__ == "__main__":
+    trip = Trip(km=Decimal("12.5"), minutes=30, demand_ratio=Decimal("1.8"))
+    calc = FareCalculator(MeteredFare(base="50", per_km="12", per_min="1.5"))
+    assert calc.quote(trip) == Decimal("245")            # 50 + 150 + 45
+    calc.strategy = SurgeFare(calc.strategy)
+    assert calc.quote(trip) == Decimal("441")            # 245 x 1.8
+    calc.strategy = FlatFare("699")
+    assert calc.quote(trip) == Decimal("699")
+    # In Python a one-method strategy can also be a plain function:
+    per_km_only = lambda t: Decimal("15") * t.km
+    assert per_km_only(trip) == Decimal("187.5")
+    print("strategy: all checks passed")</code></pre>
+      </figure>
+      <p>Money is <code>Decimal</code> with explicit <code>ROUND_HALF_UP</code>, never float. And in Python a strategy with one method and no state can just be a function; I use a class when it has configuration, like the rates here.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Strategy is the most-used pattern in LLD rounds. A wrapping strategy (surge over metered) shows you can compose them.</li>
+        <li><b>Common mistake</b>Floats for money, or a strategy chosen inside the context with <code>if type == ...</code>, which defeats the point.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Observer: tell whoever is listening</h3>
+      <p>When an order ships, e-mail, analytics and maybe loyalty points need to know. The subject keeps listeners per event type and calls them. Three production details I always add:</p>
+      <ul>
+        <li><strong>Snapshot the list</strong> under the lock, then notify outside it. A listener that subscribes or unsubscribes during notification can't corrupt the loop, and a slow listener doesn't block subscribers.</li>
+        <li><strong>Isolate failures</strong>: one listener raising must not stop the others. I record the error; in production that goes to logs and a metric.</li>
+        <li><strong>Idempotent subscribe</strong>, so the same listener isn't called twice.</li>
+      </ul>
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>observer.py · runnable: <code>python3 observer.py</code></figcaption>
+        <pre><code>"""Observer: a subject announces events; listeners subscribe without the subject knowing them.
+
+Run:  python3 observer.py
+"""
+import threading
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from enum import Enum
+
+
+class OrderEvent(Enum):
+    PLACED = "placed"
+    SHIPPED = "shipped"
+
+
+@dataclass(frozen=True)
+class Order:
+    order_id: int
+    email: str
+
+
+class OrderListener(ABC):
+    @abstractmethod
+    def on_event(self, event: OrderEvent, order: Order) -&gt; None: ...
+
+
+class OrderEvents:                             # the subject
+    def __init__(self) -&gt; None:
+        self._subs: dict[OrderEvent, list[OrderListener]] = {e: [] for e in OrderEvent}
+        self._lock = threading.Lock()
+        self.errors: list[str] = []
+
+    def subscribe(self, event: OrderEvent, listener: OrderListener) -&gt; None:
+        with self._lock:
+            if listener not in self._subs[event]:
+                self._subs[event].append(listener)
+
+    def unsubscribe(self, event: OrderEvent, listener: OrderListener) -&gt; None:
+        with self._lock:
+            if listener in self._subs[event]:
+                self._subs[event].remove(listener)
+
+    def publish(self, event: OrderEvent, order: Order) -&gt; None:
+        with self._lock:
+            snapshot = list(self._subs[event])  # copy: listeners may (un)subscribe while we notify
+        for listener in snapshot:               # notify OUTSIDE the lock
+            try:
+                listener.on_event(event, order)
+            except Exception as exc:            # one bad listener must not break the others
+                self.errors.append(f"{type(listener).__name__}: {exc}")
+
+
+class EmailListener(OrderListener):
+    def __init__(self) -&gt; None:
+        self.outbox: list[str] = []
+
+    def on_event(self, event: OrderEvent, order: Order) -&gt; None:
+        self.outbox.append(f"{order.email}: order {order.order_id} {event.value}")
+
+
+class AnalyticsListener(OrderListener):
+    def __init__(self) -&gt; None:
+        self.counts: dict[str, int] = {}
+
+    def on_event(self, event: OrderEvent, order: Order) -&gt; None:
+        self.counts[event.value] = self.counts.get(event.value, 0) + 1
+
+
+class BrokenListener(OrderListener):
+    def on_event(self, event: OrderEvent, order: Order) -&gt; None:
+        raise RuntimeError("downstream is down")
+
+
+if __name__ == "__main__":
+    bus, mail, stats = OrderEvents(), EmailListener(), AnalyticsListener()
+    for e in OrderEvent:
+        bus.subscribe(e, stats)
+    bus.subscribe(OrderEvent.SHIPPED, BrokenListener())
+    bus.subscribe(OrderEvent.SHIPPED, mail)
+
+    o = Order(42, "a@shop.example")
+    bus.publish(OrderEvent.PLACED, o)
+    bus.publish(OrderEvent.SHIPPED, o)
+    assert stats.counts == {"placed": 1, "shipped": 1}
+    assert mail.outbox == ["a@shop.example: order 42 shipped"]   # ran despite BrokenListener
+    assert bus.errors == ["BrokenListener: downstream is down"]
+    bus.unsubscribe(OrderEvent.SHIPPED, mail)
+    bus.publish(OrderEvent.SHIPPED, o)
+    assert len(mail.outbox) == 1
+    print("observer: all checks passed")</code></pre>
+      </figure>
+      <p>Observer is synchronous and in-process: if the e-mail listener takes 2 seconds, <code>publish</code> takes 2 seconds. When that matters, the listener just enqueues work, or the whole thing becomes pub-sub through a broker such as Kafka, with an <strong>outbox</strong> (write the event to a table in the same database transaction as the state change; a relay publishes it later) so events aren't lost when the process dies.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>The three details are exactly what an interviewer probes after "add notifications".</li>
+        <li><b>Seniority signal</b>Knowing when in-process Observer stops being enough and naming the outbox pattern.</li>
+        <li><b>Also mention</b>Listeners keep subjects alive; for long-lived subjects use <code>weakref.WeakSet</code> or explicit unsubscribe.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>State: the object changes its own behaviour</h3>
+      <p>An order is created, paid, shipped, delivered, or cancelled. What "cancel" does depends on the state: free before payment, a refund after, impossible after shipping. Instead of a switch in every method, each state is a class. The base class <strong>denies everything</strong>, and each state overrides only the transitions it allows, so an illegal action fails with a clear error by default.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Draw now</b>The state machine below first: circles and labelled arrows. It's the spec; the classes follow from it.</li>
+        <li><b>Seniority signal</b>"Deny by default" and a lock around transitions.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" id="sm" aria-labelledby="sm-title">
+    <p class="sd-fig-title" id="sm-title">Order lifecycle: the state machine the classes implement</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Order state machine, scrollable">
+      <svg class="sd-diagram" viewBox="0 0 880 220" role="img" aria-label="State machine. Created goes to Paid on pay, Paid to Shipped on ship, Shipped to Delivered on deliver. Created goes to Cancelled on cancel, and Paid goes to Cancelled on cancel with a refund. Delivered and Cancelled are final; any other action raises IllegalTransition.">
+        <g class="sd-svc" transform="translate(20 40)"><rect width="130" height="48" rx="24"/><text class="sd-t" x="65" y="29">Created</text></g>
+        <g class="sd-svc focal" transform="translate(240 40)"><rect width="130" height="48" rx="24"/><text class="sd-t" x="65" y="29">Paid</text></g>
+        <g class="sd-svc" transform="translate(460 40)"><rect width="130" height="48" rx="24"/><text class="sd-t" x="65" y="29">Shipped</text></g>
+        <g class="sd-svc" transform="translate(680 40)"><rect width="150" height="48" rx="24"/><text class="sd-t" x="75" y="23">Delivered</text><text class="sd-ts" x="75" y="38">final</text></g>
+        <g class="sd-svc" transform="translate(240 156)"><rect width="130" height="48" rx="24"/><text class="sd-t" x="65" y="23">Cancelled</text><text class="sd-ts" x="65" y="38">final</text></g>
+        <path class="sd-arrow" d="M150 64 H240"/><text class="sd-elabel mid" x="195" y="58">pay</text>
+        <path class="sd-arrow" d="M370 64 H460"/><text class="sd-elabel mid" x="415" y="58">ship</text>
+        <path class="sd-arrow" d="M590 64 H680"/><text class="sd-elabel mid" x="635" y="58">deliver</text>
+        <path class="sd-arrow" d="M85 88 V180 H240"/><text class="sd-elabel mid" x="160" y="174">cancel</text>
+        <path class="sd-arrow focal" d="M305 88 V156"/><text class="sd-elabel start" x="312" y="126">cancel → refund</text>
+        <text class="sd-ann" x="460" y="140">Shipped: cancel raises IllegalTransition</text>
+        <text class="sd-ann" x="460" y="160">Delivered, Cancelled: every action raises</text>
+      </svg>
+    </div>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>state.py · runnable: <code>python3 state.py</code></figcaption>
+        <pre><code>"""State: the object's behaviour changes with its state, and states decide the next state.
+
+Run:  python3 state.py
+"""
+from __future__ import annotations
+
+import threading
+from abc import ABC
+
+
+class IllegalTransition(Exception):
+    pass
+
+
+class OrderState(ABC):
+    """Default: every action is illegal. Each state overrides only what it allows."""
+    name = "?"
+
+    def pay(self, order: Order) -&gt; None:
+        self._deny("pay")
+
+    def ship(self, order: Order) -&gt; None:
+        self._deny("ship")
+
+    def deliver(self, order: Order) -&gt; None:
+        self._deny("deliver")
+
+    def cancel(self, order: Order) -&gt; None:
+        self._deny("cancel")
+
+    def _deny(self, action: str) -&gt; None:
+        raise IllegalTransition(f"cannot {action} when {self.name}")
+
+
+class Created(OrderState):
+    name = "created"
+
+    def pay(self, order: Order) -&gt; None:
+        order._set(Paid())
+
+    def cancel(self, order: Order) -&gt; None:
+        order._set(Cancelled())
+
+
+class Paid(OrderState):
+    name = "paid"
+
+    def ship(self, order: Order) -&gt; None:
+        order._set(Shipped())
+
+    def cancel(self, order: Order) -&gt; None:
+        # A state can carry side effects. In production this records REFUND_PENDING
+        # under the order lock; the gateway call happens after the lock is released
+        # (or via an outbox), never while holding it.
+        order.refunds += 1
+        order._set(Cancelled())
+
+
+class Shipped(OrderState):
+    name = "shipped"
+
+    def deliver(self, order: Order) -&gt; None:
+        order._set(Delivered())
+
+
+class Delivered(OrderState):
+    name = "delivered"
+
+
+class Cancelled(OrderState):
+    name = "cancelled"
+
+
+class Order:                                   # the context: delegates, never switches
+    def __init__(self, order_id: int) -&gt; None:
+        self.order_id, self.refunds = order_id, 0
+        self._state: OrderState = Created()
+        self.history = [self._state.name]
+        self._lock = threading.Lock()          # one transition at a time
+
+    @property
+    def status(self) -&gt; str:
+        return self._state.name
+
+    def _set(self, state: OrderState) -&gt; None:
+        self._state = state
+        self.history.append(state.name)
+
+    def pay(self) -&gt; None:
+        with self._lock:
+            self._state.pay(self)
+
+    def ship(self) -&gt; None:
+        with self._lock:
+            self._state.ship(self)
+
+    def deliver(self) -&gt; None:
+        with self._lock:
+            self._state.deliver(self)
+
+    def cancel(self) -&gt; None:
+        with self._lock:
+            self._state.cancel(self)
+
+
+if __name__ == "__main__":
+    o = Order(1)
+    for step in (o.pay, o.ship, o.deliver):
+        step()
+    assert o.history == ["created", "paid", "shipped", "delivered"]
+    for illegal in (o.cancel, o.pay):
+        try:
+            illegal()
+            raise AssertionError("expected IllegalTransition")
+        except IllegalTransition:
+            pass
+    o2 = Order(2)
+    o2.pay()
+    o2.cancel()
+    assert o2.status == "cancelled" and o2.refunds == 1
+
+    o3, wins = Order(3), []                    # 10 threads race to pay; exactly one succeeds
+    def try_pay() -&gt; None:
+        try:
+            o3.pay()
+            wins.append(1)
+        except IllegalTransition:
+            pass
+    ts = [threading.Thread(target=try_pay) for _ in range(10)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert len(wins) == 1 and o3.status == "paid"
+    print("state: all checks passed")</code></pre>
+      </figure>
+      <p>The order holds a lock around each transition. Without it, two threads paying at once could both see <code>Created</code> and both move to <code>Paid</code>, charging twice; the demo races 10 threads and exactly one wins. Across processes the same guard is a conditional update: <code>UPDATE orders SET status='paid' WHERE id=? AND status='created'</code>, and check that one row changed.</p>
+      <p>When the machine is small and has no per-state behaviour, I use a transition table instead: a dict from <code>(state, action)</code> to the next state. It's easier to read and to print as a diagram. Classes win when states carry real behaviour, like refunds or timers.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>The conditional UPDATE links LLD to HLD: it's optimistic concurrency on the status column.</li>
+        <li><b>Seniority signal</b>Offering the transition table as the simpler choice and saying when each wins.</li>
+        <li><b>Common mistake</b>States that hold their own copy of the order's data, or a <code>State</code> enum plus a switch in every method.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Command: requests as objects</h3>
+      <p>Undo needs the request to remember enough to reverse itself. <code>Delete</code> stores the text it removed, at execute time, so <code>undo</code> can put it back. The editor is the invoker: it runs commands, keeps an undo stack and a redo stack, and clears redo when a new command runs, because history has branched.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>command.py · runnable: <code>python3 command.py</code></figcaption>
+        <pre><code>"""Command: a request as an object, so it can be queued, logged, undone and redone.
+
+Run:  python3 command.py
+"""
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+
+
+class Document:                                # the receiver: knows how to do the work
+    def __init__(self) -&gt; None:
+        self.text = ""
+
+    def insert(self, pos: int, s: str) -&gt; None:
+        self.text = self.text[:pos] + s + self.text[pos:]
+
+    def delete(self, pos: int, n: int) -&gt; str:
+        gone = self.text[pos:pos + n]
+        self.text = self.text[:pos] + self.text[pos + n:]
+        return gone
+
+
+class Command(ABC):
+    @abstractmethod
+    def execute(self) -&gt; None: ...
+    @abstractmethod
+    def undo(self) -&gt; None: ...
+
+
+@dataclass
+class Insert(Command):
+    doc: Document
+    pos: int
+    s: str
+
+    def execute(self) -&gt; None:
+        self.doc.insert(self.pos, self.s)
+
+    def undo(self) -&gt; None:
+        self.doc.delete(self.pos, len(self.s))
+
+
+@dataclass
+class Delete(Command):
+    doc: Document
+    pos: int
+    n: int
+    _gone: str = field(default="", init=False)   # state captured to make undo possible
+
+    def execute(self) -&gt; None:
+        self._gone = self.doc.delete(self.pos, self.n)
+
+    def undo(self) -&gt; None:
+        self.doc.insert(self.pos, self._gone)
+
+
+class Editor:                                  # the invoker: runs commands, keeps history
+    def __init__(self, limit: int = 100) -&gt; None:
+        self._undo: list[Command] = []
+        self._redo: list[Command] = []
+        self.limit = limit
+
+    def run(self, cmd: Command) -&gt; None:
+        cmd.execute()
+        self._undo.append(cmd)
+        del self._undo[:-self.limit]           # bounded history
+        self._redo.clear()                     # a new action kills the redo branch
+
+    def undo(self) -&gt; bool:
+        if not self._undo:
+            return False
+        cmd = self._undo.pop()
+        cmd.undo()
+        self._redo.append(cmd)
+        return True
+
+    def redo(self) -&gt; bool:
+        if not self._redo:
+            return False
+        cmd = self._redo.pop()
+        cmd.execute()
+        self._undo.append(cmd)
+        return True
+
+
+if __name__ == "__main__":
+    doc, ed = Document(), Editor()
+    ed.run(Insert(doc, 0, "hello world"))
+    ed.run(Delete(doc, 5, 6))
+    assert doc.text == "hello"
+    ed.undo()
+    assert doc.text == "hello world"
+    ed.undo()
+    assert doc.text == "" and not ed.undo()
+    ed.redo()
+    ed.redo()
+    assert doc.text == "hello" and not ed.redo()
+    ed.undo()
+    ed.run(Insert(doc, 11, "!"))
+    assert doc.text == "hello world!" and not ed.redo()
+    print("command: all checks passed")</code></pre>
+      </figure>
+      <p>The history is bounded, 100 here, so memory can't grow forever. The same objects can be queued for a worker, logged for audit, or replayed for recovery: that's how a task scheduler or a write-ahead log thinks about operations. For collaborative editing, commands aren't enough on their own; they need operational transformation (OT: rewrite each edit against the concurrent ones) or a CRDT (a data type whose concurrent edits merge to the same result in any order).</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>"Clear redo on a new action" and "bounded history" are the two edge cases interviewers check.</li>
+        <li><b>Also mention</b>Commands that can't be undone (sending an e-mail) need a compensating action instead, which is the saga idea again.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Chain of Responsibility: pass it along</h3>
+      <p>Expense approval: a policy check first, then a team lead up to 1,000, a manager up to 10,000, a director up to 100,000, otherwise rejected. Each handler either returns a decision or passes the expense on. The order is built at start-up with <code>then()</code>, so adding a "finance review" level is one class and one line of wiring.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>chain.py · runnable: <code>python3 chain.py</code></figcaption>
+        <pre><code>"""Chain of Responsibility: pass a request along handlers until one takes it.
+
+Run:  python3 chain.py
+"""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Expense:
+    employee: str
+    amount: int
+    category: str
+
+
+@dataclass(frozen=True)
+class Decision:
+    approved: bool
+    by: str
+    reason: str = ""
+
+
+class Approver(ABC):
+    def __init__(self) -&gt; None:
+        self._next: Approver | None = None
+
+    def then(self, nxt: Approver) -&gt; Approver:
+        self._next = nxt
+        return nxt                            # lets you write a.then(b).then(c)
+
+    def handle(self, e: Expense) -&gt; Decision:
+        decision = self.try_handle(e)
+        if decision is not None:
+            return decision
+        if self._next is None:
+            return Decision(False, "nobody", "no approver could handle it")
+        return self._next.handle(e)
+
+    @abstractmethod
+    def try_handle(self, e: Expense) -&gt; Decision | None: ...
+
+
+class PolicyCheck(Approver):                  # a handler may stop the chain with a "no"
+    BANNED = {"gift-card", "alcohol"}
+
+    def try_handle(self, e: Expense) -&gt; Decision | None:
+        if e.amount &lt;= 0 or e.category in self.BANNED:
+            return Decision(False, "policy", f"{e.category} not reimbursable")
+        return None
+
+
+class LimitApprover(Approver):
+    def __init__(self, role: str, limit: int) -&gt; None:
+        super().__init__()
+        self.role, self.limit = role, limit
+
+    def try_handle(self, e: Expense) -&gt; Decision | None:
+        return Decision(True, self.role) if e.amount &lt;= self.limit else None
+
+
+def build_chain() -&gt; Approver:
+    head = PolicyCheck()
+    (head.then(LimitApprover("team-lead", 1_000))
+         .then(LimitApprover("manager", 10_000))
+         .then(LimitApprover("director", 100_000)))
+    return head
+
+
+if __name__ == "__main__":
+    chain = build_chain()
+    assert chain.handle(Expense("a", 800, "travel")) == Decision(True, "team-lead")
+    assert chain.handle(Expense("a", 8_000, "travel")).by == "manager"
+    assert chain.handle(Expense("a", 80_000, "hardware")).by == "director"
+    assert not chain.handle(Expense("a", 800_000, "hardware")).approved
+    assert chain.handle(Expense("a", 50, "alcohol")).by == "policy"
+    print("chain: all checks passed")</code></pre>
+      </figure>
+      <p>Two variants to name. In the classic one, the first handler that can handle it stops the chain, as here. In the <strong>middleware</strong> variant, every handler does its part and calls the next: authentication, rate limiting, logging. That's how web frameworks and gRPC interceptors work. I always make the end of the chain explicit, so nothing falls through silently.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1.5 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Logger levels, ATM note dispensing and approvals are all this pattern. The "end of chain" case is the edge they check.</li>
+        <li><b>Common mistake</b>Handlers that know who comes after them by name. The chain is wired from outside.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Template Method: fixed steps, variable details</h3>
+      <p>Every report job filters, renders, and adds a header and footer, in that order. The base class's <code>run()</code> fixes the order; <code>render</code> is abstract, and <code>keep</code>, <code>header</code>, <code>footer</code> and <code>empty</code> are <strong>hooks</strong> with sensible defaults. A subclass overrides only what differs.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>template_method.py · runnable: <code>python3 template_method.py</code></figcaption>
+        <pre><code>"""Template Method: the base class fixes the steps; subclasses fill in some of them.
+
+Run:  python3 template_method.py
+"""
+import json
+from abc import ABC, abstractmethod
+
+
+class ReportJob(ABC):
+    def run(self, rows: list[dict]) -&gt; str:      # the template method: do not override
+        clean = [r for r in rows if self.keep(r)]
+        if not clean:
+            return self.empty()
+        body = self.render(clean)                # required step
+        return self.header() + body + self.footer(len(clean))
+
+    # ----- required step -----
+    @abstractmethod
+    def render(self, rows: list[dict]) -&gt; str: ...
+
+    # ----- hooks: sensible defaults, override if needed -----
+    def keep(self, row: dict) -&gt; bool:
+        return row.get("amount", 0) &gt; 0
+
+    def header(self) -&gt; str:
+        return ""
+
+    def footer(self, n: int) -&gt; str:
+        return ""
+
+    def empty(self) -&gt; str:
+        return "no data"
+
+
+class CsvReport(ReportJob):
+    def header(self) -&gt; str:
+        return "id,amount\n"
+
+    def render(self, rows: list[dict]) -&gt; str:
+        return "".join(f"{r['id']},{r['amount']}\n" for r in rows)
+
+    def footer(self, n: int) -&gt; str:
+        return f"# {n} rows"
+
+
+class JsonReport(ReportJob):
+    def keep(self, row: dict) -&gt; bool:           # override one hook only
+        return True
+
+    def render(self, rows: list[dict]) -&gt; str:
+        return json.dumps(rows, separators=(",", ":"))
+
+
+if __name__ == "__main__":
+    rows = [{"id": 1, "amount": 250}, {"id": 2, "amount": 0}, {"id": 3, "amount": 99}]
+    assert CsvReport().run(rows) == "id,amount\n1,250\n3,99\n# 2 rows"
+    assert JsonReport().run(rows[1:2]) == '[{"id":2,"amount":0}]'
+    assert CsvReport().run([]) == "no data"
+    print("template_method: all checks passed")</code></pre>
+      </figure>
+      <p>Template Method is inheritance; Strategy is composition. I use Template Method when the steps really are one algorithm owned by one team, like a framework's request lifecycle. If the variable step needs to change at runtime or combine with others, I pass it in as a strategy instead.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 1 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Contrasting it with Strategy shows you understand the inheritance trade-off.</li>
+        <li><b>Seniority signal</b>Distinguishing abstract steps from hooks with defaults.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. WHEN I'D USE IT ===================== -->
+<section class="phase" id="p-use" aria-labelledby="h-use">
+  <div class="phase-head"><span class="phase-tag">3 · When I'd use it in a design</span><h2 id="h-use">The LLD questions they belong to</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">LLD question</th><th scope="col">Pattern</th><th scope="col">Where exactly</th></tr></thead>
+          <tbody>
+            <tr><th scope="row"><a href="parking-lot.html">Parking lot</a></th><td>Strategy</td><td>Fee calculation; spot allocation (nearest, by floor)</td></tr>
+            <tr><th scope="row"><a href="vending-machine.html">Vending machine</a>, <a href="atm.html">ATM</a></th><td>State</td><td>Idle, has money, dispensing, out of service</td></tr>
+            <tr><th scope="row"><a href="elevator.html">Elevator</a></th><td>State + Strategy</td><td>Car state (moving, doors open); dispatch algorithm (nearest car, SCAN)</td></tr>
+            <tr><th scope="row"><a href="logger.html">Logging framework</a></th><td>Chain + Observer</td><td>Level handlers in a chain; appenders as listeners</td></tr>
+            <tr><th scope="row"><a href="atm.html">ATM</a> cash</th><td>Chain</td><td>500 / 200 / 100 note dispensers, largest first</td></tr>
+            <tr><th scope="row"><a href="task-scheduler.html">Task scheduler</a></th><td>Command</td><td>Jobs as objects with <code>run()</code>, queued and retried</td></tr>
+            <tr><th scope="row"><a href="pub-sub.html">Pub-sub</a>, <a href="notification.html">notifications</a></th><td>Observer</td><td>Subscribers per topic; delivery channels</td></tr>
+            <tr><th scope="row"><a href="cab-booking-lld.html">Cab booking</a></th><td>State + Strategy</td><td>Trip lifecycle; driver matching and pricing</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Recognising the pattern from the prompt in the first five minutes leaves time to code it.</li>
+        <li><b>Common mistake</b>Pattern bingo. Two or three patterns per question, each tied to a requirement, is the right number.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. COMPARE ===================== -->
+<section class="phase" id="p-compare" aria-labelledby="h-compare">
+  <div class="phase-head"><span class="phase-tag">4 · Compare</span><h2 id="h-compare">The look-alikes, separated</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <thead><tr><th scope="col">Pattern</th><th scope="col">Who decides what runs</th><th scope="col">Do the parts know each other?</th><th scope="col">Built with</th><th scope="col">Signal phrase</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Strategy</th><td>The caller or configuration</td><td><span class="mark good">No</span></td><td>Composition</td><td>"Different ways to compute"</td></tr>
+        <tr class="pick"><th scope="row">State</th><td>The current state object</td><td><span class="mark meh">Yes</span>: states create their successors</td><td>Composition</td><td>"Depending on its status"</td></tr>
+        <tr><th scope="row">Observer</th><td>The subject, on an event</td><td><span class="mark good">No</span>: subject knows only the interface</td><td>Composition (list)</td><td>"Notify", "also do"</td></tr>
+        <tr><th scope="row">Command</th><td>The invoker, now or later</td><td><span class="mark good">No</span></td><td>Objects with <code>execute/undo</code></td><td>"Undo", "queue", "replay"</td></tr>
+        <tr><th scope="row">Chain</th><td>The first handler that accepts</td><td><span class="mark meh">Each knows "next"</span></td><td>Linked handlers</td><td>"Escalate", "levels", "middleware"</td></tr>
+        <tr><th scope="row">Template Method</th><td>The base class's fixed algorithm</td><td>Parent and child</td><td>Inheritance</td><td>"Same steps, different details"</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="beat">
+    <div class="say">
+      <p>Two more pairs people confuse: <strong>Chain vs Decorator</strong> (a chain handler may stop the request; a decorator always calls through) and <strong>Observer vs pub-sub</strong> (an observer holds direct references to listeners; pub-sub puts a broker between them, so neither side knows the other exists).</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul><li><b>Why say this</b>The "who decides" column answers the original question for all six at once.</li><li><b>Seniority signal</b>Separating Chain from Decorator and Observer from pub-sub without being asked.</li></ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How do you make Observer asynchronous?</summary><div class="ans"><p>The subject puts events on a queue and a worker pool calls the listeners, so <code>publish</code> returns in microseconds. Then I need a bounded queue for backpressure and a policy for failures: retry with backoff, then a dead-letter list. Across services the same shape is Kafka or SNS with the outbox pattern.</p></div></details>
+    <details><summary>State pattern or a transition table?</summary><div class="ans"><p>A table when states are just labels: a dict of <code>(state, action) → next state</code> is shorter and easy to validate. State classes when states carry behaviour, such as a refund on cancel or a timeout while dispensing. Many real systems combine them: a table for legality, small handlers for side effects.</p></div></details>
+    <details><summary>How would you persist an order's state?</summary><div class="ans"><p>Store the state name as a column, rebuild the state object on load with a dict from name to class, and guard each transition with a conditional update on the old status. For audit I append each transition to an events table, which also gives me the history for free.</p></div></details>
+    <details><summary>How does undo work with commands that can't be reversed?</summary><div class="ans"><p>Some side effects, like sending an e-mail or charging a card, can't be undone. For those I either delay them until the user can no longer undo, or define a compensating command: a refund for a charge, a correction for an e-mail.</p></div></details>
+    <details><summary>Strategy vs Template Method for the same problem?</summary><div class="ans"><p>Template Method fixes the variation at class-definition time through inheritance, which is fine for a framework lifecycle. Strategy passes the variation in, so it can change at runtime and combine with others. In application code I default to Strategy, because composition is easier to test and extend.</p></div></details>
+    <details><summary>What breaks in a Chain of Responsibility?</summary><div class="ans"><p>Requests that nobody handles, chains that are wired in a loop, and long chains that are hard to debug. I make the end explicit with a default decision, build the chain in one place so the order is visible, and log which handler decided.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"Strategy and State are the same pattern."</p><p class="yes">"Same shape; in Strategy the caller picks, in State the current state picks the next one."</p></li>
+    <li><p class="no">"I'll have a status field and a switch in each method."</p><p class="yes">"Each status is a class that denies everything by default and allows its own transitions."</p></li>
+    <li><p class="no">"The order service will call the e-mail and SMS services."</p><p class="yes">"The order publishes 'shipped'; e-mail and SMS subscribe, so a new channel changes no existing class."</p></li>
+    <li><p class="no">"For undo I'll save a copy of the document each time."</p><p class="yes">"Each edit is a command that stores just enough to undo itself, with a bounded history."</p></li>
+    <li><p class="no">"I'll use if/else to route by amount."</p><p class="yes">"Approvers form a chain built at start-up; a new level is one class and one line of wiring."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Strategy and State share a shape: the caller picks a strategy, but the current state picks the next state.</li>
+      <li>Observer notifies listeners it doesn't know: snapshot the list, call outside the lock, isolate failures.</li>
+      <li>Command turns a request into an object, which gives undo, redo, queues and replay; history is bounded.</li>
+      <li>Chain of Responsibility passes a request along handlers until one decides, with an explicit end.</li>
+      <li>Template Method fixes the steps by inheritance; when the varying step must change at runtime, I pass a strategy instead.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="structural.html"><small>← Previous</small><span class="title">Structural patterns</span></a>
+  <a class="next" href="concurrency.html"><small>Next →</small><span class="title">Concurrency for LLD</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('shapes-svg');
+  function g(id) { return document.getElementById(id); }
+  function box(parent, o) { o.parent = parent; return SD.classBox(svg, o); }
+  function rel(a, b, o, parent) { o.parent = parent; return SD.relate(svg, a, b, o); }
+  function note(parent, x, y, t) { SD.svgEl('text', { 'class': 'sd-ann', x: x, y: y, text: t }, parent); }
+  function mid(b) { return b.y + b.h / 2; }
+  function under(kids, parent, kind, p) {
+    kids.forEach(function (k) {
+      var t = Math.min(0.95, Math.max(0.05, (k.cx - parent.x) / parent.w));
+      rel(k, parent, { kind: kind, from: 'top', to: 'bottom', tt: t, elbow: 'v' }, p);
+    });
+  }
+
+  // 1. Strategy
+  var p = g('v-strategy');
+  var fc = box(p, { x: 20, y: 40, w: 230, name: 'FareCalculator', focal: true, fields: ['strategy: FareStrategy'], methods: ['+quote(trip) Decimal'] });
+  var fs = box(p, { x: 330, y: 30, w: 300, name: 'FareStrategy', kind: 'interface', methods: ['+fare(trip) Decimal'] });
+  var m = box(p, { x: 240, y: 190, w: 170, name: 'MeteredFare', fields: ['base, per_km, per_min'] });
+  var f = box(p, { x: 430, y: 190, w: 140, name: 'FlatFare', fields: ['amount'] });
+  var su = box(p, { x: 600, y: 190, w: 200, name: 'SurgeFare', fields: ['inner: FareStrategy', 'cap = 2.5'] });
+  rel(fc, fs, { kind: 'aggregate', from: 'right', to: 'left', ft: (mid(fs) - fc.y) / fc.h }, p);
+  under([m, f, su], fs, 'implement', p);
+  rel(su, fs, { kind: 'aggregate', from: 'right', ft: 0.4, to: 'right', tt: 0.5, via: [[840, su.y + su.h * 0.4], [840, mid(fs)]], label: 'wraps' }, p);
+  note(p, 20, 180, 'calc.strategy = SurgeFare(...)');
+  note(p, 20, 198, 'swap at runtime; no if/elif');
+
+  // 2. Observer
+  p = g('v-observer');
+  var sub = box(p, { x: 20, y: 40, w: 300, name: 'OrderEvents', stereo: '«subject»', focal: true, fields: ['-_subs: dict[Event, list[Listener]]'], methods: ['+subscribe(event, listener)', '+unsubscribe(event, listener)', '+publish(event, order)'] });
+  var li = box(p, { x: 480, y: 40, w: 280, name: 'OrderListener', kind: 'interface', methods: ['+on_event(event, order)'] });
+  var el = box(p, { x: 420, y: 200, w: 180, name: 'EmailListener', fields: ['outbox'] });
+  var al = box(p, { x: 640, y: 200, w: 200, name: 'AnalyticsListener', fields: ['counts'] });
+  rel(sub, li, { kind: 'assoc', from: 'right', to: 'left', ft: (mid(li) - sub.y) / sub.h, label: 'notifies', m2: '*' }, p);
+  under([el, al], li, 'implement', p);
+  note(p, 20, 250, 'copy list under lock → call outside it');
+  note(p, 20, 268, 'one listener failing never stops the rest');
+
+  // 3. State
+  p = g('v-state');
+  var od = box(p, { x: 20, y: 30, w: 210, name: 'Order', stereo: '«context»', fields: ['-_state: OrderState'], methods: ['+pay()', '+ship()', '+deliver()', '+cancel()'] });
+  var os = box(p, { x: 330, y: 20, w: 240, name: 'OrderState', kind: 'abstract', methods: ['+pay(order)   denies', '+ship(order)  denies', '+cancel(order) denies'] });
+  var names = ['Created', 'Paid', 'Shipped', 'Delivered', 'Cancelled'];
+  var kids = names.map(function (n, i) { return box(p, { x: 250 + i * 126, y: 210, w: 114, name: n, focal: n === 'Paid', fields: [] }); });
+  rel(od, os, { kind: 'assoc', from: 'right', to: 'left', ft: (mid(os) - od.y) / od.h, label: 'delegates' }, p);
+  under(kids, os, 'inherit', p);
+  note(p, 20, 268, 'Paid.ship(order) → order._set(Shipped())');
+
+  // 4. Command
+  p = g('v-command');
+  var ed = box(p, { x: 20, y: 40, w: 230, name: 'Editor', stereo: '«invoker»', fields: ['-_undo: list[Command]', '-_redo: list[Command]'], methods: ['+run(cmd)', '+undo() bool', '+redo() bool'] });
+  var cm = box(p, { x: 330, y: 30, w: 200, name: 'Command', kind: 'interface', methods: ['+execute()', '+undo()'] });
+  var ins = box(p, { x: 300, y: 200, w: 120, name: 'Insert', fields: ['pos, s'] });
+  var del = box(p, { x: 450, y: 200, w: 140, name: 'Delete', focal: true, fields: ['pos, n, _gone'] });
+  var doc = box(p, { x: 660, y: 110, w: 200, name: 'Document', stereo: '«receiver»', fields: ['text: str'], methods: ['+insert(pos, s)', '+delete(pos, n) str'] });
+  rel(ed, cm, { kind: 'aggregate', from: 'right', to: 'left', ft: (mid(cm) - ed.y) / ed.h, m2: '*' }, p);
+  under([ins, del], cm, 'implement', p);
+  rel(del, doc, { kind: 'assoc', from: 'right', ft: 0.5, to: 'left', tt: 0.8, elbow: 'h' }, p);
+  rel(ins, doc, { kind: 'assoc', from: 'bottom', to: 'bottom', via: [[360, 284], [760, 284]] }, p);
+  note(p, 620, 276, 'both act on the receiver');
+  note(p, 20, 250, 'new command → clear redo');
+  note(p, 20, 268, 'history bounded to 100');
+
+  // 5. Chain
+  p = g('v-chain');
+  var es = box(p, { x: 20, y: 40, w: 170, name: 'ExpenseService', fields: [] });
+  var ap = box(p, { x: 290, y: 16, w: 300, name: 'Approver', kind: 'abstract', fields: ['-_next: Approver | None'], methods: ['+then(next) Approver', '+handle(e) Decision', '#try_handle(e) Decision | None'] });
+  var pc = box(p, { x: 640, y: 16, w: 210, name: 'PolicyCheck', fields: ['BANNED categories'] });
+  var la = box(p, { x: 640, y: 96, w: 210, name: 'LimitApprover', fields: ['role, limit'] });
+  rel(es, ap, { kind: 'assoc', from: 'right', to: 'left', ft: 0.5, tt: (mid(es) - ap.y) / ap.h, label: 'handle(e)' }, p);
+  rel(pc, ap, { kind: 'inherit', from: 'left', to: 'right', tt: 0.25 }, p);
+  rel(la, ap, { kind: 'inherit', from: 'left', to: 'right', tt: (mid(la) - ap.y) / ap.h }, p);
+  rel(ap, ap, { kind: 'aggregate', from: 'left', ft: 0.38, to: 'bottom', tt: 0.15, via: [[262, ap.y + ap.h * 0.38], [262, ap.y + ap.h + 18], [ap.x + ap.w * 0.15, ap.y + ap.h + 18]], label: 'next' }, p);
+  var steps = ['policy', 'team lead ≤ 1,000', 'manager ≤ 10,000', 'director ≤ 100,000', 'reject'];
+  steps.forEach(function (t, i) {
+    var x = 20 + i * 172, gg = SD.svgEl('g', { 'class': i === 4 ? 'sd-ext' : 'sd-svc', transform: 'translate(' + x + ' 236)' }, p);
+    SD.svgEl('rect', { width: 148, height: 40, rx: 6 }, gg);
+    SD.svgEl('text', { 'class': 'sd-t', x: 74, y: 25, text: t }, gg);
+    if (i < 4) SD.svgEl('path', { 'class': 'sd-arrow', d: 'M' + (x + 148) + ' 256 H' + (x + 172) }, p);
+  });
+  SD.decorate(svg);
+
+  // 6. Template Method
+  p = g('v-template');
+  var rj = box(p, { x: 280, y: 16, w: 320, name: 'ReportJob', kind: 'abstract', methods: ['+run(rows) str          «template»', '#render(rows) str       «abstract»', '#keep(row) bool         «hook»', '#header() / #footer(n)  «hook»'] });
+  var csv = box(p, { x: 150, y: 184, w: 240, name: 'CsvReport', methods: ['#header()', '#render(rows)', '#footer(n)'] });
+  var js = box(p, { x: 490, y: 184, w: 240, name: 'JsonReport', methods: ['#keep(row)  → True', '#render(rows)'] });
+  under([csv, js], rj, 'inherit', p);
+  note(p, 620, 40, 'run(): keep → render');
+  note(p, 620, 58, '→ header + body + footer');
+})();
+</script>
+</body>
+</html>

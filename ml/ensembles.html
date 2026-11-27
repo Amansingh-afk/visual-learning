@@ -1,0 +1,913 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ensembles · Visual ML notes</title>
+<meta name="description" content="Bagging, bootstrap samples and out-of-bag error, random forests, AdaBoost round by round, and gradient boosting, with live forests and weighted points.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="index.html" aria-current="page">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Machine learning</a></li>
+    <li aria-current="page">Ensembles</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Machine learning · Topic 14 of 16 · Trees, ensembles &amp; unsupervised learning</p>
+  <h1>Bagging, random forests &amp; AdaBoost</h1>
+  <p class="big-idea">One tree is a shaky guesser. <em>Many trees, each a little different, voting together</em>, are far steadier. Bagging makes them different by chance; boosting makes each one fix the last one's mistakes.</p>
+  <div class="hero-meta"><span>About 30 minutes</span><span>Needs: decision trees, sampling with replacement, the binomial distribution</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Ask one person how many sweets are in a jar, and they may be way off. Ask a hundred people who guess on their own, then average: the high guesses and the low guesses cancel. The crowd is right more often than almost anyone in it. But only if they guess independently. A hundred people copying one loud friend are no better than the friend.</p>
+  </div>
+  <p>An <span class="t">ensemble</span> combines many models into one prediction. A single deep tree has <span class="t">high variance</span>: change one training label and the whole tree can change. Ensembles average that wobble away.</p>
+  <ul>
+    <li>The <strong>crowd</strong> is the ensemble; each <strong>person</strong> is a <span class="t">base model</span>, here a tree.</li>
+    <li><strong>Giving each person a slightly different copy of the facts</strong> is the <span class="t">bootstrap sample</span>.</li>
+    <li><strong>Average the guesses</strong> is <span class="t">bagging</span> (bootstrap aggregating): majority vote for classes, mean for numbers.</li>
+    <li><strong>Stopping people from all copying the loudest clue</strong> is the <span class="t">random forest</span>.</li>
+    <li><strong>A study group where each new member focuses on what the others got wrong</strong> is <span class="t">boosting</span>.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1: bootstrap ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Draw a bootstrap sample</h3>
+    <p>The top row is your <i>N</i> training points. A bootstrap sample draws <i>N</i> times <strong>with replacement</strong>: after each draw the point goes back in the bag. Numbers on each card count how often it was picked. Dashed cards were never picked: they are <span class="t">out-of-bag</span> (OOB).</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="A row of numbered training points and the sequence of draws in a bootstrap sample, with out-of-bag points shown dashed."></svg>
+  </div>
+  <div class="controls">
+    <div class="control grow">
+      <label for="v1-n">Data size <span class="m"><i>N</i></span></label>
+      <input type="range" id="v1-n" min="5" max="30" step="1" value="10">
+      <output id="v1-n-out" for="v1-n"></output>
+    </div>
+    <div class="btn-row">
+      <button class="btn primary" type="button" id="v1-draw">Draw one sample</button>
+      <button class="btn" type="button" id="v1-many">Draw 500 more</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Distinct points picked</span><span class="v" id="v1-dist">0</span></div>
+    <div class="readout"><span class="k">OOB this sample</span><span class="v" id="v1-oob">0</span></div>
+    <div class="readout accent"><span class="k">Average OOB share</span><span class="v" id="v1-avg">0</span></div>
+    <div class="readout"><span class="k">Theory (1 − 1/N)<sup>N</sup></span><span class="v" id="v1-th">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Repeats and gaps.</strong> Draw one sample with <i>N</i> = 10. Some cards show 2 or 3; a few show 0 (dashed). Same size as the data, different mix.</span><button class="btn small" type="button" data-try="one">Set it up</button></li>
+    <li><span><strong>About a third left out.</strong> Draw 500 more. The average OOB share settles near (1 − 1/10)<sup>10</sup> ≈ 0.349.</span><button class="btn small" type="button" data-try="many">Set it up</button></li>
+    <li><span><strong>Bigger data.</strong> Set <i>N</i> = 30 and draw many. The share creeps toward e<sup>−1</sup> ≈ 0.368: each sample holds about 63.2% of the distinct points.</span><button class="btn small" type="button" data-try="big">Set it up</button></li>
+  </ul>
+  <figcaption>Each draw picks one of the <i>N</i> points with equal chance (seeded random numbers). A point is missed by one draw with probability 1 − 1/<i>N</i>, and by all <i>N</i> draws with probability (1 − 1/<i>N</i>)<sup><i>N</i></sup>.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Trees are unstable.</strong> BuildTree is greedy, so a small change near the root changes every split below. Example: six students (study hours, sleep hours → result): (1, 5) Fail, (2, 6) Fail, (3, 7) Pass, (4, 6) Pass, (5, 5) Pass, (6, 4) Fail. The best first question is "hours ≤ 2.5" (weighted Gini 0.25). Flip the second student to Pass and the best first question becomes "sleep ≤ 5.5" (weighted Gini 0.222). A new student at (3, 5) flips from Pass to Fail. One label changed the whole tree.</li>
+    <li><strong>Votes beat individuals, if independent.</strong> Three independent models, each wrong with probability 0.2, vote. The vote is wrong only if two or three are wrong: 3(0.2)<sup>2</sup>(0.8) + 0.2<sup>3</sup> = 0.104. Five models at 0.3 each: the vote is wrong about 0.163 of the time.</li>
+    <li><strong>Fake many datasets.</strong> We have one dataset, not many. Bootstrap samples imitate fresh datasets: same size, drawn with replacement.</li>
+    <li><strong>Grow deep trees and vote.</strong> Bagging grows one full, unpruned tree per sample (low bias, high variance) and lets them vote.</li>
+    <li><strong>Free test score.</strong> Each tree never saw its out-of-bag points (about 36.8%). Predict each training point using only the trees that did not see it: the <span class="t">OOB error</span> estimates test error with no separate validation set.</li>
+  </ol>
+</section>
+
+<!-- ============ VIZ 2: forest ============ -->
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Let many trees vote</h3>
+    <p>150 training points with 12% of labels flipped. Each tree is fully grown on its own bootstrap sample. Shading shows the share of trees voting red: deep red or deep blue means agreement, pale means a split vote. The chart shows accuracy on 600 fresh test points as trees are added. <i>m</i> is how many features each question may look at: bagging looks at both (<i>m</i> = 2); a random forest picks 1 at random for every question (<i>m</i> = 1).</p>
+  </div>
+  <div class="viz-grid">
+    <div class="viz-stage"><svg id="v2-svg" role="img" aria-label="Training points over a shaded map of the forest's vote share, with the true boundary dashed."></svg></div>
+    <div class="viz-stage"><svg id="v2-acc" role="img" aria-label="Test accuracy against number of trees for bagging and random forest, with the average single tree for reference."></svg></div>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-red"><span class="swatch dot"></span><span class="c-muted">class 1</span></li>
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">class 0</span></li>
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">bagging</span></li>
+    <li class="c-violet"><span class="swatch"></span><span class="c-muted">random forest</span></li>
+    <li class="c-muted"><span class="swatch dash"></span><span class="c-muted">average single tree</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-m-label">Method</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-m-label">
+        <input type="radio" name="v2-m" id="v2-m-bag" value="bag" checked><label for="v2-m-bag">Bagging (both features)</label>
+        <input type="radio" name="v2-m" id="v2-m-rf" value="rf"><label for="v2-m-rf">Forest (1 random feature)</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v2-b">Trees <span class="m"><i>B</i></span></label>
+      <input type="range" id="v2-b" min="1" max="100" step="1" value="1">
+      <output id="v2-b-out" for="v2-b"></output>
+    </div>
+    <label class="switch"><input type="checkbox" id="v2-one"> Show only tree number B</label>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout accent"><span class="k">Test accuracy (vote)</span><span class="v" id="v2-te">0</span></div>
+    <div class="readout"><span class="k">OOB accuracy</span><span class="v" id="v2-oob">0</span></div>
+    <div class="readout"><span class="k">Average single tree</span><span class="v" id="v2-single">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>One tree.</strong> <i>B</i> = 1: jagged slivers chase the flipped labels. Tick "Show only tree number B" and step through a few trees: each one is differently wrong.</span><button class="btn small" type="button" data-try2="one">Set it up</button></li>
+    <li><span><strong>A crowd.</strong> Bagging with <i>B</i> = 100: the slivers wash out and test accuracy climbs from about 72% (a typical tree) to about 77%.</span><button class="btn small" type="button" data-try2="bag">Set it up</button></li>
+    <li><span><strong>Hide a feature.</strong> Random forest, <i>B</i> = 100. Each node may look at only one randomly chosen feature. Trees are individually no better, but they disagree more usefully, and the vote reaches about 80%.</span><button class="btn small" type="button" data-try2="rf">Set it up</button></li>
+    <li><span><strong>It levels off.</strong> Watch either curve after about 25 trees: more trees stop helping. The shared part of the trees' errors cannot be averaged away.</span><button class="btn small" type="button" data-try2="flat">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Data:</strong> class 1 above the curve <span class="m"><i>x</i><sub>2</sub> = 5 + 2.2 sin(0.9<i>x</i><sub>1</sub>)</span>, then 12% of labels flipped, so about 88% is the best any model can expect. Trees use Gini, midpoints and grow until pure. Ties in the vote go to class 1.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-rf">
+  <h3 id="s-rf">Why averaging levels off, and how forests help</h3>
+  <p>If trees make the same mistakes, averaging cannot cancel them. In numbers: if each of <i>B</i> trees has prediction variance <i>σ</i><sup>2</sup> and any two are correlated by <i>ρ</i>, their average has variance <span class="m"><i>ρσ</i><sup>2</sup> + (1 − <i>ρ</i>)<i>σ</i><sup>2</sup>/<i>B</i></span>. More trees shrink only the second part. With <i>σ</i><sup>2</sup> = 1 and <i>ρ</i> = 0.5: 0.55 at <i>B</i> = 10, 0.5005 at <i>B</i> = 1000. Never below 0.5.</p>
+  <p>Bagged trees are correlated because they all grab the same strong first split. A <strong>random forest</strong> changes one line of BuildTree: at <em>every node</em>, it picks <i>m</i> features at random (without replacement) and searches only those. Typical choices are <span class="m"><i>m</i> = ⌊√<i>d</i>⌋</span> for classification and <span class="m">⌊<i>d</i>/3⌋</span> for regression; <i>m</i> = <i>d</i> is plain bagging. Trees become a little worse alone but much less alike, so <i>ρ</i> drops. On a real dataset of 178 wines with 13 chemical measurements, test error went from 8.0% (one tree) to 2.9% (bagging) to 1.4% (random forest).</p>
+  <p>A forest is harder to read than one tree, but <span class="t">variable importance</span> helps: add up the Gini drop from every split on a feature (<span class="t">impurity importance</span>), or shuffle one feature in the OOB data and see how much the error rises (<span class="t">permutation importance</span>).</p>
+</section>
+
+<!-- ============ VIZ 3: AdaBoost ============ -->
+<section class="story" aria-labelledby="s-boost">
+  <h2 id="s-boost"><span class="num">03</span>Boosting: learn from your mistakes</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Revising with flash cards. After each practice round, the cards you got wrong are made heavier, so the next round focuses on them. Each round gives you one simple rule of thumb. Rules that did well get a louder voice in the final decision.</p>
+  </div>
+  <p><span class="t">AdaBoost</span> (adaptive boosting) uses <span class="t">decision stumps</span>: trees with one question and two leaves, only slightly better than guessing (<span class="t">weak learners</span>). Every training point carries a <span class="t">sample weight</span>. Each round picks the stump with the lowest weighted error, gives it a vote strength <i>α</i> (its "amount of say"), then makes its mistakes heavier.</p>
+</section>
+
+<figure class="viz" id="viz3" aria-labelledby="viz3-title">
+  <div class="viz-head">
+    <h3 id="viz3-title">Run AdaBoost one round at a time</h3>
+    <p>Eight students (red = Pass, +1; blue = Fail, −1). Dot area shows each point's weight. The orange line is this round's stump; the shading is the combined vote so far, <span class="m">sign(Σ <i>α</i><sub><i>t</i></sub><i>h</i><sub><i>t</i></sub>(<i>x</i>))</span>.</p>
+  </div>
+  <div class="viz-grid">
+    <div class="viz-stage"><svg id="v3-svg" role="img" aria-label="Eight points sized by their AdaBoost weights, the current stump as a line, and the combined classifier as shading."></svg></div>
+    <div class="viz-stage"><svg id="v3-tab" role="img" aria-label="Table of rounds with each stump, its weighted error and its amount of say."></svg></div>
+  </div>
+  <div class="controls">
+    <div class="btn-row">
+      <button class="btn primary" type="button" id="v3-next">Next round</button>
+      <button class="btn" type="button" id="v3-reset">Reset</button>
+    </div>
+    <label class="switch"><input type="checkbox" id="v3-new"> Show new point (2, 2)</label>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Round t</span><span class="v" id="v3-t">0</span></div>
+    <div class="readout"><span class="k">Weighted error ε</span><span class="v" id="v3-eps">—</span></div>
+    <div class="readout accent"><span class="k">Amount of say α</span><span class="v" id="v3-a">—</span></div>
+    <div class="readout"><span class="k">Weight of s4</span><span class="v" id="v3-w4">0</span></div>
+    <div class="readout"><span class="k">Training correct</span><span class="v" id="v3-acc">0</span></div>
+  </div>
+  <p class="verdict" id="v3-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Round 1.</strong> All weights are 1/8. The best stump "+1 if <i>x</i><sub>1</sub> ≤ 3.5" misses only s4: ε = 0.125, α = ½ ln 7 ≈ 0.973. After the update s4 holds exactly half of all the weight.</span><button class="btn small" type="button" data-try3="1">Set it up</button></li>
+    <li><span><strong>Round 2.</strong> Any stump that misses s4 now has error ≥ 0.5, so the next stump must get s4 right: "−1 if <i>x</i><sub>2</sub> ≤ 3". It misses s5, s6, s7: ε = 3/14 ≈ 0.214, α ≈ 0.650.</span><button class="btn small" type="button" data-try3="2">Set it up</button></li>
+    <li><span><strong>A weighted vote.</strong> After round 3, show the new point (2, 2). Stump 1 says +1 (0.973) but stumps 2 and 3 say −1 (0.650 + 0.416). The sum is −0.093: Fail.</span><button class="btn small" type="button" data-try3="3">Set it up</button></li>
+    <li><span><strong>All correct.</strong> Run to round 5. Round 4 reuses the first stump with a new say, and after round 5 every training point is right.</span><button class="btn small" type="button" data-try3="5">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Data</strong> (x₁, x₂): Pass s1 (3, 7), s2 (2, 7), s3 (1, 6), s4 (7, 4); Fail s5 (5, 6), s6 (6, 4), s7 (7, 5), s8 (4, 2). Stumps try every midpoint of either feature, both ways round, and keep the lowest weighted error.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-boost2">
+  <h3 id="s-boost2">What each round does</h3>
+  <ol class="steps">
+    <li><strong>Pick a stump.</strong> Use weighted error (or weighted Gini): mistakes count by their weight, not by how many there are.</li>
+    <li><strong>Score it.</strong> ε<sub><i>t</i></sub> = total weight of its mistakes. Give it say <span class="m"><i>α</i><sub><i>t</i></sub> = ½ ln((1 − ε<sub><i>t</i></sub>)/ε<sub><i>t</i></sub>)</span>. A coin-flip stump (ε = ½) gets α = 0.</li>
+    <li><strong>Reweight.</strong> Multiply mistakes by e<sup><i>α</i></sup> and correct points by e<sup>−<i>α</i></sup>, then divide by the total so the weights sum to 1.</li>
+    <li><strong>The half rule.</strong> After normalising, the mistakes hold exactly half of the weight. So last round's stump now looks like a coin flip, and the next stump is forced to be different.</li>
+    <li><strong>Vote with weights.</strong> The final classifier is <span class="m"><i>H</i>(<i>x</i>) = sign(Σ<sub><i>t</i></sub> <i>α</i><sub><i>t</i></sub><i>h</i><sub><i>t</i></sub>(<i>x</i>))</span>, not a head count.</li>
+  </ol>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Point</th><th>Votes h₁ … h₄</th><th>Count + : −</th><th class="num">S = Σ α<sub>t</sub>h<sub>t</sub></th><th>H</th></tr></thead>
+      <tbody>
+        <tr><td>A</td><td>+ − − −</td><td>1 : 3</td><td class="num">1.099 − 0.549 − 0.424 − 0.203 = −0.077</td><td>−1</td></tr>
+        <tr><td>B</td><td>+ − − +</td><td>2 : 2 (tie)</td><td class="num">1.099 − 0.549 − 0.424 + 0.203 = +0.329</td><td>+1</td></tr>
+        <tr><td>C</td><td>− + + +</td><td>3 : 1</td><td class="num">−1.099 + 0.549 + 0.424 + 0.203 = +0.077</td><td>+1</td></tr>
+      </tbody>
+      <caption>Four stumps with ε = 0.10, 0.25, 0.30, 0.40 get α = 1.099, 0.549, 0.424, 0.203. A tie by count is settled clearly by the weights.</caption>
+    </table>
+  </div>
+  <h3>Gradient boosting</h3>
+  <p><span class="t">Gradient boosting</span> generalises the idea to any smooth loss. Each new small tree is fit to the <span class="t">residuals</span> (the errors still left) of the ensemble so far, and added with a small <span class="t">learning rate</span> <i>η</i>. XGBoost and LightGBM are popular implementations. AdaBoost is the same idea with a different loss: it is stagewise fitting of the exponential loss e<sup>−<i>yF</i>(<i>x</i>)</sup>, where <i>F</i> is the weighted vote so far.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th></th><th class="num"><i>x</i> = 1</th><th class="num">2</th><th class="num">3</th><th class="num">4</th><th class="num">SSE</th></tr></thead>
+      <tbody>
+        <tr><td>truth <i>y</i></td><td class="num">2</td><td class="num">4</td><td class="num">8</td><td class="num">10</td><td class="num"></td></tr>
+        <tr><td>start: predict the mean</td><td class="num">6</td><td class="num">6</td><td class="num">6</td><td class="num">6</td><td class="num"></td></tr>
+        <tr><td>residuals</td><td class="num">−4</td><td class="num">−2</td><td class="num">2</td><td class="num">4</td><td class="num">40</td></tr>
+        <tr><td>after one stump (× <i>η</i> = 0.5)</td><td class="num">4.5</td><td class="num">4.5</td><td class="num">7.5</td><td class="num">7.5</td><td class="num"></td></tr>
+        <tr><td>new residuals</td><td class="num">−2.5</td><td class="num">−0.5</td><td class="num">0.5</td><td class="num">2.5</td><td class="num">13</td></tr>
+      </tbody>
+      <caption>The stump splits at <i>x</i> &lt; 2.5 and predicts the mean residual on each side: −3 and +3. Half of that (<i>η</i> = 0.5) is added to the predictions.</caption>
+    </table>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th></th><th>Bagging / random forest</th><th>Boosting (AdaBoost)</th></tr></thead>
+      <tbody>
+        <tr><td>Training order</td><td>parallel, independent trees</td><td>sequential, each depends on the last</td></tr>
+        <tr><td>Base model</td><td>deep, unpruned trees</td><td>stumps (weak learners)</td></tr>
+        <tr><td>Data per model</td><td>bootstrap sample, equal weights</td><td>all points, adaptive weights</td></tr>
+        <tr><td>Votes</td><td>equal</td><td>weighted by α<sub>t</sub></td></tr>
+        <tr><td>Mainly reduces</td><td>variance</td><td>bias (and some variance)</td></tr>
+        <tr><td>More models</td><td>never causes overfitting</td><td>can overfit noisy labels after many rounds</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">04</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Ensemble method</dt><dd>Combine many models into one prediction.</dd></div>
+    <div><dt>High variance</dt><dd>The model changes a lot when the training data changes a little.</dd></div>
+    <div><dt>Bootstrap sample</dt><dd><i>N</i> draws with replacement from the <i>N</i> training points.</dd></div>
+    <div><dt>Bagging</dt><dd>Bootstrap aggregating: train one model per bootstrap sample, then vote or average.</dd></div>
+    <div><dt>Majority vote / average</dt><dd>How bagging combines: most common class, or mean value for regression.</dd></div>
+    <div><dt>Out-of-bag (OOB) points</dt><dd>Points a given bootstrap sample missed: about 36.8% for large <i>N</i>.</dd></div>
+    <div><dt>OOB error</dt><dd>Error on each point using only trees that never saw it: a free test-error estimate.</dd></div>
+    <div><dt>Correlation ρ between trees</dt><dd>How alike their errors are. Sets the floor <i>ρσ</i><sup>2</sup> on the ensemble's variance.</dd></div>
+    <div><dt>Random forest</dt><dd>Bagged trees that consider only <i>m</i> random features at each node.</dd></div>
+    <div><dt>m (max features)</dt><dd>Features offered per node; about √<i>d</i> for classification, <i>d</i>/3 for regression.</dd></div>
+    <div><dt>Variable importance</dt><dd>Impurity importance (total Gini drop) or permutation importance (OOB error rise when shuffled).</dd></div>
+    <div><dt>Boosting</dt><dd>Build models in sequence, each focusing on the previous ones' mistakes.</dd></div>
+    <div><dt>AdaBoost</dt><dd>Boosting with stumps, sample weights and an α-weighted vote.</dd></div>
+    <div><dt>Decision stump</dt><dd>A one-split tree with two leaves.</dd></div>
+    <div><dt>Weak learner</dt><dd>A model only slightly better than random guessing.</dd></div>
+    <div><dt>Sample weights w<sub>i</sub></dt><dd>How much each training point counts; they sum to 1.</dd></div>
+    <div><dt>Weighted error ε<sub>t</sub></dt><dd>Total weight of the stump's mistakes (a sum of weights, not a count).</dd></div>
+    <div><dt>Amount of say α<sub>t</sub></dt><dd>½ ln((1 − ε)/ε): the stump's vote strength.</dd></div>
+    <div><dt>Weighted Gini</dt><dd>Gini using fractions of weight instead of fractions of points.</dd></div>
+    <div><dt>Normaliser Z<sub>t</sub></dt><dd>Sum of weights after the update, 2√(ε(1 − ε)); dividing by it makes them sum to 1.</dd></div>
+    <div><dt>Gradient boosting</dt><dd>Each new tree fits the current residuals (negative gradient) and is added with learning rate <i>η</i>.</dd></div>
+    <div><dt>Residual</dt><dd><i>y</i> minus the current prediction.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">05</span>The maths, gently</h2>
+  <h3>Why a vote helps</h3>
+  <div class="math">P(vote wrong) = 3<i>ε</i><sup>2</sup>(1 − <i>ε</i>) + <i>ε</i><sup>3</sup> &lt; <i>ε</i>&nbsp; ⇔&nbsp; (2<i>ε</i> − 1)(<i>ε</i> − 1) &gt; 0</div>
+  <dl class="where">
+    <div><dt><i>ε</i></dt><dd>each model's chance of being wrong, with three models whose mistakes are independent</dd></div>
+    <div><dt>3<i>ε</i><sup>2</sup>(1 − <i>ε</i>)</dt><dd>exactly two of the three wrong (3 ways to choose which two)</dd></div>
+  </dl>
+  <p>When <i>ε</i> &lt; ½ both brackets are negative, so the product is positive and the vote wins. If all models made identical mistakes, the vote would be exactly as wrong as one model: the gain comes from independence.</p>
+  <h3>Out-of-bag share</h3>
+  <div class="math">P(point never drawn) = (1 − 1/<i>N</i>)<sup><i>N</i></sup> → e<sup>−1</sup> ≈ 0.368</div>
+  <dl class="where">
+    <div><dt><i>N</i></dt><dd>number of training points, and number of draws</dd></div>
+    <div><dt>1 − 1/<i>N</i></dt><dd>chance one draw misses a given point</dd></div>
+  </dl>
+  <p>Values: <i>N</i> = 5 gives 0.328, <i>N</i> = 10 gives 0.349, <i>N</i> = 100 gives 0.366.</p>
+  <h3>Variance of an average</h3>
+  <div class="math">Var( (1/<i>B</i>) Σ<sub><i>b</i></sub> <i>f</i><sub><i>b</i></sub> ) = <i>ρσ</i><sup>2</sup> + (1 − <i>ρ</i>)<i>σ</i><sup>2</sup> / <i>B</i></div>
+  <dl class="where">
+    <div><dt><i>f</i><sub><i>b</i></sub></dt><dd>prediction of model <i>b</i></dd></div>
+    <div><dt><i>σ</i><sup>2</sup></dt><dd>variance of one model's prediction</dd></div>
+    <div><dt><i>ρ</i></dt><dd>correlation between two models' predictions</dd></div>
+    <div><dt><i>B</i></dt><dd>number of models averaged</dd></div>
+  </dl>
+  <h3>AdaBoost</h3>
+  <div class="math left"><i>ε</i><sub><i>t</i></sub> = Σ<sub><i>i</i> wrong</sub> <i>w</i><sub><i>i</i></sub>,&nbsp;&nbsp; <i>α</i><sub><i>t</i></sub> = ½ ln((1 − <i>ε</i><sub><i>t</i></sub>)/<i>ε</i><sub><i>t</i></sub>)<br><i>w</i><sub><i>i</i></sub> ← <i>w</i><sub><i>i</i></sub> · exp(−<i>α</i><sub><i>t</i></sub> <i>y</i><sub><i>i</i></sub> <i>h</i><sub><i>t</i></sub>(<i>x</i><sub><i>i</i></sub>)) / <i>Z</i><sub><i>t</i></sub><br><i>H</i>(<i>x</i>) = sign( Σ<sub><i>t</i></sub> <i>α</i><sub><i>t</i></sub> <i>h</i><sub><i>t</i></sub>(<i>x</i>) )</div>
+  <dl class="where">
+    <div><dt><i>y</i><sub><i>i</i></sub>, <i>h</i><sub><i>t</i></sub>(<i>x</i><sub><i>i</i></sub>)</dt><dd>true label and stump vote, each +1 or −1; their product is +1 if right, −1 if wrong</dd></div>
+    <div><dt><i>w</i><sub><i>i</i></sub></dt><dd>weight of point <i>i</i>, starting at 1/<i>N</i></dd></div>
+    <div><dt><i>Z</i><sub><i>t</i></sub></dt><dd>the sum of the updated weights, = 2√(<i>ε</i>(1 − <i>ε</i>))</dd></div>
+    <div><dt>ln</dt><dd>natural log (base e)</dd></div>
+  </dl>
+  <p>Say values: <i>ε</i> = 0.10 → 1.099; 0.25 → 0.549; 0.30 → 0.424; 0.40 → 0.203. Mistakes total <i>ε</i>e<sup><i>α</i></sup> = √(<i>ε</i>(1 − <i>ε</i>)) and correct points (1 − <i>ε</i>)e<sup>−<i>α</i></sup> = √(<i>ε</i>(1 − <i>ε</i>)): equal, so each is half after normalising. Shortcut: wrong points grow by (1 − <i>ε</i>)/<i>ε</i> relative to right ones. In round 1 that is 7, so s4 has 7 units and the other seven have 1 each: s4 = 7/14 = ½.</p>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>ε is a sum of weights, not a count of mistakes. Renormalise every round. Boosting trains on all points (correct ones weigh less). Use the natural log. And the bootstrap draws rows <em>with</em> replacement, while a random forest draws features <em>without</em> replacement, fresh at every node.</p>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">06</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>Bagging: <i>B</i> bootstrap samples → <i>B</i> deep trees → vote or average. It cuts variance.</li>
+      <li>Each bootstrap sample leaves out about 36.8% of points; their predictions give the free OOB error.</li>
+      <li>Averaging cannot remove the shared part <i>ρσ</i><sup>2</sup>. Random forests lower <i>ρ</i> by offering only <i>m</i> ≈ √<i>d</i> random features at each node.</li>
+      <li>AdaBoost: best weighted stump → ε → α = ½ ln((1 − ε)/ε) → mistakes × e<sup>α</sup>, rest × e<sup>−α</sup> → normalise. Mistakes then hold exactly half the weight.</li>
+      <li>Final boosted answer: sign(Σ α<sub>t</sub>h<sub>t</sub>(x)), a weighted vote.</li>
+      <li>Bagging is parallel and fights variance; boosting is sequential and fights bias. Gradient boosting fits each new tree to the residuals.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">07</span>Go deeper</h2>
+  <p>AdaBoost and gradient boosting worked through by hand, every formula in one place, and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" role="group" id="ws1" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: three rounds of AdaBoost</h4>
+      <p>Pass (+1): s1 (3, 7), s2 (2, 7), s3 (1, 6), s4 (7, 4). Fail (−1): s5 (5, 6), s6 (6, 4), s7 (7, 5), s8 (4, 2). Every weight starts at 1/8.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="Eight points, red for pass and blue for fail, drawn with area proportional to their current weight, and the current stump as an orange line."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Round 1, best stump "+1 if <i>x</i><sub>1</sub> ≤ 3.5 (and −1 otherwise)": it misses only s4. &nbsp;<i>ε</i><sub>1</sub> = 1/8 = 0.125.</div>
+          <p class="step-why">A <strong>stump</strong> is a one-question tree. We tried every axis cut, both ways round, and this one has the smallest weighted error; the runners-up miss two points (<i>ε</i> = 0.25). With equal weights, the weighted error is just the share of mistakes.</p></li>
+        <li><div class="step-work"><i>α</i><sub>1</sub> = ½ ln((1 − 0.125)/0.125) = ½ ln 7 ≈ 0.973.</div>
+          <p class="step-why">A good stump (small <i>ε</i>) earns a loud vote.</p></li>
+        <li><div class="step-work">Reweight: s4 × e<sup>0.973</sup>, the rest × e<sup>−0.973</sup>. Ratio 7 : 1, so s4 = 7/14 = 0.5 and each other point 1/14 ≈ 0.071.</div>
+          <p class="step-why">Where does 7 : 1 come from? Wrong points are multiplied by e<sup><i>α</i></sup> and right ones by e<sup>−<i>α</i></sup>, so the ratio is e<sup>2<i>α</i></sup> = (1 − <i>ε</i>)/<i>ε</i> = 0.875/0.125 = 7. Then all weights are rescaled to add to 1: 7 + 7 × 1 = 14 parts. The one mistake now holds half of all the weight. The next stump cannot ignore s4.</p></li>
+        <li><div class="step-work">Round 2, choose the stump: any stump that misses s4 has <i>ε</i> ≥ 0.5. Best: "−1 if <i>x</i><sub>2</sub> ≤ 3 (and +1 otherwise)", missing s5, s6, s7.</div>
+          <p class="step-why">s4 alone weighs 0.5, so the stump must get it right. Of all axis cuts, this one has the smallest weighted error; the runner-up "−1 if <i>x</i><sub>1</sub> ≤ 6.5" scores 4/14 ≈ 0.286.</p></li>
+        <li><div class="step-work"><i>ε</i><sub>2</sub> = 3 × 1/14 = 3/14 ≈ 0.214, &nbsp;<i>α</i><sub>2</sub> = ½ ln((1 − 3/14)/(3/14)) = ½ ln(11/3) ≈ 0.650.</div>
+          <p class="step-why">Three mistakes, but each weighs only 1/14, so the weighted error is small and the stump earns a fair vote.</p></li>
+        <li><div class="step-work">Reweight: s5, s6, s7 = 1/6 each (half in total); s4 = 7/22 ≈ 0.318; s1, s2, s3, s8 = 1/22 ≈ 0.045.</div>
+          <p class="step-why">The half rule again: the latest mistakes share half of the weight, the correct points share the other half in their old proportions.</p></li>
+        <li><div class="step-work">Round 3: "−1 if <i>x</i><sub>1</sub> ≤ 6.5 (and +1 otherwise)" misses s1, s2, s3, s7. &nbsp;<i>ε</i><sub>3</sub> = 3/22 + 1/6 ≈ 0.303, <i>α</i><sub>3</sub> ≈ 0.416.</div>
+          <p class="step-why">The heavy points s5 and s6 are now right. The light ones it misses cost little. It narrowly beats the rival "+1 if <i>x</i><sub>1</sub> ≤ 3.5", which misses only s4 but s4 now weighs 7/22 ≈ 0.318.</p></li>
+        <li><div class="step-work">New point (2, 2): <i>h</i><sub>1</sub> = +1, <i>h</i><sub>2</sub> = −1, <i>h</i><sub>3</sub> = −1. &nbsp;0.973 − 0.650 − 0.416 = −0.093 → Fail.</div>
+          <p class="step-why">The final answer is a weighted vote. The single strongest stump says Pass, but the two others together outweigh it.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" role="group" data-auto aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: two rounds of gradient boosting</h4>
+      <p>Four points <i>x</i> = 1, 2, 3, 4 with <i>y</i> = 2, 4, 8, 10. Each round fits a stump to the residuals; learning rate <span class="m"><i>η</i> = 0.5</span>.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">Start: predict the mean, (2 + 4 + 8 + 10)/4 = 6. Residuals <i>y</i> − 6 = (−4, −2, 2, 4); SSE = 16 + 4 + 4 + 16 = 40.</div>
+          <p class="step-why">The simplest model guesses one number for everyone. The residuals are what it still gets wrong.</p></li>
+        <li><div class="step-work">Fit a stump to the residuals. Splits at 1.5, 2.5, 3.5 leave SSE 18.67, 4, 18.67. Best: <i>x</i> &lt; 2.5, leaf values −3 and +3.</div>
+          <p class="step-why">The new tree learns the errors, not the original targets. Each leaf predicts the mean residual on its side.</p></li>
+        <li><div class="step-work">Update: 6 + 0.5 × (−3) = 4.5 for <i>x</i> = 1, 2; 6 + 0.5 × 3 = 7.5 for <i>x</i> = 3, 4.</div>
+          <p class="step-why">We add only half of the stump's correction. Small steps make the ensemble harder to overfit.</p></li>
+        <li><div class="step-work">New residuals (−2.5, −0.5, 0.5, 2.5); SSE = 6.25 + 0.25 + 0.25 + 6.25 = 13.</div>
+          <p class="step-why">One round cut the squared error from 40 to 13.</p></li>
+        <li><div class="step-work">Round 2: the best stump is again <i>x</i> &lt; 2.5, leaf values −1.5 and +1.5. Predictions 3.75, 3.75, 8.25, 8.25.</div>
+          <p class="step-why">The same recipe on what is left. Each round chips away at the remaining error.</p></li>
+        <li><div class="step-work">Residuals (−1.75, 0.25, −0.25, 1.75); SSE = 6.25.</div>
+          <p class="step-why">40, then 13, then 6.25. Boosting reduces bias step by step, one small tree at a time.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Majority vote of three</h4>
+      <div class="math">P(vote wrong) = 3<i>ε</i><sup>2</sup>(1 − <i>ε</i>) + <i>ε</i><sup>3</sup> <span class="eq-note">less than <i>ε</i> whenever <i>ε</i> &lt; ½ (<i>ε</i> = 0.2 gives 0.104)</span></div>
+      <dl class="where">
+        <div><dt><i>ε</i></dt><dd>each model's chance of being wrong, mistakes independent</dd></div>
+      </dl>
+      <p class="use-when">you want to see why voting helps, and why it needs independent mistakes.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Out-of-bag share</h4>
+      <div class="math left">P(point never drawn) = (1 − 1/<i>N</i>)<sup><i>N</i></sup><br>&nbsp;&nbsp;&nbsp;&nbsp;→ e<sup>−1</sup> ≈ 0.368</div>
+      <dl class="where">
+        <div><dt><i>N</i></dt><dd>number of training points and of draws with replacement</dd></div>
+      </dl>
+      <p class="use-when">you estimate test error for free from the left-out points.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Variance of an average</h4>
+      <div class="math">Var((1/<i>B</i>) Σ<sub><i>b</i></sub> <i>f</i><sub><i>b</i></sub>) = <i>ρσ</i><sup>2</sup> + (1 − <i>ρ</i>)<i>σ</i><sup>2</sup>/<i>B</i></div>
+      <dl class="where">
+        <div><dt><i>σ</i><sup>2</sup></dt><dd>variance of one model's prediction</dd></div>
+        <div><dt><i>ρ</i></dt><dd>correlation between two models</dd></div>
+        <div><dt><i>B</i></dt><dd>number of models averaged</dd></div>
+      </dl>
+      <p class="use-when">you ask how much more trees can help (never below <i>ρσ</i><sup>2</sup>).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Random forest feature count</h4>
+      <div class="math"><i>m</i> = ⌊√<i>d</i>⌋ (classification), &nbsp;⌊<i>d</i>/3⌋ (regression)</div>
+      <dl class="where">
+        <div><dt><i>d</i></dt><dd>number of features</dd></div>
+        <div><dt><i>m</i></dt><dd>features offered at each node, drawn fresh each time</dd></div>
+      </dl>
+      <p class="use-when">you want trees that disagree more, to lower <i>ρ</i>.</p>
+    </li>
+    <li class="formula-card">
+      <h4>AdaBoost error and say</h4>
+      <div class="math left"><i>ε</i><sub><i>t</i></sub> = Σ<sub><i>i</i> wrong</sub> <i>w</i><sub><i>i</i></sub><br><i>α</i><sub><i>t</i></sub> = ½ ln((1 − <i>ε</i><sub><i>t</i></sub>)/<i>ε</i><sub><i>t</i></sub>)</div>
+      <dl class="where">
+        <div><dt><i>w</i><sub><i>i</i></sub></dt><dd>weight of point <i>i</i>, starting at 1/<i>N</i></dd></div>
+        <div><dt>ln</dt><dd>natural log</dd></div>
+      </dl>
+      <p class="use-when">you score a stump (<i>ε</i> = 0.10 → 1.099, 0.25 → 0.549, 0.40 → 0.203).</p>
+    </li>
+    <li class="formula-card">
+      <h4>AdaBoost reweighting</h4>
+      <div class="math left"><i>w</i><sub><i>i</i></sub> ← <i>w</i><sub><i>i</i></sub> · exp(−<i>α</i><sub><i>t</i></sub><i>y</i><sub><i>i</i></sub><i>h</i><sub><i>t</i></sub>(<i>x</i><sub><i>i</i></sub>)) / <i>Z</i><sub><i>t</i></sub><br><i>Z</i><sub><i>t</i></sub> = 2√(<i>ε</i>(1 − <i>ε</i>))</div>
+      <dl class="where">
+        <div><dt><i>y</i><sub><i>i</i></sub><i>h</i><sub><i>t</i></sub>(<i>x</i><sub><i>i</i></sub>)</dt><dd>+1 if the stump is right, −1 if wrong</dd></div>
+        <div><dt><i>Z</i><sub><i>t</i></sub></dt><dd>sum of updated weights, so they add to 1</dd></div>
+      </dl>
+      <p class="use-when">you move to the next round: mistakes end up holding exactly half the weight.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Final boosted classifier</h4>
+      <div class="math"><i>H</i>(<i>x</i>) = sign(Σ<sub><i>t</i></sub> <i>α</i><sub><i>t</i></sub><i>h</i><sub><i>t</i></sub>(<i>x</i>))</div>
+      <dl class="where">
+        <div><dt><i>h</i><sub><i>t</i></sub>(<i>x</i>)</dt><dd>stump <i>t</i>'s vote, +1 or −1</dd></div>
+      </dl>
+      <p class="use-when">you classify a new point (the last step of Example 1).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Gradient boosting step</h4>
+      <div class="math"><i>F</i>(<i>x</i>) ← <i>F</i>(<i>x</i>) + <i>η</i> · <i>h</i>(<i>x</i>), &nbsp;<i>h</i> fit to <i>y</i> − <i>F</i>(<i>x</i>)</div>
+      <dl class="where">
+        <div><dt><i>F</i></dt><dd>the ensemble's prediction so far</dd></div>
+        <div><dt><i>h</i></dt><dd>a small tree fit to the residuals</dd></div>
+        <div><dt><i>η</i></dt><dd>learning rate (shrinkage), such as 0.1 or 0.5</dd></div>
+      </dl>
+      <p class="use-when">you boost with squared error or any smooth loss (Example 2).</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"ε counts the mistakes"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>In round 2 the stump makes 3 mistakes out of 8, so <i>ε</i> = 3/8.</p></div>
+        <div class="mistake-right"><p><i>ε</i> is a sum of weights. Each of those mistakes weighs 1/14, so <i>ε</i> = 3/14 ≈ 0.214. Renormalise the weights every round.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Enough trees drive the variance to zero"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Average 1000 bagged trees and the wobble disappears.</p></div>
+        <div class="mistake-right"><p>Only the independent part shrinks. With <i>σ</i><sup>2</sup> = 1, <i>ρ</i> = 0.5: 0.55 at <i>B</i> = 10, 0.5005 at <i>B</i> = 1000. Lower <i>ρ</i> instead (random forests).</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Variance of the average against the number of trees: it falls fast from 1 and flattens onto a floor at 0.5."></svg>
+        <figcaption>Variance of an average of <i>B</i> trees, <i>σ</i><sup>2</sup> = 1, <i>ρ</i> = 0.5: it levels off at 0.5.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"A random forest picks its features once per tree"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Each tree gets its own fixed subset of features.</p></div>
+        <div class="mistake-right"><p>A fresh random set of <i>m</i> features is drawn at <em>every node</em>, without replacement. The bootstrap, by contrast, draws <em>rows</em> with replacement.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"The final vote is a head count"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Two stumps say +1 and two say −1: a tie.</p></div>
+        <div class="mistake-right"><p>Votes are weighted by <i>α</i>. With <i>α</i> = 1.099, 0.549, 0.424, 0.203 and votes +, −, −, +: 1.099 − 0.549 − 0.424 + 0.203 = +0.329 → +1.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Boosting never overfits, like bagging"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Adding rounds is as safe as adding bagged trees.</p></div>
+        <div class="mistake-right"><p>More bagged trees never cause overfitting. Boosting keeps chasing the hardest points, so after many rounds it can fit noisy labels. Stop early, chosen by validation.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="decision-trees.html"><span class="lead-kicker">Look back</span><span class="lead-title">Decision trees, impurity &amp; pruning</span><span class="lead-why">The building block: how one tree and one stump choose their split.</span></a></li>
+    <li><a class="lead-card" href="bias-variance.html"><span class="lead-kicker">Look back</span><span class="lead-title">Bias-variance, overfitting &amp; cross-validation</span><span class="lead-why">Bagging fights variance, boosting fights bias. This page explains both words.</span></a></li>
+    <li><a class="lead-card" href="kmeans.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Clustering &amp; K-means</span><span class="lead-why">Learning with no labels at all: finding groups in the data.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="decision-trees.html"><small>← Previous</small><span class="title">Decision trees, impurity &amp; pruning</span></a>
+  <a class="next" href="kmeans.html"><small>Next →</small><span class="title">Clustering &amp; K-means</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ================= VIZ 1: bootstrap ================= */
+  var svg1 = V.$('#v1-svg');
+  V.attr(svg1, { viewBox: '0 0 640 230' });
+  var rng1 = V.rng(17);
+  var s1 = { N: 10, draws: [], shown: 0, total: 0, oobSum: 0 };
+  function th1(N) { return Math.pow(1 - 1 / N, N); }
+  function draw1() {
+    V.clear(svg1);
+    var N = s1.N, cw = Math.min(56, 600 / N), x0 = 320 - cw * N / 2;
+    var counts = new Array(N).fill(0), shown = s1.draws.slice(0, s1.shown);
+    shown.forEach(function (k) { counts[k]++; });
+    var done = s1.shown === s1.draws.length && s1.draws.length > 0;
+    V.svg('text', { x: 20, y: 20, 'class': 'lbl-muted', text: 'training points (count = times picked)' }, svg1);
+    for (var k = 0; k < N; k++) {
+      var cx = x0 + k * cw + cw / 2, oob = done && counts[k] === 0;
+      V.svg('rect', { x: cx - cw / 2 + 3, y: 32, width: cw - 6, height: 44, rx: 6, 'class': (oob ? 'f-none s-muted dashed' : counts[k] ? 'fs-blue s-blue' : 'node'), 'stroke-width': 1.2 }, svg1);
+      V.svg('text', { x: cx, y: 50, 'class': 'lbl-sm', 'text-anchor': 'middle', text: 'P' + (k + 1) }, svg1);
+      V.svg('text', { x: cx, y: 68, 'class': 'lbl', 'text-anchor': 'middle', text: s1.draws.length ? String(counts[k]) : '' }, svg1);
+    }
+    V.svg('text', { x: 20, y: 110, 'class': 'lbl-muted', text: 'draws, in order (with replacement)' }, svg1);
+    var dw = Math.min(40, 600 / Math.max(N, 1));
+    shown.forEach(function (kk, i) {
+      var cx = 320 - dw * N / 2 + i * dw + dw / 2, last = i === shown.length - 1 && !done;
+      V.svg('circle', { cx: cx, cy: 140, r: Math.min(14, dw / 2 - 2), 'class': last ? 'f-accent' : 'fs-blue s-blue', 'stroke-width': 1 }, svg1);
+      V.svg('text', { x: cx, y: 144, 'class': 'lbl-sm', 'text-anchor': 'middle', text: String(kk + 1) }, svg1);
+    });
+    if (done) {
+      var oobN = counts.filter(function (c) { return c === 0; }).length;
+      V.svg('text', { x: 320, y: 196, 'class': 'ann', 'text-anchor': 'middle', text: oobN + ' of ' + N + ' points never drawn: out-of-bag for this tree' }, svg1);
+    }
+    var distinct = counts.filter(function (c) { return c > 0; }).length;
+    V.text('#v1-dist', s1.draws.length ? distinct + ' of ' + N : '—');
+    V.text('#v1-oob', done ? (N - distinct) + ' (' + V.pct((N - distinct) / N, 0) + ')' : '—');
+    V.text('#v1-avg', s1.total ? V.fmt(s1.oobSum / s1.total, 3) + ' (' + s1.total + (s1.total === 1 ? ' sample)' : ' samples)') : '—');
+    V.text('#v1-th', V.fmt(th1(N), 3));
+    var el = V.$('#v1-verdict');
+    V.text(el, s1.total >= 100 ? 'Averaged over ' + s1.total + ' samples, the out-of-bag share is ' + V.fmt(s1.oobSum / s1.total, 3) + ', close to the theory ' + V.fmt(th1(N), 3) + '. As N grows it approaches e⁻¹ ≈ 0.368.' : 'Each draw picks any point with chance 1/' + N + ', so repeats are common and some points get skipped.');
+  }
+  function sample(N) { var d = []; for (var i = 0; i < N; i++) d.push(Math.floor(rng1() * N)); return d; }
+  function record(d, N) { var seen = new Array(N).fill(false); d.forEach(function (k) { seen[k] = true; }); s1.total++; s1.oobSum += seen.filter(function (x) { return !x; }).length / N; }
+  var anim1 = V.ticker(function () { s1.shown++; draw1(); return s1.shown < s1.draws.length; }, 0.12);
+  function drawOne() {
+    anim1.stop();
+    s1.draws = sample(s1.N); record(s1.draws, s1.N);
+    if (V.reducedMotion()) { s1.shown = s1.draws.length; draw1(); return; }
+    s1.shown = 0; draw1(); anim1.start();
+  }
+  function drawMany() { anim1.stop(); for (var i = 0; i < 500; i++) { var d = sample(s1.N); record(d, s1.N); if (i === 499) s1.draws = d; } s1.shown = s1.draws.length; draw1(); }
+  var n1 = V.bindSlider('#v1-n', { out: '#v1-n-out', fmt: function (v) { return String(v); }, onInput: function (v) { anim1.stop(); s1.N = v; s1.draws = []; s1.shown = 0; s1.total = 0; s1.oobSum = 0; draw1(); } });
+  V.$('#v1-draw').addEventListener('click', drawOne);
+  V.$('#v1-many').addEventListener('click', drawMany);
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var k = b.getAttribute('data-try');
+      n1.set(k === 'big' ? 30 : 10);
+      if (k === 'one') drawOne(); else drawMany();
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  s1.draws = sample(s1.N); record(s1.draws, s1.N); s1.shown = s1.draws.length;
+  draw1();
+
+  /* ================= VIZ 2: forest ================= */
+  /** Fully grown Gini tree with a sorted sweep; at each node only m random features are searched. */
+  function grow(X, Y, idx, rng, m) {
+    var n = idx.length, c1 = 0, q;
+    for (q = 0; q < n; q++) c1 += Y[idx[q]];
+    if (c1 === 0 || c1 === n || n <= 1) return { leaf: true, p: c1 / n };
+    var fs = [0, 1];
+    if (m < 2) fs = [rng() < 0.5 ? 0 : 1];
+    var best = Infinity, bj = -1, bs = 0;
+    fs.forEach(function (j) {
+      var srt = idx.slice().sort(function (a, b) { return X[a][j] - X[b][j]; }), l1 = 0;
+      for (var i = 0; i + 1 < n; i++) {
+        l1 += Y[srt[i]];
+        var a = X[srt[i]][j], b = X[srt[i + 1]][j];
+        if (a === b) continue;
+        var nl = i + 1, nr = n - nl, r1 = c1 - l1;
+        var g = (2 * l1 * (1 - l1 / nl) + 2 * r1 * (1 - r1 / nr)) / n;
+        if (g < best - 1e-12) { best = g; bj = j; bs = (a + b) / 2; }
+      }
+    });
+    if (bj < 0) return { leaf: true, p: c1 / n };
+    var L = [], R = [];
+    idx.forEach(function (i) { (X[i][bj] < bs ? L : R).push(i); });
+    return { j: bj, s: bs, yes: grow(X, Y, L, rng, m), no: grow(X, Y, R, rng, m) };
+  }
+  function tpred(t, x) { while (!t.leaf) t = x[t.j] < t.s ? t.yes : t.no; return t.p >= 0.5 ? 1 : 0; }
+  function make2(n, seed) {
+    var r = V.rng(seed), X = [], Y = [];
+    for (var i = 0; i < n; i++) { var x = [r() * 10, r() * 10], y = x[1] > 5 + 2.2 * Math.sin(x[0] * 0.9) ? 1 : 0; if (r() < 0.12) y = 1 - y; X.push(x); Y.push(y); }
+    return { X: X, Y: Y };
+  }
+  var TR = make2(150, 21), TE = make2(600, 77), NB = 100, G = 40;
+  var GRID = [];
+  for (var gj = 0; gj < G; gj++) for (var gi = 0; gi < G; gi++) GRID.push([(gi + 0.5) * 10 / G, 10 - (gj + 0.5) * 10 / G]);
+  function buildForest(m, seed) {
+    var r = V.rng(seed), F = { teP: [], gridP: [], inbag: [], trP: [] };
+    for (var b = 0; b < NB; b++) {
+      var idx = [], ib = new Uint8Array(TR.X.length);
+      for (var i = 0; i < TR.X.length; i++) { var k = Math.floor(r() * TR.X.length); idx.push(k); ib[k] = 1; }
+      var t = grow(TR.X, TR.Y, idx, r, m);
+      F.inbag.push(ib);
+      F.teP.push(TE.X.map(function (x) { return tpred(t, x); }));
+      F.gridP.push(GRID.map(function (x) { return tpred(t, x); }));
+      F.trP.push(TR.X.map(function (x) { return tpred(t, x); }));
+    }
+    // accuracy of the vote for every B, and average single-tree accuracy
+    F.curve = []; var votes = new Array(TE.X.length).fill(0), single = 0;
+    for (b = 0; b < NB; b++) {
+      var ok = 0, okS = 0;
+      for (i = 0; i < TE.X.length; i++) { votes[i] += F.teP[b][i]; if ((votes[i] / (b + 1) >= 0.5 ? 1 : 0) === TE.Y[i]) ok++; if (F.teP[b][i] === TE.Y[i]) okS++; }
+      F.curve.push(ok / TE.X.length); single += okS / TE.X.length;
+    }
+    F.single = single / NB;
+    return F;
+  }
+  var FOREST = { bag: buildForest(2, 5), rf: buildForest(1, 6) };
+  var svg2 = V.$('#v2-svg');
+  var P2 = V.plot(svg2, { w: 420, h: 420, m: { t: 16, r: 16, b: 40, l: 40 }, x: [0, 10], y: [0, 10] });
+  var heat2 = P2.layer('heat');
+  V.axes(P2.layer('axes', true), P2.xs, P2.ys, { xTicks: 5, yTicks: 5, grid: false, xLabel: 'x₁', yLabel: 'x₂' });
+  V.svg('path', { d: V.fnPath(function (x) { return 5 + 2.2 * Math.sin(x * 0.9); }, P2.xs, P2.ys, 0, 10), 'class': 'curve thin dashed s-ink2' }, P2.layer('truth'));
+  var pts2 = P2.layer('pts');
+  TR.X.forEach(function (x, i) { V.svg('circle', { cx: P2.xs(x[0]), cy: P2.ys(x[1]), r: 3.5, 'class': (TR.Y[i] ? 'f-red' : 'f-blue') + ' s-surface', 'stroke-width': 0.8 }, pts2); });
+  var cells2 = GRID.map(function (g, k) {
+    var i = k % G, j = Math.floor(k / G);
+    return V.svg('rect', { x: P2.x0 + i * P2.iw / G, y: P2.y1 + j * P2.ih / G, width: P2.iw / G + 0.6, height: P2.ih / G + 0.6 }, heat2);
+  });
+  var svgA = V.$('#v2-acc');
+  var PA = V.plot(svgA, { w: 340, h: 420, m: { t: 16, r: 16, b: 40, l: 44 }, x: [1, 100], y: [0.6, 0.9] });
+  V.axes(PA.layer('axes', true), PA.xs, PA.ys, { xTicks: 5, yTicks: 6, xLabel: 'trees B', yLabel: 'test accuracy', fmtY: function (v) { return V.pct(v); } });
+  var accG = PA.layer('lines');
+  ['bag', 'rf'].forEach(function (k) {
+    var F = FOREST[k];
+    V.svg('path', { d: V.path(F.curve.map(function (a, b) { return [PA.xs(b + 1), PA.ys(a)]; })), 'class': 'curve ' + (k === 'bag' ? 's-blue' : 's-violet') }, accG);
+  });
+  var singleLine = V.svg('line', { 'class': 'curve thin dashed s-muted' }, accG);
+  var curB = V.svg('line', { 'class': 'leader' }, PA.layer('cur', true));
+  var curDot = V.svg('circle', { r: 6, 'class': 'f-accent' }, PA.layer('cur', true));
+  var s2 = { m: 'bag', B: 1, one: false };
+  function draw2() {
+    var F = FOREST[s2.m], B = s2.B, c = V.colors();
+    cells2.forEach(function (cell, k) {
+      var v;
+      if (s2.one) v = F.gridP[B - 1][k];
+      else { v = 0; for (var b = 0; b < B; b++) v += F.gridP[b][k]; v /= B; }
+      cell.setAttribute('fill', v >= 0.5 ? V.mix(c.surface, c.red, (v - 0.5) * 2 * 0.45) : V.mix(c.surface, c.blue, (0.5 - v) * 2 * 0.45));
+    });
+    V.attr(singleLine, { x1: PA.x0, x2: PA.x1, y1: PA.ys(F.single), y2: PA.ys(F.single) });
+    V.attr(curB, { x1: PA.xs(B), x2: PA.xs(B), y1: PA.y1, y2: PA.y0 });
+    var te;
+    if (s2.one) { var ok = 0; TE.X.forEach(function (x, i) { if (F.teP[B - 1][i] === TE.Y[i]) ok++; }); te = ok / TE.X.length; }
+    else te = F.curve[B - 1];
+    V.attr(curDot, { cx: PA.xs(B), cy: PA.ys(te) });
+    // OOB accuracy for the first B trees
+    var okO = 0, nO = 0;
+    TR.X.forEach(function (x, i) {
+      var v = 0, cnt = 0;
+      for (var b = 0; b < B; b++) if (!F.inbag[b][i]) { v += F.trP[b][i]; cnt++; }
+      if (cnt) { nO++; if ((v / cnt >= 0.5 ? 1 : 0) === TR.Y[i]) okO++; }
+    });
+    V.text('#v2-te', V.pct(te, 1));
+    V.text('#v2-oob', nO ? V.pct(okO / nO, 1) + ' (' + nO + ' pts)' : '—');
+    V.text('#v2-single', V.pct(F.single, 1));
+    var el = V.$('#v2-verdict'), msg, cls = '';
+    if (s2.one) msg = 'Tree number ' + B + ' alone: ' + V.pct(te, 1) + ' on test data. Its slivers wrap around flipped labels in its own bootstrap sample.';
+    else if (B === 1) msg = 'A single deep tree: low bias, high variance. Add trees to average the slivers away.';
+    else if (te > F.single + 0.03) { msg = B + ' trees voting: ' + V.pct(te, 1) + ', well above a typical single tree (' + V.pct(F.single, 1) + '). Pale shading marks where the trees disagree.'; cls = 'good'; }
+    else msg = B + ' trees voting: ' + V.pct(te, 1) + '. With few trees the vote is still noisy; add more.';
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  var m2 = V.bindRadios('v2-m', function (v) { s2.m = v; draw2(); });
+  var b2 = V.bindSlider('#v2-b', { out: '#v2-b-out', fmt: function (v) { return String(v); }, onInput: function (v) { s2.B = v; draw2(); } });
+  var one2 = V.bindCheck('#v2-one', function (b) { s2.one = b; draw2(); });
+  var TRY2 = { one: ['bag', 1, true], bag: ['bag', 100, false], rf: ['rf', 100, false], flat: ['bag', 25, false] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY2[b.getAttribute('data-try2')];
+      m2.set(p[0], true); s2.m = p[0]; b2.set(p[1], true); s2.B = p[1]; one2.set(p[2], true); s2.one = p[2];
+      draw2();
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw2();
+  V.onTheme(draw2);
+
+  /* ================= VIZ 3: AdaBoost ================= */
+  var AX = [[3, 7], [2, 7], [1, 6], [7, 4], [5, 6], [6, 4], [7, 5], [4, 2]], AY = [1, 1, 1, 1, -1, -1, -1, -1];
+  /** Lowest weighted-error stump: predicts pol when x_j <= s, else -pol. Midpoints of both features, both polarities. */
+  function bestStump(w) {
+    var best = { err: Infinity };
+    for (var j = 0; j < 2; j++) {
+      var v = AX.map(function (x) { return x[j]; }).sort(function (a, b) { return a - b; }), th = [v[0] - 0.5];
+      for (var t = 0; t + 1 < v.length; t++) if (v[t] !== v[t + 1]) th.push((v[t] + v[t + 1]) / 2);
+      th.push(v[v.length - 1] + 0.5);
+      th.forEach(function (s) {
+        [1, -1].forEach(function (pol) {
+          var e = 0;
+          AX.forEach(function (x, i) { if ((x[j] <= s ? pol : -pol) !== AY[i]) e += w[i]; });
+          if (e < best.err - 1e-12) best = { j: j, s: s, pol: pol, err: e };
+        });
+      });
+    }
+    return best;
+  }
+  function sp(st, x) { return x[st.j] <= st.s ? st.pol : -st.pol; }
+  function score(H, x) { var s = 0; H.forEach(function (h) { s += h.a * sp(h.st, x); }); return s; }
+  var svg3 = V.$('#v3-svg');
+  var P3 = V.plot(svg3, { w: 420, h: 420, m: { t: 16, r: 16, b: 40, l: 40 }, x: [0, 8.5], y: [0, 8.5] });
+  var heat3 = P3.layer('heat');
+  V.axes(P3.layer('axes', true), P3.xs, P3.ys, { xTicks: 8, yTicks: 8, grid: false, xLabel: 'x₁', yLabel: 'x₂' });
+  var stumpEl = V.svg('line', { 'class': 'curve s-accent' }, P3.layer('stump'));
+  var stumpLab = V.svg('text', { 'class': 'ann' }, P3.layer('stump'));
+  var ptsG3 = P3.layer('pts', true), newG = P3.layer('new', true);
+  var G3 = 34, cells3 = [];
+  for (var j3 = 0; j3 < G3; j3++) for (var i3 = 0; i3 < G3; i3++) cells3.push(V.svg('rect', { x: P3.x0 + i3 * P3.iw / G3, y: P3.y1 + j3 * P3.ih / G3, width: P3.iw / G3 + 0.6, height: P3.ih / G3 + 0.6 }, heat3));
+  var svgT3 = V.$('#v3-tab');
+  var s3 = { w: [], H: [], showNew: false };
+  function reset3() { s3.w = AX.map(function () { return 1 / AX.length; }); s3.H = []; draw3(); }
+  function round3() {
+    if (s3.H.length >= 8) return;
+    var st = bestStump(s3.w), e = st.err;
+    if (e < 1e-12) return;
+    var a = 0.5 * Math.log((1 - e) / e);
+    s3.H.push({ st: st, a: a, e: e });
+    var w = s3.w.map(function (wi, i) { return wi * Math.exp(-a * AY[i] * sp(st, AX[i])); }), Z = V.sum(w);
+    s3.w = w.map(function (v) { return v / Z; });
+    s3.lastZ = Z;
+    draw3();
+  }
+  function stumpText(st) { return (st.pol > 0 ? '+1' : '−1') + ' if x' + (st.j ? '₂' : '₁') + ' ≤ ' + V.num(st.s, 3); }
+  function draw3() {
+    var c = V.colors(), H = s3.H;
+    cells3.forEach(function (cell, k) {
+      var i = k % G3, j = Math.floor(k / G3);
+      var x = [P3.xs.invert(P3.x0 + (i + 0.5) * P3.iw / G3), P3.ys.invert(P3.y1 + (j + 0.5) * P3.ih / G3)];
+      var s = H.length ? score(H, x) : 0;
+      cell.setAttribute('fill', s > 0 ? V.mix(c.surface, c.red, 0.3) : s < 0 ? V.mix(c.surface, c.blue, 0.3) : c.surface);
+    });
+    var last = H[H.length - 1];
+    stumpEl.style.display = last ? '' : 'none';
+    if (last) {
+      var st = last.st;
+      if (st.j === 0) { V.attr(stumpEl, { x1: P3.xs(st.s), x2: P3.xs(st.s), y1: P3.y1, y2: P3.y0 }); V.attr(stumpLab, { x: P3.xs(st.s) + 6, y: P3.y1 + 14, text: 'stump ' + H.length }); }
+      else { V.attr(stumpEl, { x1: P3.x0, x2: P3.x1, y1: P3.ys(st.s), y2: P3.ys(st.s) }); V.attr(stumpLab, { x: P3.x1 - 6, y: P3.ys(st.s) - 6, 'text-anchor': 'end', text: 'stump ' + H.length }); }
+    } else V.text(stumpLab, '');
+    V.clear(ptsG3);
+    AX.forEach(function (x, i) {
+      var r = 4 + 34 * Math.sqrt(s3.w[i]);   // area ∝ weight
+      var wrong = last && sp(last.st, x) !== AY[i];
+      V.svg('circle', { cx: P3.xs(x[0]), cy: P3.ys(x[1]), r: r, 'class': (AY[i] > 0 ? 'f-red' : 'f-blue') + (wrong ? ' s-ink' : ' s-surface'), 'fill-opacity': 0.8, 'stroke-width': wrong ? 2 : 1 }, ptsG3);
+      V.svg('text', { x: P3.xs(x[0]) + r + 3, y: P3.ys(x[1]) + 4, 'class': 'lbl-sm', text: 's' + (i + 1) }, ptsG3);
+    });
+    V.clear(newG);
+    if (s3.showNew) {
+      var sN = score(H, [2, 2]);
+      V.svg('rect', { x: P3.xs(2) - 7, y: P3.ys(2) - 7, width: 14, height: 14, rx: 2, 'class': 'f-surface s-ink', 'stroke-width': 2, transform: 'rotate(45 ' + P3.xs(2) + ' ' + P3.ys(2) + ')' }, newG);
+      V.svg('text', { x: P3.xs(2) + 12, y: P3.ys(2) + 18, 'class': 'ann', text: 'new (2, 2): S = ' + V.fmt(sN, 3) }, newG);
+    }
+    // table
+    V.clear(svgT3);
+    var rows = Math.max(H.length, 1), rh = 26;
+    V.attr(svgT3, { viewBox: '0 0 340 ' + (40 + 8 * rh + 70) });
+    var cols = [12, 40, 210, 270];
+    ['t', 'stump h_t', 'ε', 'α'].forEach(function (hd, k) { V.svg('text', { x: cols[k], y: 24, 'class': 'lbl-muted', text: hd === 'stump h_t' ? 'stump hₜ' : hd }, svgT3); });
+    V.svg('line', { x1: 8, x2: 332, y1: 32, y2: 32, 'class': 'ax' }, svgT3);
+    H.forEach(function (h, k) {
+      var y = 52 + k * rh;
+      if (k === H.length - 1) V.svg('rect', { x: 6, y: y - 17, width: 328, height: rh - 2, rx: 4, 'class': 'fs-accent' }, svgT3);
+      V.svg('text', { x: cols[0], y: y, 'class': 'lbl', text: String(k + 1) }, svgT3);
+      V.svg('text', { x: cols[1], y: y, 'class': 'lbl-mono', text: stumpText(h.st) }, svgT3);
+      V.svg('text', { x: cols[2], y: y, 'class': 'lbl-mono', text: V.fmt(h.e, 3) }, svgT3);
+      V.svg('text', { x: cols[3], y: y, 'class': 'lbl-mono', text: V.fmt(h.a, 3) }, svgT3);
+    });
+    if (!H.length) V.svg('text', { x: 12, y: 56, 'class': 'ann', text: 'Press "Next round" to fit the first stump.' }, svgT3);
+    var wy = 40 + 8 * rh + 20;
+    V.svg('text', { x: 12, y: wy, 'class': 'lbl-muted', text: 'weights now:' }, svgT3);
+    V.svg('text', { x: 12, y: wy + 20, 'class': 'lbl-mono', text: 's1–s4: ' + s3.w.slice(0, 4).map(function (v) { return V.fmt(v, 3); }).join(' ') }, svgT3);
+    V.svg('text', { x: 12, y: wy + 40, 'class': 'lbl-mono', text: 's5–s8: ' + s3.w.slice(4).map(function (v) { return V.fmt(v, 3); }).join(' ') }, svgT3);
+    var ok = AX.filter(function (x, i) { return H.length && Math.sign(score(H, x)) === AY[i]; }).length;
+    V.text('#v3-t', H.length);
+    V.text('#v3-eps', last ? V.fmt(last.e, 4) : '—');
+    V.text('#v3-a', last ? V.fmt(last.a, 3) : '—');
+    V.text('#v3-w4', V.fmt(s3.w[3], 3));
+    V.text('#v3-acc', H.length ? ok + ' / 8' : '—');
+    var el = V.$('#v3-verdict'), msg, cls = '';
+    if (!last) msg = 'All weights start equal at 1/8 = 0.125.';
+    else {
+      var wrongW = 0; AX.forEach(function (x, i) { if (sp(last.st, x) !== AY[i]) wrongW += s3.w[i]; });
+      msg = 'Stump ' + H.length + ' (' + stumpText(last.st) + ') had ε = ' + V.fmt(last.e, 3) + ' and gets α = ' + V.fmt(last.a, 3) + '. After reweighting, its mistakes hold ' + V.fmt(wrongW, 3) + ' of the weight: exactly half.';
+      if (ok === 8) { msg += ' The combined vote now gets all 8 training points right.'; cls = 'good'; }
+    }
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  V.$('#v3-next').addEventListener('click', round3);
+  V.$('#v3-reset').addEventListener('click', reset3);
+  var new3 = V.bindCheck('#v3-new', function (b) { s3.showNew = b; draw3(); });
+  V.$$('[data-try3]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var n = +b.getAttribute('data-try3');
+      s3.w = AX.map(function () { return 1 / AX.length; }); s3.H = [];
+      new3.set(n === 3, true); s3.showNew = n === 3;
+      for (var k = 0; k < n; k++) round3();
+      draw3();
+      V.$('#viz3').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  reset3();
+  V.onTheme(draw3);
+})();
+/* ================= GO DEEPER: AdaBoost stepper and variance-floor picture ================= */
+(function () {
+  'use strict';
+  var X = [[3, 7], [2, 7], [1, 6], [7, 4], [5, 6], [6, 4], [7, 5], [4, 2]], Y = [1, 1, 1, 1, -1, -1, -1, -1];
+  // the three stumps of Example 1: predict pol when x_j <= s, else -pol
+  var ST = [{ j: 0, s: 3.5, pol: 1 }, { j: 1, s: 3, pol: -1 }, { j: 0, s: 6.5, pol: -1 }];
+  function sp(st, x) { return x[st.j] <= st.s ? st.pol : -st.pol; }
+  // weights after 0, 1, 2 rounds, computed with the AdaBoost update
+  var W = [X.map(function () { return 1 / 8; })], A = [];
+  ST.forEach(function (st, t) {
+    var w = W[t], e = 0;
+    X.forEach(function (x, i) { if (sp(st, x) !== Y[i]) e += w[i]; });
+    var a = 0.5 * Math.log((1 - e) / e); A.push(a);
+    var nw = w.map(function (wi, i) { return wi * Math.exp(-a * Y[i] * sp(st, X[i])); }), Z = V.sum(nw);
+    W.push(nw.map(function (v) { return v / Z; }));
+  });
+  var P = V.plot(V.$('#ws1-svg'), { w: 320, h: 230, m: { t: 16, r: 12, b: 34, l: 32 }, x: [0, 8.5], y: [0, 8.5] });
+  V.axes(P.layer('axes', true), P.xs, P.ys, { xTicks: 4, yTicks: 4, xLabel: 'x₁', yLabel: 'x₂' });
+  var stump = V.svg('line', { 'class': 'curve s-accent' }, P.layer('stump'));
+  var dots = P.layer('dots'), nw = P.layer('new', true);
+  V.svg('rect', { x: P.xs(2) - 6, y: P.ys(2) - 6, width: 12, height: 12, 'class': 'f-accent' }, nw);
+  V.svg('text', { x: P.xs(2) - 8, y: P.ys(2) - 12, 'class': 'lbl-sm', text: '(2, 2) → Fail' }, nw);
+  // per step: which weights to show and which stump to draw
+  var STATE = [{ w: 0, st: 0 }, { w: 0, st: 0 }, { w: 1, st: 0 }, { w: 1, st: 1 }, { w: 1, st: 1 }, { w: 2, st: 1 }, { w: 2, st: 2 }, { w: 3, st: -1 }];
+  var LAST = STATE.length - 1;
+  function draw(i) {
+    var s = STATE[i], w = W[s.w];
+    V.clear(dots);
+    X.forEach(function (x, k) {
+      V.svg('circle', { cx: P.xs(x[0]), cy: P.ys(x[1]), r: Math.max(2.5, 22 * Math.sqrt(w[k] / 2)), 'class': Y[k] > 0 ? 'f-red' : 'f-blue', opacity: 0.85 }, dots);
+    });
+    if (s.st >= 0) {
+      var st = ST[s.st];
+      if (st.j === 0) V.attr(stump, { x1: P.xs(st.s), x2: P.xs(st.s), y1: P.y0, y2: P.y1, visibility: null });
+      else V.attr(stump, { x1: P.x0, x2: P.x1, y1: P.ys(st.s), y2: P.ys(st.s), visibility: null });
+    } else V.attr(stump, { visibility: 'hidden' });
+    V.attr(nw, { visibility: i === LAST ? null : 'hidden' });
+    V.text('#ws1-cap', i === LAST ? 'score ' + V.fmt(A[0], 3) + ' − ' + V.fmt(A[1], 3) + ' − ' + V.fmt(A[2], 3) + ' = ' + V.fmt(A[0] - A[1] - A[2], 3)
+      : 'dot area = weight; s4 weight ' + V.fmt(w[3], 3) + (s.st >= 0 ? ', stump ' + (s.st + 1) : ''));
+  }
+  V.stepper('#ws1', { onStep: draw });
+
+  /* ---- Mistake picture: the variance floor ---- */
+  var m = V.$('#mk1-svg');
+  V.attr(m, { viewBox: '0 0 420 160' });
+  var xs = V.scale([1, 50], [40, 410]), ys = V.scale([0, 1], [135, 12]);
+  var vf = function (B) { return 0.5 + 0.5 / B; };
+  V.svg('line', { 'class': 'ax', x1: 40, x2: 410, y1: 135, y2: 135 }, m);
+  V.svg('line', { 'class': 'ax', x1: 40, x2: 40, y1: 12, y2: 135 }, m);
+  V.svg('line', { x1: 40, x2: 410, y1: ys(0.5), y2: ys(0.5), 'class': 'curve thin dashed s-red' }, m);
+  V.svg('text', { x: 406, y: ys(0.5) + 16, 'text-anchor': 'end', 'class': 'lbl-sm', text: 'floor ρσ² = 0.5' }, m);
+  V.svg('path', { 'class': 'curve s-blue', d: V.fnPath(vf, xs, ys, 1, 50, 200) }, m);
+  [0, 0.5, 1].forEach(function (v) { V.svg('text', { x: 34, y: ys(v) + 4, 'text-anchor': 'end', 'class': 'tick', text: String(v) }, m); });
+  [1, 10, 25, 50].forEach(function (B) { V.svg('text', { x: xs(B), y: 152, 'text-anchor': B === 50 ? 'end' : B === 1 ? 'start' : 'middle', 'class': 'tick', text: 'B = ' + B }, m); });
+  V.svg('circle', { cx: xs(10), cy: ys(vf(10)), r: 5, 'class': 'f-accent' }, m);
+  V.svg('text', { x: xs(10) + 8, y: ys(vf(10)) - 8, 'class': 'lbl-sm', text: '0.55' }, m);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,894 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Movie booking (LLD) · System design</title>
+<meta name="description" content="How to answer the movie ticket booking LLD question out loud: shows and seats, all-or-nothing seat holds with a 10-minute expiry, a per-show lock, idempotent payment confirmation, and a complete thread-safe Python program with tests.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Movie booking (LLD)</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD question 5 of 14</p>
+  <h1>Design movie ticket booking (LLD)</h1>
+  <p class="big-idea">The whole question is one race: <em>two people clicking the same seat at the same moment</em>. Answer it with an all-or-nothing hold under a per-show lock, a hold that expires, and a payment step that can be retried safely.</p>
+  <div class="hero-meta"><span>60-minute LLD round</span><span>Level: mid to senior</span><span>Uses: <a href="concurrency.html">locks</a>, <a href="behavioral.html">strategy</a>, <a href="ticket-booking.html">the HLD version</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design the classes for a movie ticket booking system. Users pick a show, see the seat map, choose seats, pay, and get a booking. Two users must never get the same seat.</p>
+    <p class="sd-q-meta">The LLD twin of the HLD ticket-booking question. Here they want the classes, the locking and working code.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you separate "held while paying" from "booked", with an expiry so abandoned carts free their seats?</li>
+      <li>Is a multi-seat hold atomic (all seats or none), and is the lock at the right grain, without deadlocks?</li>
+      <li>Do you keep slow, failure-prone payment outside the lock, and make confirm safe to retry?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 60-minute LLD round">
+  <span class="sd-label"><span>Time budget</span><span>60 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:10"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">10-20</span></a></li>
+    <li style="--m:5"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">20-25</span></a></li>
+    <li style="--m:20"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">25-45</span></a></li>
+    <li style="--m:7"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Concurrency</span><span class="tb-min">45-52</span></a></li>
+    <li style="--m:5"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">52-57</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">57-60</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Scope: the booking flow, not the catalogue</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Before I draw anything, let me agree the flow. Search and the movie catalogue are mostly CRUD, so I'd keep them thin and spend the time on seats, holds and payment, where the bugs are. Does that work for you?</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> See the seat map of a show: which seats are free right now.</li>
+        <li><b>F2</b> Hold 1-10 seats for 10 minutes: all of them, or none if any is taken.</li>
+        <li><b>F3</b> Confirm a hold by paying; it becomes a booking. If payment fails, the seats are released.</li>
+        <li><b>F4</b> Price by seat type (regular, premium, recliner), with a weekend markup.</li>
+        <li><b>N1</b> No seat is ever booked twice, under any number of concurrent users.</li>
+        <li><b>N2</b> An abandoned hold frees its seats after 10 minutes with no cleanup job required. Confirm is safe to retry and charges once.</li>
+        <li class="out"><b>—</b> Out of scope: search, reviews, offers, cancellations with refunds, seat-gap rules, a UI.</li>
+      </ul>
+      <p>Questions: "How long is a hold? I'll assume 10 minutes." "Can a user pick seats one by one, or the whole set at once? I'll take the set at once, which makes all-or-nothing natural." "One process with threads, or many servers? I'll write one process, then say what changes with many."</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Proposing to keep the catalogue thin, and asking first, is how you keep 60 minutes for the hard part.</li>
+        <li><b>Draw now</b>The flow: seat map → hold (10 min) → pay → booking, with "expire" and "payment failed" arrows back to free.</li>
+        <li><b>Seniority signal</b>Stating N2 (expiry and retry) before being asked.</li>
+        <li><b>Common mistake</b>Twenty minutes on Movie, Theatre, City and Review classes, and no time for the lock.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">Entities and the seat lifecycle</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Noun</th><th scope="col">Kind</th><th scope="col">Why</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Seat, Screen</th><td>Value objects</td><td>A seat is (row, number) with a type; a screen is a fixed tuple of seats</td></tr>
+            <tr><th scope="row">Show</th><td>Value object</td><td>Movie + screen + start time; immutable once scheduled</td></tr>
+            <tr><th scope="row">ShowSeats</th><td>Entity</td><td>The live state of one show's seats: booked set, held map, <strong>and the lock</strong></td></tr>
+            <tr><th scope="row">Hold</th><td>Entity</td><td>Seats held for a user until <code>expires_at</code>; status HELD → CONFIRMED or RELEASED</td></tr>
+            <tr><th scope="row">Booking</th><td>Value object</td><td>The confirmed result, with the payment reference</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>A seat of a show is in one of three states: <strong>free</strong>, <strong>held</strong> (by a live hold) or <strong>booked</strong>. I don't store "free" anywhere: a seat is free if it isn't booked and its hold, if any, has expired. That's <strong>lazy expiry</strong>: an expired hold frees its seats the moment anyone looks, with no sweeper thread needed for correctness.</p>
+      <ul class="script">
+        <li>The show is the unit of contention, so the lock lives on ShowSeats. Two different shows never wait for each other.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>"Free is derived, not stored" removes the cleanup job from the correctness path.</li>
+        <li><b>Draw now</b>Three seat states with arrows: hold, confirm, expire / release.</li>
+        <li><b>Seniority signal</b>Choosing the lock's owner (the show) from the contention pattern.</li>
+        <li><b>Common mistake</b>A <code>status</code> field on Seat. Seats belong to screens and are shared by every show on that screen.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Class diagram, built up in four steps</h2><span class="phase-time">min 10-20</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>Catalogue values first, then holds and bookings, then the service with its per-show seat maps, then the two extension points.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">Movie booking: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 640" role="img" aria-label="Class diagram. A Show refers to a Screen, which composes many Seats, each with a SeatType. BookingService composes one ShowSeats per show; ShowSeats refers to its Show and maps held seats to Holds. A Hold may lead to a Booking. BookingService uses a PricingStrategy interface implemented by SeatTypePricing, and a PaymentGateway interface implemented by FakeGateway."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Catalogue"><b>Catalogue.</b> Seat, Screen and Show are immutable values. The seat's type drives its price.</li>
+      <li data-title="Hold and booking"><b>Hold and booking.</b> A Hold has an expiry and a status; a confirmed hold produces a Booking with the payment reference.</li>
+      <li data-title="Service and seat maps"><b>Service and seat maps.</b> BookingService keeps one ShowSeats per show: booked seats, held seats, and the show's lock.</li>
+      <li data-title="Extension points"><b>Extension points.</b> Pricing and payment are interfaces, injected. The clock is injected too, so tests control expiry.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>◆ composition</li><li>△ implements</li><li>→ uses / refers to</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Here's the happy path as a sequence. The important detail: the show lock is taken three times, briefly, and <strong>never while the payment gateway is called</strong>.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-20</span></p>
+      <ul>
+        <li><b>Why say this</b>"Never hold a lock across a network call" is the rule this question exists to test.</li>
+        <li><b>Draw now</b>The class diagram, then this sequence with the three short lock sections marked.</li>
+        <li><b>Common mistake</b>Holding the show lock during payment: one slow card blocks the whole show for seconds.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="seq-title">
+    <p class="sd-fig-title" id="seq-title">Sequence: hold, then confirm with payment</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Sequence diagram, scrollable">
+      <svg class="sd-diagram" viewBox="0 0 720 390" role="img" aria-label="Sequence. The client asks the booking service to hold two seats; the service locks the show, checks every seat is free and marks them held, and returns a hold that expires in 10 minutes. Later the client confirms; the service locks the show to check the hold is live and extend it by 60 seconds, then charges the payment gateway with the hold id as idempotency key outside the lock, then locks the show again to move the seats from held to booked, and returns the booking.">
+        <g class="sd-client" transform="translate(16 8)"><rect width="108" height="34" rx="6"/><text class="sd-t" x="54" y="22">Client</text></g>
+        <g class="sd-svc focal" transform="translate(196 8)"><rect width="108" height="34" rx="6"/><text class="sd-t" x="54" y="22">BookingService</text></g>
+        <g class="sd-svc" transform="translate(376 8)"><rect width="108" height="34" rx="6"/><text class="sd-t" x="54" y="22">ShowSeats</text></g>
+        <g class="sd-ext" transform="translate(556 8)"><rect width="108" height="34" rx="6"/><text class="sd-t" x="54" y="22">Payment</text></g>
+        <line class="sd-lifeline" x1="70" y1="44" x2="70" y2="380"/>
+        <line class="sd-lifeline" x1="250" y1="44" x2="250" y2="380"/>
+        <line class="sd-lifeline" x1="430" y1="44" x2="430" y2="380"/>
+        <line class="sd-lifeline" x1="610" y1="44" x2="610" y2="380"/>
+        <rect class="sd-act" x="425" y="96" width="10" height="34"/>
+        <rect class="sd-act" x="425" y="226" width="10" height="22"/>
+        <rect class="sd-act" x="425" y="312" width="10" height="22"/>
+        <path class="sd-arrow focal" d="M70 76 H245"/><text class="sd-elabel mid" x="158" y="70">hold(show, [A1, A2])</text>
+        <path class="sd-arrow" d="M255 104 H425"/><text class="sd-elabel mid" x="356" y="98">lock · all free? · mark held</text>
+        <path class="sd-arrow reply" d="M425 128 H255"/><text class="sd-elabel mid" x="340" y="122">Hold #7, expires +10 min</text>
+        <path class="sd-arrow reply" d="M245 152 H70"/><text class="sd-elabel mid" x="158" y="146">Hold #7</text>
+        <g class="sd-note" transform="translate(80 166)"><rect width="164" height="22" rx="3"/><text x="8" y="15">user types card details</text></g>
+        <path class="sd-arrow focal" d="M70 208 H245"/><text class="sd-elabel mid" x="158" y="202">confirm(7)</text>
+        <path class="sd-arrow" d="M255 234 H425"/><text class="sd-elabel mid" x="356" y="228">lock · live? · grace once: ≥ now + 60 s</text>
+        <path class="sd-arrow" d="M255 266 H605"/><text class="sd-elabel mid" x="430" y="260">charge(amount, key = "hold-7")  no lock held</text>
+        <path class="sd-arrow reply" d="M605 290 H255"/><text class="sd-elabel mid" x="430" y="284">payment ref</text>
+        <path class="sd-arrow" d="M255 320 H425"/><text class="sd-elabel mid" x="356" y="314">lock · live? · held → booked</text>
+        <path class="sd-arrow reply focal" d="M245 352 H70"/><text class="sd-elabel mid" x="158" y="346">Booking</text>
+        <g class="sd-num" transform="translate(84 76)"><circle r="8"/><text>1</text></g>
+        <g class="sd-num" transform="translate(268 104)"><circle r="8"/><text>2</text></g>
+        <g class="sd-num" transform="translate(84 208)"><circle r="8"/><text>3</text></g>
+        <g class="sd-num" transform="translate(268 234)"><circle r="8"/><text>4</text></g>
+        <g class="sd-num" transform="translate(268 266)"><circle r="8"/><text>5</text></g>
+        <g class="sd-num" transform="translate(268 320)"><circle r="8"/><text>6</text></g>
+      </svg>
+    </div>
+    <figcaption>The bars on ShowSeats are the only moments the show lock is held: microseconds each. If payment fails at step 5, the service releases the hold; if it outruns the 60-second grace, step 6 refunds it.</figcaption>
+  </figure>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">Locking choices and patterns</h2><span class="phase-time">min 20-25</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The main decision is how to make "check these seats are free, then take them" atomic:</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Option</th><th scope="col">How</th><th scope="col">Trade-off</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">Lock per show (in process)</th><td>Check and mark all seats inside one <code>threading.Lock</code></td><td><span class="mark good">pick</span> simple, no deadlock (one lock per call); one process only</td></tr>
+            <tr><th scope="row">Lock per seat</th><td>Lock each wanted seat, sorted to avoid deadlock</td><td><span class="mark meh">more</span> concurrency inside a show; more code, and lock ordering to get right</td></tr>
+            <tr><th scope="row">Optimistic version</th><td>Read seat versions, write only if unchanged, retry</td><td><span class="mark meh">ok</span> great when conflicts are rare; popular shows conflict a lot</td></tr>
+            <tr><th scope="row">Database</th><td>Unique constraint on (show_id, seat_id) in a holds table, or <code>SELECT … FOR UPDATE</code></td><td><span class="mark good">many servers</span>; the database is the referee</td></tr>
+            <tr><th scope="row">Redis</th><td><code>SET hold:show:seat user NX PX 600000</code> per seat, Lua script for all-or-nothing</td><td><span class="mark good">fast holds</span> with built-in expiry; booking still goes to the database</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>A per-show lock is enough because a hold takes microseconds (a flex fact, measured in CPython: about 6 µs), so one lock can serve on the order of 100,000 holds a second, more than any single show sees. I'd switch to per-seat locks only if profiling said so.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Pattern</th><th scope="col">Here</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">Strategy</th><td>PricingStrategy (seat type, weekend, later surge or offers)</td></tr>
+            <tr class="pick"><th scope="row">Dependency injection</th><td>PaymentGateway and the clock are passed in, so tests fake both</td></tr>
+            <tr><th scope="row">State</th><td>Hold has three statuses with simple guards; an enum is enough</td></tr>
+            <tr><th scope="row">Observer</th><td>"Booking confirmed" e-mail or ticket PDF: a listener, out of scope</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 20-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Five options in one table, a pick, and the measured reason the simple one is enough.</li>
+        <li><b>Seniority signal</b>Knowing the multi-server versions (unique constraint, Redis <code>SET NX PX</code>) without leaving the LLD.</li>
+        <li><b>Common mistake</b>Per-seat locks taken in the order the user clicked: two users picking A1,A2 and A2,A1 deadlock.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code</h2><span class="phase-time">min 25-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Order: errors, enums, Seat / Screen / Show, Hold and Booking, the two interfaces, ShowSeats, the service, then a demo that ends with 50 threads fighting over overlapping seat pairs.</p>
+      <ul class="script">
+        <li>In hold, everything that doesn't need the lock happens before it: validation, mapping the client's seats to our own Seat objects, and pricing. Inside the lock: one check pass, one mark pass.</li>
+      </ul>
+      <p class="core-lead"><strong>Type this first</strong> (68 lines, about 15 minutes). ShowSeats with a held map and a booked set, one lock per show, all-or-nothing <code>hold</code>, lazy expiry and <code>confirm</code>. Pricing, the payment gateway and refunds start as stubs. Full reference version below.</p>
+      <figure class="sd-code core" data-lang="python">
+        <figcaption>movie_core.py · holds, lazy expiry, confirm · runnable: <code>python3 movie_core.py</code></figcaption>
+        <pre><code>"""Core: one lock per show, all-or-nothing holds with lazy expiry, confirm."""
+import itertools
+import threading
+import time
+from dataclasses import dataclass
+
+
+@dataclass
+class Hold:
+    hold_id: int
+    seats: tuple[str, ...]
+    expires_at: float
+    confirmed: bool = False
+
+
+class ShowSeats:
+    HOLD_SECONDS = 600                                 # 10 minutes to pay
+
+    def __init__(self, seats: list[str], clock=time.monotonic) -&gt; None:
+        self.valid, self.clock = set(seats), clock
+        self.held: dict[str, Hold] = {}                # seat -&gt; the hold that has it
+        self.booked: set[str] = set()
+        self.lock = threading.Lock()                   # the unit of locking: one show
+        self.ids = itertools.count(1)
+
+    def _free(self, seat: str, now: float) -&gt; bool:    # lazy expiry: no timer thread
+        h = self.held.get(seat)
+        return seat not in self.booked and (h is None or h.expires_at &lt;= now)
+
+    def hold(self, seats: list[str]) -&gt; Hold:
+        if not set(seats) &lt;= self.valid:
+            raise ValueError("unknown seat")
+        with self.lock:                                # check every seat, then take every seat
+            now = self.clock()
+            if not all(self._free(s, now) for s in seats):
+                raise LookupError("seat taken")        # all or nothing: nothing was changed
+            h = Hold(next(self.ids), tuple(seats), now + self.HOLD_SECONDS)
+            for s in seats:
+                self.held[s] = h
+            return h
+
+    def confirm(self, h: Hold) -&gt; None:
+        with self.lock:
+            if h.confirmed:
+                return                                 # a retry is a no-op
+            if h.expires_at &lt;= self.clock():
+                raise TimeoutError("hold expired")
+            for s in h.seats:
+                self.booked.add(s)
+                del self.held[s]
+            h.confirmed = True
+        # later: pricing, a payment gateway with the hold id as idempotency key, refunds
+
+
+if __name__ == "__main__":
+    now = [0.0]
+    show = ShowSeats(["A1", "A2", "B1"], clock=lambda: now[0])
+    h = show.hold(["A1", "A2"])
+    try:
+        show.hold(["A2", "B1"])                        # A2 is held: B1 must stay free
+    except LookupError:
+        pass
+    assert show._free("B1", now[0])
+    show.confirm(h)
+    show.hold(["B1"])
+    now[0] += 601                                      # walked away for 10 minutes
+    assert show._free("B1", now[0])                    # expired without any sweeper
+    print("core ok")</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="60">
+        <figcaption>movie_booking.py · full reference (pricing, payment with idempotency, grace, refunds) · complete and runnable: <code>python3 movie_booking.py</code></figcaption>
+        <pre><code>"""Movie ticket booking with seat holds: a complete LLD answer in one file.
+
+Run:  python3 movie_booking.py
+"""
+from __future__ import annotations
+
+import itertools
+import threading
+import time
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from typing import Callable
+
+
+# ---------- errors ----------
+class BookingError(Exception):
+    pass
+
+
+class SeatUnavailable(BookingError):
+    pass
+
+
+class HoldExpired(BookingError):
+    pass
+
+
+class PaymentFailed(BookingError):
+    pass
+
+
+# ---------- enums, value objects, entities ----------
+class SeatType(Enum):
+    REGULAR = "regular"
+    PREMIUM = "premium"
+    RECLINER = "recliner"
+
+
+class HoldStatus(Enum):
+    HELD = "held"
+    CONFIRMED = "confirmed"
+    RELEASED = "released"
+
+
+@dataclass(frozen=True, order=True)
+class Seat:
+    row: str
+    number: int
+    type: SeatType = field(default=SeatType.REGULAR, compare=False)
+
+    @property
+    def label(self) -&gt; str:
+        return f"{self.row}{self.number}"
+
+
+@dataclass(frozen=True)
+class Screen:
+    screen_id: str
+    seats: tuple[Seat, ...]
+
+
+@dataclass(frozen=True)
+class Show:
+    show_id: str
+    movie: str
+    screen: Screen
+    starts_at: datetime
+
+
+@dataclass
+class Hold:
+    hold_id: int
+    show_id: str
+    user: str
+    seats: tuple[Seat, ...]
+    expires_at: float                       # monotonic seconds
+    amount_cents: int
+    status: HoldStatus = HoldStatus.HELD
+    booking: Booking | None = None
+    payment_started: bool = False           # the 60 s grace is granted once, not per retry
+
+
+@dataclass(frozen=True)
+class Booking:
+    booking_id: int
+    hold_id: int
+    show_id: str
+    user: str
+    seats: tuple[Seat, ...]
+    amount_cents: int
+    payment_ref: str
+
+
+# ---------- extension points ----------
+class PricingStrategy(ABC):
+    @abstractmethod
+    def price_cents(self, show: Show, seat: Seat) -&gt; int: ...
+
+
+class SeatTypePricing(PricingStrategy):
+    def __init__(self, prices: dict[SeatType, int], weekend_markup_pct: int = 20) -&gt; None:
+        self.prices, self.markup = prices, weekend_markup_pct
+
+    def price_cents(self, show: Show, seat: Seat) -&gt; int:
+        base = self.prices[seat.type]
+        return base * (100 + self.markup) // 100 if show.starts_at.weekday() &gt;= 5 else base
+
+
+class PaymentGateway(ABC):
+    @abstractmethod
+    def charge(self, user: str, cents: int, idempotency_key: str) -&gt; str: ...
+
+    @abstractmethod
+    def refund(self, payment_ref: str) -&gt; None: ...
+
+
+class FakeGateway(PaymentGateway):
+    def __init__(self, fail_for: set[str] | None = None) -&gt; None:
+        self.fail_for, self.charges = fail_for or set(), {}
+        self.refunds: list[str] = []
+
+    def charge(self, user: str, cents: int, idempotency_key: str) -&gt; str:
+        if user in self.fail_for:
+            raise PaymentFailed("card declined")
+        return self.charges.setdefault(idempotency_key, f"pay-{len(self.charges) + 1}")
+
+    def refund(self, payment_ref: str) -&gt; None:
+        self.refunds.append(payment_ref)
+
+
+# ---------- per-show seat map: the unit of locking ----------
+class ShowSeats:
+    """Owns the state of every seat of one show. One lock per show."""
+
+    def __init__(self, show: Show) -&gt; None:
+        self.show = show
+        self.lock = threading.Lock()
+        self.valid = {s: s for s in show.screen.seats}   # canonical Seat (with its type) by key
+        self.booked: set[Seat] = set()
+        self.held: dict[Seat, Hold] = {}
+
+    def free(self, seat: Seat, now: float) -&gt; bool:
+        h = self.held.get(seat)
+        return seat not in self.booked and (h is None or h.expires_at &lt;= now)
+
+
+# ---------- the service ----------
+class BookingService:
+    HOLD_SECONDS = 600                       # 10 minutes to pay
+
+    def __init__(self, pricing: PricingStrategy, gateway: PaymentGateway,
+                 clock: Callable[[], float] = time.monotonic) -&gt; None:
+        self._shows: dict[str, ShowSeats] = {}
+        self._holds: dict[int, Hold] = {}
+        self._pricing, self._gateway, self._clock = pricing, gateway, clock
+        self._ids = itertools.count(1)               # hold ids
+        self._booking_ids = itertools.count(1)       # booking ids: their own sequence
+        self._index_lock = threading.Lock()  # guards _shows / _holds dicts, never held with a show lock waiting
+
+    def add_show(self, show: Show) -&gt; None:
+        with self._index_lock:
+            self._shows[show.show_id] = ShowSeats(show)
+
+    def available(self, show_id: str) -&gt; list[Seat]:
+        ss = self._shows[show_id]
+        with ss.lock:
+            now = self._clock()
+            return sorted(s for s in ss.valid if ss.free(s, now))
+
+    def hold(self, show_id: str, user: str, seats: list[Seat]) -&gt; Hold:
+        """All or nothing: either every seat is held for this user, or none is."""
+        ss = self._shows[show_id]
+        if not 1 &lt;= len(set(seats)) &lt;= 10:
+            raise BookingError("pick 1 to 10 seats")
+        if any(s not in ss.valid for s in seats):
+            raise BookingError("seat not in this screen")
+        wanted = tuple(sorted({ss.valid[s] for s in seats}))     # trust our seat map, not the client
+        amount = sum(self._pricing.price_cents(ss.show, s) for s in wanted)
+        with ss.lock:                                   # check-then-act is atomic here
+            now = self._clock()
+            taken = [s.label for s in wanted if not ss.free(s, now)]
+            if taken:
+                raise SeatUnavailable(", ".join(taken))
+            with self._index_lock:
+                h = Hold(next(self._ids), show_id, user, wanted, now + self.HOLD_SECONDS, amount)
+                self._holds[h.hold_id] = h
+            for s in wanted:
+                ss.held[s] = h
+        return h
+
+    def confirm(self, hold_id: int) -&gt; Booking:
+        """Charge, then book. The charge uses the hold id as its idempotency key."""
+        h = self._get_hold(hold_id)
+        ss = self._shows[h.show_id]
+        with ss.lock:
+            if h.booking is not None:                   # a retry after success: same booking
+                return h.booking
+            self._check_live(h, ss)
+            if not h.payment_started:                   # grace: the hold cannot expire mid-payment,
+                h.payment_started = True                # but retries can't extend it again
+                h.expires_at = max(h.expires_at, self._clock() + 60)
+        try:
+            ref = self._gateway.charge(h.user, h.amount_cents, f"hold-{h.hold_id}")
+        except PaymentFailed:
+            self.release(hold_id)
+            raise
+        with ss.lock:
+            if h.booking is not None:                   # two concurrent confirms: one booking
+                return h.booking
+            try:
+                self._check_live(h, ss)
+            except HoldExpired:
+                self._gateway.refund(ref)               # payment outran the grace period
+                raise
+            h.status = HoldStatus.CONFIRMED
+            for s in h.seats:
+                ss.booked.add(s)
+                del ss.held[s]
+            with self._index_lock:
+                booking_id = next(self._booking_ids)
+            h.booking = Booking(booking_id, h.hold_id, h.show_id, h.user,
+                                h.seats, h.amount_cents, ref)
+            return h.booking
+
+    def release(self, hold_id: int) -&gt; None:
+        h = self._get_hold(hold_id)
+        ss = self._shows[h.show_id]
+        with ss.lock:
+            if h.status is HoldStatus.HELD:
+                h.status = HoldStatus.RELEASED
+                for s in h.seats:
+                    if ss.held.get(s) is h:
+                        del ss.held[s]
+
+    def _get_hold(self, hold_id: int) -&gt; Hold:
+        with self._index_lock:
+            h = self._holds.get(hold_id)
+        if h is None:
+            raise BookingError(f"no hold {hold_id}")
+        return h
+
+    def _check_live(self, h: Hold, ss: ShowSeats) -&gt; None:
+        """Caller holds ss.lock. Expiry is lazy: checked whenever the hold is used."""
+        if h.status is HoldStatus.RELEASED or h.expires_at &lt;= self._clock():
+            if h.status is HoldStatus.HELD:
+                h.status = HoldStatus.RELEASED
+            raise HoldExpired(h.hold_id)
+
+
+if __name__ == "__main__":
+    now = [0.0]
+    clock = lambda: now[0]                                          # noqa: E731
+    seats = tuple(Seat(r, n, SeatType.PREMIUM if r == "A" else SeatType.REGULAR)
+                  for r in "ABC" for n in range(1, 5))
+    show = Show("s1", "Arrival", Screen("screen-1", seats), datetime(2026, 1, 9, 19))   # a Friday
+    svc = BookingService(SeatTypePricing({SeatType.REGULAR: 1_000, SeatType.PREMIUM: 1_500,
+                                          SeatType.RECLINER: 2_500}), FakeGateway({"mallory"}), clock)
+    svc.add_show(show)
+    A1, A2, B1 = Seat("A", 1), Seat("A", 2), Seat("B", 1)
+
+    h1 = svc.hold("s1", "asha", [A1, A2])
+    assert h1.amount_cents == 3_000
+    try:
+        svc.hold("s1", "ben", [A2, B1])                             # A2 is held: nothing is held
+    except SeatUnavailable as e:
+        print("refused:", e)
+    assert B1 in svc.available("s1")
+
+    b = svc.confirm(h1.hold_id)
+    assert svc.confirm(h1.hold_id) == b                            # retry is idempotent
+    assert A1 not in svc.available("s1")
+
+    h2 = svc.hold("s1", "ben", [B1])
+    now[0] += 601                                                   # ben walks away for 10 minutes
+    assert B1 in svc.available("s1")
+    try:
+        svc.confirm(h2.hold_id)
+    except HoldExpired:
+        print("hold expired")
+
+    h3 = svc.hold("s1", "mallory", [B1])
+    try:
+        svc.confirm(h3.hold_id)
+    except PaymentFailed:
+        pass
+    assert B1 in svc.available("s1")                                # failed payment frees the seat
+
+    # A gateway timeout, then retries: the 60 s grace is granted once, not per retry.
+    class TimeoutGateway(FakeGateway):
+        def charge(self, user: str, cents: int, idempotency_key: str) -&gt; str:
+            raise TimeoutError("gateway timeout")
+    slow = BookingService(SeatTypePricing({SeatType.REGULAR: 1_000, SeatType.PREMIUM: 1_500,
+                                           SeatType.RECLINER: 2_500}), TimeoutGateway(), clock)
+    slow.add_show(show)
+    h4 = slow.hold("s1", "dev", [B1])
+    now[0] += 590                                                   # 10 s left on the hold
+    for _ in range(5):
+        try:
+            slow.confirm(h4.hold_id)
+        except TimeoutError:
+            pass
+    assert h4.expires_at == now[0] + 60                             # one grace, not five
+
+    # 50 users race for overlapping pairs of the 10 free seats: no seat is held twice.
+    free = svc.available("s1")
+    winners: list[Hold] = []
+
+    def grab(i: int) -&gt; None:
+        pair = [free[i % len(free)], free[(i + 1) % len(free)]]
+        try:
+            winners.append(svc.hold("s1", f"user{i}", pair))
+        except SeatUnavailable:
+            pass
+
+    threads = [threading.Thread(target=grab, args=(i,)) for i in range(50)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    held = [s for h in winners for s in h.seats]
+    assert len(held) == len(set(held)) and 1 &lt;= len(winners) &lt;= 5
+    print(f"{len(winners)} holds won, {len(held)} seats, none twice")
+    print("all checks passed")</code></pre>
+      </figure>
+      <p>One subtle line: <code>wanted = tuple(sorted({ss.valid[s] for s in seats}))</code>. Seats compare by row and number only, so the client could send <code>Seat("A", 1)</code> claiming it's regular. I look up our own Seat object, which carries the real type, before pricing. Never trust the price-relevant fields the client sends.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-45</span></p>
+      <ul>
+        <li><b>Why say this</b>The canonical-seat lookup is a real bug the demo caught: a premium seat priced as regular.</li>
+        <li><b>Seniority signal</b>An injected clock (<code>time.monotonic</code> in production, a list cell in tests) makes expiry testable in zero seconds.</li>
+        <li><b>If short on time</b>Skip pricing (flat price) and the refund path; keep hold, expiry and confirm.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. CONCURRENCY ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">Every race, and how it's closed</h2><span class="phase-time">min 45-52</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Race</th><th scope="col">What would go wrong</th><th scope="col">How the code prevents it</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Two users hold overlapping seats</th><td>Both see A2 free; both hold it</td><td>Check and mark inside the show lock; any taken seat fails the whole hold</td></tr>
+            <tr><th scope="row">Hold expires during payment</th><td>User is charged; another user already holds the seat</td><td>The first confirm sets the expiry to at least now + 60 s before charging, once: a <code>payment_started</code> flag stops retries from extending it again. If payment outruns that, the second check fails and the charge is refunded</td></tr>
+            <tr><th scope="row">Double click on "Pay"</th><td>Charged twice, or two bookings</td><td>The gateway idempotency key is the hold id; the second confirm returns the same booking</td></tr>
+            <tr><th scope="row">Release while confirming</th><td>Seats freed after payment</td><td>Release only acts on HELD; confirm re-checks status under the lock</td></tr>
+            <tr><th scope="row">Deadlock</th><td>Two locks taken in opposite orders</td><td>A call holds one show lock at a time; the index lock is only taken inside it, never the other way round</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The demo's race: 50 threads each try to hold two adjacent seats from the 10 that are free. The assert checks that no seat is in two winning holds. Typically five holds win, one per pair, and everyone else gets SeatUnavailable.</p>
+      <p>And the next requirements:</p>
+      <ul>
+        <li><strong>Many servers</strong>: the hold becomes a row with a unique (show_id, seat_id) constraint and an <code>expires_at</code>, or Redis keys with a TTL; confirm is a database transaction. The classes stay; ShowSeats becomes a repository.</li>
+        <li><strong>A sweeper</strong> that releases expired holds every 30 s, so the seat map is accurate for screens that nobody is looking at, and that purges released and expired holds from <code>_holds</code>, which otherwise grows forever. Optional for correctness: lazy expiry already handles that.</li>
+        <li><strong>"Don't leave single empty seats"</strong>: a SeatRule checked inside hold, as a strategy.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 45-52</span></p>
+      <ul>
+        <li><b>Why say this</b>A race table is the fastest way to show you've thought about every interleaving, not just the obvious one.</li>
+        <li><b>Seniority signal</b>The expiry-during-payment case and the refund. Most candidates never get there.</li>
+        <li><b>Common mistake</b>A background thread as the only expiry mechanism: if it's late, seats look taken.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 52-57</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Edge cases: weekend pricing with a recliner; a partial overlap fails as a whole; expiry at exactly 600 s; confirm twice charges once; unknown seats and empty requests; release twice.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_movie_booking.py · <code>python3 -m unittest test_movie_booking</code></figcaption>
+        <pre><code>import unittest
+from datetime import datetime
+
+from movie_booking import (BookingError, BookingService, FakeGateway, HoldExpired, Screen, Seat,
+                           SeatType, SeatTypePricing, SeatUnavailable, Show)
+
+PRICES = {SeatType.REGULAR: 1_000, SeatType.PREMIUM: 1_500, SeatType.RECLINER: 2_500}
+
+
+class MovieBookingTest(unittest.TestCase):
+    def setUp(self) -&gt; None:
+        self.now = 0.0
+        self.gw = FakeGateway({"declined"})
+        self.svc = BookingService(SeatTypePricing(PRICES), self.gw, clock=lambda: self.now)
+        seats = (Seat("A", 1, SeatType.RECLINER), Seat("A", 2), Seat("A", 3))
+        self.svc.add_show(Show("sat", "Up", Screen("s", seats), datetime(2026, 1, 10, 18)))  # Saturday
+
+    def test_weekend_markup_and_canonical_seat_type(self) -&gt; None:
+        h = self.svc.hold("sat", "u", [Seat("A", 1), Seat("A", 2)])
+        self.assertEqual(h.amount_cents, 2_500 * 120 // 100 + 1_000 * 120 // 100)
+
+    def test_overlapping_hold_fails_as_a_whole(self) -&gt; None:
+        self.svc.hold("sat", "u", [Seat("A", 2)])
+        with self.assertRaises(SeatUnavailable):
+            self.svc.hold("sat", "v", [Seat("A", 2), Seat("A", 3)])
+        self.assertIn(Seat("A", 3), self.svc.available("sat"))
+
+    def test_expired_hold_cannot_be_confirmed_and_frees_seat(self) -&gt; None:
+        h = self.svc.hold("sat", "u", [Seat("A", 2)])
+        self.now = BookingService.HOLD_SECONDS
+        with self.assertRaises(HoldExpired):
+            self.svc.confirm(h.hold_id)
+        self.svc.hold("sat", "v", [Seat("A", 2)])
+
+    def test_confirm_twice_charges_once(self) -&gt; None:
+        h = self.svc.hold("sat", "u", [Seat("A", 3)])
+        self.assertEqual(self.svc.confirm(h.hold_id), self.svc.confirm(h.hold_id))
+        self.assertEqual(len(self.gw.charges), 1)
+
+    def test_rejects_unknown_seat_and_empty_request(self) -&gt; None:
+        with self.assertRaises(BookingError):
+            self.svc.hold("sat", "u", [Seat("Z", 9)])
+        with self.assertRaises(BookingError):
+            self.svc.hold("sat", "u", [])
+
+    def test_release_is_idempotent(self) -&gt; None:
+        h = self.svc.hold("sat", "u", [Seat("A", 2)])
+        self.svc.release(h.hold_id)
+        self.svc.release(h.hold_id)
+        self.assertEqual(len(self.svc.available("sat")), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 52-57</span></p>
+      <ul>
+        <li><b>Why say this</b>With a fake clock, "ten minutes later" is one assignment. Show it.</li>
+        <li><b>Common mistake</b><code>time.sleep(600)</code> in a test, or no expiry test at all.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up</h2><span class="phase-time">min 57-60</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Seat map, all-or-nothing holds, payment and pricing work. A seat is free unless it's booked or held by a live hold, so expiry is lazy and needs no job. The show lock covers only the check-and-mark steps, never the payment; confirm extends the hold before charging and uses the hold id as the idempotency key. With many servers, a unique constraint or Redis keys with a TTL take the lock's place.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 57-60</span></p>
+      <ul>
+        <li><b>Why say this</b>Link it to the HLD version in one sentence: it shows you can move between levels.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why is the hold 10 minutes, and what if a user needs longer?</summary><div class="ans"><p>It's a product trade-off: long enough to type card details and pass 3-D Secure, short enough that abandoned carts don't hide seats from a sold-out show. Ten minutes is common. I'd show a countdown and allow one extension while the user is active on the payment page, capped at, say, 15 minutes total.</p></div></details>
+    <details><summary>What if payment succeeds but your server crashes before marking the seats booked?</summary><div class="ans"><p>The charge used the hold id as its idempotency key, so the client's retry of confirm charges nothing new and finishes the booking. If nobody retries, a reconciliation job compares the gateway's successful charges with bookings and either completes the booking, if the seats are still held, or refunds. Payments need reconciliation anyway.</p></div></details>
+    <details><summary>How do you show the seat map live as other users hold seats?</summary><div class="ans"><p>The map is read with the lock for a consistent snapshot. For live updates I'd publish "seat held / released / booked" events per show and push them over a WebSocket or server-sent events to clients viewing that show. A stale map is fine because hold re-checks everything.</p></div></details>
+    <details><summary>How would you handle a huge release, 200,000 people for one show?</summary><div class="ans"><p>The lock isn't the bottleneck; the crowd is. I'd put a virtual waiting room in front, admitting users in batches, so the seat map and payment flow see a few thousand at a time. That's the HLD ticket-booking design; the LLD classes don't change.</p></div></details>
+    <details><summary>Why not lock each seat separately for more parallelism?</summary><div class="ans"><p>I could, with locks taken in sorted seat order to avoid deadlock. But the show lock is held for about 6 microseconds per hold, so it isn't the bottleneck. Per-seat locks add ordering rules and more ways to get it wrong, for throughput we don't need.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"Each seat has a status: available, locked or booked."</p><p class="yes">"Each show has a seat map; a seat is free unless it's booked or held by a hold that hasn't expired."</p></li>
+    <li><p class="no">"I'll lock the seats, call the payment service, then unlock."</p><p class="yes">"The lock covers only check-and-mark. Payment runs outside it with the hold id as the idempotency key."</p></li>
+    <li><p class="no">"A cron job will release expired locks."</p><p class="yes">"Expiry is lazy, checked whenever a seat is read, so correctness never depends on a job running on time."</p></li>
+    <li><p class="no">"If someone else took one of the seats, I'll book the rest."</p><p class="yes">"A hold is all or nothing: if any seat is taken, nothing is held and the user picks again."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Seats belong to screens; the live state of a show's seats, with its lock, belongs to that show.</li>
+      <li>A hold is all or nothing for up to 10 seats and expires after 10 minutes; free is derived, so expiry is lazy.</li>
+      <li>The show lock covers only check-and-mark, about 6 microseconds, never the payment call.</li>
+      <li>Confirm grants a 60-second grace once, charges with the hold id as idempotency key, re-checks, and refunds if it lost the race.</li>
+      <li>Across servers, a unique (show, seat) constraint or Redis SET NX with a TTL replaces the in-process lock.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="splitwise.html"><small>← Previous</small><span class="title">Design an expense-sharing app</span></a>
+  <a class="next" href="rate-limiter-lld.html"><small>Next →</small><span class="title">Implement rate limiters</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: catalogue
+  var stype = box({ x: 20, y: 20, w: 200, name: 'SeatType', kind: 'enum', fields: ['REGULAR', 'PREMIUM', 'RECLINER'], step: 1 });
+  var seat = box({ x: 20, y: 150, w: 200, name: 'Seat', stereo: '«value object»', fields: ['row: str', 'number: int', 'type: SeatType'], step: 1 });
+  var screen = box({ x: 20, y: 280, w: 200, name: 'Screen', fields: ['screen_id: str', 'seats: tuple[Seat, ...]'], step: 1 });
+  var show = box({ x: 20, y: 380, w: 200, name: 'Show', fields: ['show_id: str', 'movie: str', 'screen: Screen', 'starts_at: datetime'], step: 1 });
+  SD.relate(svg, seat, stype, { kind: 'assoc', from: 'top', to: 'bottom', step: 1 });
+  SD.relate(svg, screen, seat, { kind: 'compose', from: 'top', to: 'bottom', m2: '*', step: 1 });
+  SD.relate(svg, show, screen, { kind: 'assoc', from: 'top', to: 'bottom', step: 1 });
+  // Step 2: hold and booking
+  var hold = box({ x: 280, y: 450, w: 300, name: 'Hold', fields: ['hold_id: int', 'user: str', 'seats: tuple[Seat, ...]', 'expires_at: float', 'status: HoldStatus', 'booking: Booking | None'], step: 2 });
+  var booking = box({ x: 640, y: 510, w: 220, name: 'Booking', stereo: '«value object»', fields: ['booking_id: int', 'seats: tuple[Seat, ...]', 'amount_cents: int', 'payment_ref: str'], step: 2 });
+  SD.relate(svg, hold, booking, { kind: 'assoc', from: 'right', ft: (540 - 450) / hold.h, to: 'left', tt: 30 / booking.h, step: 2 });
+  // Step 3: service and seat maps
+  var svc = box({ x: 280, y: 20, w: 300, name: 'BookingService', focal: true, fields: ['-shows: dict[str, ShowSeats]', '-holds: dict[int, Hold]', '-pricing: PricingStrategy', '-gateway: PaymentGateway'], methods: ['+available(show_id) list[Seat]', '+hold(show_id, user, seats) Hold', '+confirm(hold_id) Booking', '+release(hold_id)', '+add_show(show)'], step: 3 });
+  var ss = box({ x: 280, y: 270, w: 300, name: 'ShowSeats', fields: ['show: Show', 'lock: threading.Lock', 'booked: set[Seat]', 'held: dict[Seat, Hold]'], methods: ['+free(seat, now) bool'], step: 3 });
+  SD.relate(svg, svc, ss, { kind: 'compose', from: 'bottom', to: 'top', m2: '*', step: 3 });
+  SD.relate(svg, ss, show, { kind: 'assoc', from: 'left', ft: (392 - 270) / ss.h, to: 'right', tt: (392 - 380) / show.h, step: 3 });
+  SD.relate(svg, ss, hold, { kind: 'assoc', from: 'bottom', to: 'top', label: 'held', step: 3 });
+  // Step 4: extension points
+  var pricing = box({ x: 640, y: 20, w: 220, name: 'PricingStrategy', kind: 'interface', methods: ['+price_cents(show, seat) int'], step: 4 });
+  var stp = box({ x: 640, y: 130, w: 220, name: 'SeatTypePricing', fields: ['prices: dict[SeatType, int]', 'markup_pct: int'], methods: ['+price_cents(...)'], step: 4 });
+  var gw = box({ x: 640, y: 270, w: 220, name: 'PaymentGateway', kind: 'interface', methods: ['+charge(user, cents, key) str', '+refund(payment_ref)'], step: 4 });
+  var fake = box({ x: 640, y: 390, w: 220, name: 'FakeGateway', fields: ['charges: dict[str, str]'], methods: ['+charge(...)', '+refund(...)'], step: 4 });
+  SD.relate(svg, svc, pricing, { kind: 'assoc', from: 'right', ft: 38 / svc.h, to: 'left', tt: 38 / pricing.h, step: 4 });
+  SD.relate(svg, stp, pricing, { kind: 'implement', from: 'top', to: 'bottom', step: 4 });
+  SD.relate(svg, svc, gw, { kind: 'assoc', from: 'right', ft: 170 / svc.h, via: [[610, 190], [610, gw.y + gw.h / 2]], to: 'left', step: 4 });
+  SD.relate(svg, fake, gw, { kind: 'implement', from: 'top', to: 'bottom', step: 4 });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,774 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lagrange &amp; KKT · Visual ML notes</title>
+<meta name="description" content="Constrained optimization explained with a fence on a hillside: Lagrange multipliers, active and inactive constraints, the KKT conditions and the dual problem.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+  .kkt { list-style: none; padding: 0; margin: 12px 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; }
+  .kkt li { margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--paper); font-size: 0.88rem; color: var(--ink-2); }
+  .kkt li b { display: block; color: var(--ink); }
+  .kkt li.yes { border-color: var(--green); background: var(--green-soft); }
+  .kkt li.no { border-color: var(--red); background: var(--red-soft); }
+  .kkt .mark { font-family: var(--mono); float: right; color: var(--ink); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="index.html" aria-current="page">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Machine learning</a></li>
+    <li aria-current="page">Lagrange &amp; KKT</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Machine learning · Topic 11 of 16 · Constrained optimization &amp; SVMs</p>
+  <h1>Constrained optimization, Lagrange &amp; KKT</h1>
+  <p class="big-idea">Walk downhill until you hit a fence, then slide along it. You stop where <em>the downhill pull points straight into the fence</em>, and the fence pushes back as hard.</p>
+  <div class="hero-meta"><span>About 25 minutes</span><span>Needs: gradients and contour maps (gradient descent topic), dot products</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>A hiker wants the lowest point of a valley. With no rules, they walk downhill until the ground is flat. Now a farmer puts up a fence. If the valley floor is on the hiker's side, the fence changes nothing. If it is on the other side, the hiker walks until they reach the fence, then slides along it until they cannot get any lower. There, gravity pulls straight into the fence, and the fence pushes straight back.</p>
+  </div>
+  <p>Many models are trained this way: make a loss small, but obey some rules. Support vector machines, next topic, are built entirely on this idea.</p>
+  <ul>
+    <li>The <strong>valley</strong> is the <span class="t">objective function</span> <span class="m"><i>f</i>(<i>x</i>)</span>: what we want to make small.</li>
+    <li>The <strong>fence</strong> is a <span class="t">constraint</span>, written <span class="m"><i>g</i>(<i>x</i>) = 0</span> (stay on the line) or <span class="m"><i>g</i>(<i>x</i>) ≤ 0</span> (stay on one side).</li>
+    <li>The <strong>allowed side</strong> is the <span class="t">feasible set</span>: every point that obeys all the rules.</li>
+    <li>The <strong>push-back of the fence</strong> is the <span class="t">Lagrange multiplier</span> (<i>λ</i> for an equality, <i>α</i> for an inequality). It also works as a <strong>price</strong>: how much better you could do if the fence moved.</li>
+    <li>"<strong>Is the fence even touching me?</strong>" decides if a constraint is <span class="t">active</span> (touching) or <span class="t">inactive</span> (not touching, price zero).</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1: equality ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Slide along the fence and find where the arrows line up</h3>
+    <p>Ellipses are height lines of <span class="m"><i>f</i> = <i>x</i><sub>1</sub><sup>2</sup> + 2<i>x</i><sub>2</sub><sup>2</sup></span> (smaller ellipse = lower). The red line is the rule <span class="m"><i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> = <i>c</i></span>. Drag the orange point along it. The violet arrow is <span class="m">∇<i>f</i></span>, the red arrow is <span class="m">∇<i>g</i></span>.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="Contour ellipses of f, a straight constraint line, a draggable point on the line, and the two gradient arrows at that point."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-muted"><span class="swatch"></span><span class="c-muted">height lines of f</span></li>
+    <li class="c-accent"><span class="swatch"></span><span class="c-muted">height line through your point</span></li>
+    <li class="c-red"><span class="swatch"></span><span class="c-muted">constraint line, ∇g</span></li>
+    <li class="c-violet"><span class="swatch"></span><span class="c-muted">∇f (uphill for f)</span></li>
+    <li class="c-green"><span class="swatch dot"></span><span class="c-muted">constrained minimum</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control grow">
+      <label for="v1-c">Where the line sits <span class="m"><i>c</i></span></label>
+      <input type="range" id="v1-c" min="0.5" max="4" step="0.5" value="3">
+      <output id="v1-c-out" for="v1-c"></output>
+    </div>
+    <label class="switch"><input type="checkbox" id="v1-opt"> Show the answer</label>
+    <div class="btn-row"><button class="btn primary" type="button" id="v1-snap">Snap to the best point</button></div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Point (x₁, x₂)</span><span class="v" id="v1-x">0</span></div>
+    <div class="readout accent"><span class="k">f(x)</span><span class="v" id="v1-f">0</span></div>
+    <div class="readout"><span class="k">∇f</span><span class="v" id="v1-gf">0</span></div>
+    <div class="readout"><span class="k">Angle ∇f to ∇g</span><span class="v" id="v1-ang">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Crossing, not touching.</strong> Put the point at (3.5, −0.5). Its ellipse cuts through the line, so walking along the line toward the middle reaches smaller ellipses. The arrows point in different directions.</span><button class="btn small" type="button" data-try="cross">Set it up</button></li>
+    <li><span><strong>Touching.</strong> Slide to (2, 1). The line is tangent to the ellipse <i>f</i> = 6. Now <span class="m">∇<i>f</i> = (4, 4)</span> and <span class="m">∇<i>g</i> = (1, 1)</span>: parallel, with <span class="m">∇<i>f</i> = 4∇<i>g</i></span>. Because we wrote L = <i>f</i> + <i>λg</i>, stationarity says ∇<i>f</i> + <i>λ</i>∇<i>g</i> = 0, that is ∇<i>f</i> = −<i>λ</i>∇<i>g</i>. So ∇<i>f</i> = 4∇<i>g</i> means <span class="m"><i>λ</i> = −4</span>. The sign is bookkeeping; the size 4 is the price.</span><button class="btn small" type="button" data-try="touch">Set it up</button></li>
+    <li><span><strong>Move the fence.</strong> Change <i>c</i> and snap again. The best value is always <span class="m"><i>f</i>* = 2<i>c</i><sup>2</sup>/3</span>. Its rate of change, 4<i>c</i>/3, equals −<i>λ</i>: the multiplier is the price of the constraint.</span><button class="btn small" type="button" data-try="move">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> minimise <span class="m"><i>f</i>(<i>x</i>) = <i>x</i><sub>1</sub><sup>2</sup> + 2<i>x</i><sub>2</sub><sup>2</sup></span> subject to <span class="m"><i>g</i>(<i>x</i>) = <i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> − <i>c</i> = 0</span>. Gradients: <span class="m">∇<i>f</i> = (2<i>x</i><sub>1</sub>, 4<i>x</i><sub>2</sub>)</span>, <span class="m">∇<i>g</i> = (1, 1)</span>. Arrows are drawn at a fixed length; their true sizes are in the readouts.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>No rules: set the slope to zero.</strong> Without the fence, the minimum is where every partial derivative is 0: <span class="m">∇<i>f</i> = 0</span>. Such a point is a <span class="t">stationary point</span>. For a bowl-shaped (<span class="t">convex</span>) <i>f</i>, it is the global minimum. Here that is the origin.</li>
+    <li><strong>With a line: look for tangency.</strong> If the line crosses an ellipse, you can keep sliding to a smaller one. You stop only where the line touches an ellipse without crossing it.</li>
+    <li><strong>Tangent means parallel gradients.</strong> The gradient is always perpendicular to its height line. Why? Walking along a height line keeps <i>f</i> the same, so there is zero uphill in that direction. All the uphill (the gradient) must point straight across it. If the line and the ellipse share a direction, their perpendiculars <span class="m">∇<i>f</i></span> and <span class="m">∇<i>g</i></span> are parallel: <span class="m">∇<i>f</i> = −<i>λ</i>∇<i>g</i></span>.</li>
+    <li><strong>Package it as one function.</strong> The <span class="t">Lagrangian</span> <span class="m">L = <i>f</i> + <i>λg</i></span> turns the constrained problem into "set every derivative of L to zero". The <i>x</i>-derivatives give the parallel condition. The <i>λ</i>-derivative gives back the rule <i>g</i> = 0.</li>
+    <li><strong>Read the price.</strong> For an equality rule, <i>λ</i> can be positive or negative. Its size tells you how fast the best value changes when the rule moves. With our sign convention (L = <i>f</i> + <i>λg</i>, <i>g</i> = <i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> − <i>c</i>), the rate is d<i>f</i>*/d<i>c</i> = −<i>λ</i>. At <i>c</i> = 3 that is 4.</li>
+  </ol>
+</section>
+
+<!-- ============ VIZ 2: inequality, KKT, dual ============ -->
+<section class="story" aria-labelledby="s-ineq">
+  <h2 id="s-ineq"><span class="num">03</span>One-sided fences, prices and KKT</h2>
+  <p>Most rules in machine learning are one-sided, like "stay on this side of the line". We always write them as <span class="m"><i>g</i>(<i>x</i>) ≤ 0</span> and give each one a price <span class="m"><i>α</i> ≥ 0</span>. There are only two cases. If the valley floor is already allowed, the fence is <strong>inactive</strong> and its price is 0. If not, the fence is <strong>active</strong> and behaves like an equality.</p>
+  <p>Below, you set the price yourself. For a fixed price, we drop the fence and instead charge <i>α</i> × <i>g</i>(<i>x</i>) for crossing it. The cheapest point of this "penalised" landscape, <span class="m"><i>x</i>(<i>α</i>)</span>, is the hollow orange dot. Only the right price puts it exactly where the true answer is.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Set the price of the fence until all four KKT boxes tick</h3>
+    <p>The shaded half-plane is the allowed side. The green dot is the true constrained minimum <span class="m"><i>x</i>*</span>. The chart below plots the <span class="t">dual function</span> <span class="m"><i>F</i>(<i>α</i>)</span>: the cheapest penalised value at each price.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Contour map with a feasible half-plane, the constrained minimum, and the minimiser of the penalised function for the chosen price."></svg>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-dual" role="img" aria-label="Dual function F of alpha, which stays below the best feasible value p star and touches it at alpha star."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-green"><span class="swatch dot"></span><span class="c-muted">allowed region, x*, p*</span></li>
+    <li class="c-red"><span class="swatch"></span><span class="c-muted">fence</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">x(α) and F(α) at your price</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-dir-label">Rule</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-dir-label">
+        <input type="radio" name="v2-dir" id="v2-dir-ge" value="1" checked><label for="v2-dir-ge">x₁ + x₂ ≥ c</label>
+        <input type="radio" name="v2-dir" id="v2-dir-le" value="-1"><label for="v2-dir-le">x₁ + x₂ ≤ c</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v2-c">Fence position <span class="m"><i>c</i></span></label>
+      <input type="range" id="v2-c" min="-4" max="4" step="0.5" value="3">
+      <output id="v2-c-out" for="v2-c"></output>
+    </div>
+    <div class="control grow">
+      <label for="v2-a">Price <span class="m"><i>α</i></span></label>
+      <input type="range" id="v2-a" min="0" max="8" step="0.1" value="2">
+      <output id="v2-a-out" for="v2-a"></output>
+    </div>
+  </div>
+  <ul class="kkt" aria-live="polite">
+    <li id="k1"><span class="mark"></span><b>1. Stationarity</b>∇<sub>x</sub>L = 0 at x(α)</li>
+    <li id="k2"><span class="mark"></span><b>2. Primal feasibility</b>g(x) ≤ 0: on the allowed side</li>
+    <li id="k3"><span class="mark"></span><b>3. Dual feasibility</b>α ≥ 0: fences only push</li>
+    <li id="k4"><span class="mark"></span><b>4. Complementary slackness</b>α · g(x) = 0</li>
+  </ul>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">x(α)</span><span class="v" id="v2-xa">0</span></div>
+    <div class="readout"><span class="k">g(x(α))</span><span class="v" id="v2-g">0</span></div>
+    <div class="readout accent"><span class="k">F(α) lower bound</span><span class="v" id="v2-F">0</span></div>
+    <div class="readout"><span class="k">x*, α*</span><span class="v" id="v2-xs">0</span></div>
+    <div class="readout"><span class="k">p* = f(x*)</span><span class="v" id="v2-p">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Price too low.</strong> Rule <span class="m"><i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> ≥ 3</span>, <span class="m"><i>α</i> = 2</span>. The dot sits at (1, 0.5), on the forbidden side. <i>F</i>(2) = 4.5, below the true best 6.</span><button class="btn small" type="button" data-try2="low">Set it up</button></li>
+    <li><span><strong>Price too high.</strong> <span class="m"><i>α</i> = 6</span>. The dot is pushed to (3, 1.5), allowed but not touching the fence. Box 4 fails: a positive price on a fence you are not touching. <i>F</i>(6) = 4.5 again.</span><button class="btn small" type="button" data-try2="high">Set it up</button></li>
+    <li><span><strong>The right price.</strong> <span class="m"><i>α</i> = 4</span>. The dot lands on (2, 1), all four boxes tick, and <i>F</i>(4) = 6 = <i>p</i>*. The best lower bound equals the answer.</span><button class="btn small" type="button" data-try2="right">Set it up</button></li>
+    <li><span><strong>Fence not in the way.</strong> <span class="m"><i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> ≥ −3</span>. The origin is allowed, so <i>x</i>* = (0, 0) and the fence is inactive. Only <span class="m"><i>α</i> = 0</span> ticks every box.</span><button class="btn small" type="button" data-try2="inactive">Set it up</button></li>
+    <li><span><strong>A wrong guess.</strong> <span class="m"><i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> ≤ 3</span>. Pretending the fence is active gives <i>α</i> = −4, a negative price. That breaks box 3, so the guess is wrong: the answer is the origin with <i>α</i> = 0.</span><button class="btn small" type="button" data-try2="wrong">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> minimise <span class="m"><i>x</i><sub>1</sub><sup>2</sup> + 2<i>x</i><sub>2</sub><sup>2</sup></span>. The rule is written as <span class="m"><i>g</i>(<i>x</i>) ≤ 0</span>: for "≥ <i>c</i>", <span class="m"><i>g</i> = <i>c</i> − <i>x</i><sub>1</sub> − <i>x</i><sub>2</sub></span>; for "≤ <i>c</i>", <span class="m"><i>g</i> = <i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> − <i>c</i></span>. <span class="m"><i>x</i>(<i>α</i>)</span> minimises <span class="m"><i>f</i> + <i>αg</i></span> with no fence.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-kkt">
+  <h3 id="s-kkt">What the four boxes say</h3>
+  <ol class="steps">
+    <li><strong>Stationarity.</strong> At the answer, the downhill pull of <i>f</i> is exactly balanced by the fences: <span class="m">−∇<i>f</i>(<i>x</i>*) = Σ <i>α</i><sub><i>i</i></sub>∇<i>g</i><sub><i>i</i></sub>(<i>x</i>*)</span>.</li>
+    <li><strong>Primal feasibility.</strong> The answer obeys every rule.</li>
+    <li><strong>Dual feasibility.</strong> Every price is ≥ 0. A fence can push you back, never pull you out. A negative price means you guessed wrong about which fences are touching.</li>
+    <li><strong>Complementary slackness.</strong> For each rule, either its price is 0 or the rule is tight (or both). An untouched fence costs nothing. In SVMs this single fact creates "support vectors".</li>
+  </ol>
+  <p>These are the <span class="t">KKT conditions</span> (Karush–Kuhn–Tucker). For a convex <i>f</i> with straight-line constraints, a point is optimal exactly when some prices make all four true.</p>
+  <h3>The recipe for small problems</h3>
+  <ol class="steps">
+    <li><strong>Check convexity</strong>, so that KKT guarantees the global answer.</li>
+    <li><strong>Rewrite every rule as <i>g</i><sub><i>i</i></sub>(<i>x</i>) ≤ 0</strong> and write the Lagrangian.</li>
+    <li><strong>Try the free minimum</strong> (all prices 0). If it obeys every rule, you are done.</li>
+    <li><strong>Otherwise guess which rules are tight</strong> (the <span class="t">active set</span>). Set the other prices to 0. Solve stationarity plus "tight rules = 0".</li>
+    <li><strong>Verify.</strong> Every price ≥ 0 and every rule obeyed. If not, try another guess. With <i>m</i> rules there are at most 2<sup><i>m</i></sup> guesses.</li>
+  </ol>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Guess: tight rules</th><th>Solve</th><th>Check</th></tr></thead>
+      <tbody>
+        <tr><td>none</td><td><i>x</i> = (0, 0)</td><td><i>x</i><sub>1</sub> = 0 ≥ 1? ✗ not allowed</td></tr>
+        <tr><td>only <i>x</i><sub>1</sub> ≥ 1</td><td><i>x</i><sub>1</sub> = 1, <i>α</i><sub>1</sub> = 2; <i>x</i><sub>2</sub> = 0</td><td><i>α</i><sub>1</sub> ≥ 0 ✓, <i>x</i><sub>2</sub> = 0 ≥ −1 ✓ <strong>all pass</strong></td></tr>
+        <tr><td>only <i>x</i><sub>2</sub> ≥ −1</td><td><i>x</i><sub>2</sub> = −1, <i>α</i><sub>2</sub> = −2</td><td><i>α</i><sub>2</sub> &lt; 0 ✗</td></tr>
+        <tr><td>both</td><td><i>x</i> = (1, −1), <i>α</i> = (2, −2)</td><td><i>α</i><sub>2</sub> &lt; 0 ✗</td></tr>
+      </tbody>
+      <caption>Minimise x₁² + x₂² subject to x₁ ≥ 1 and x₂ ≥ −1. Stationarity gives x₁ = α₁/2 and x₂ = α₂/2. Answer: x* = (1, 0), α* = (2, 0), p* = 1.</caption>
+    </table>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-dual">
+  <h3 id="s-dual">The dual problem: the best lower bound</h3>
+  <p>Think of the price as a fine. For any fine, you may cheat past the fence and pay. Cheating and paying can never beat the honest best, so it gives a floor under the true answer: <span class="m"><i>F</i>(<i>α</i>) ≤ <i>p</i>*</span>. This is <span class="t">weak duality</span>.</p>
+  <p>The <span class="t">dual problem</span> hunts for the fine that raises that floor highest. Its unknowns are the prices, one per rule. <i>F</i> is always an upside-down bowl (<span class="t">concave</span>), so this hunt is easy.</p>
+  <p>The space left between floor and answer, <i>p</i>* − <i>d</i>*, is the <span class="t">duality gap</span>. For nice (convex) problems the floor reaches the true answer: the gap is 0. That is <span class="t">strong duality</span>, and solving the dual solves the original (<span class="t">primal</span>) problem. (The technical guarantee, <span class="t">Slater's condition</span>, is in Key terms.)</p>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">04</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Constrained optimization</dt><dd>Minimise a function while obeying rules.</dd></div>
+    <div><dt>Objective function</dt><dd>The function <i>f</i> being minimised.</dd></div>
+    <div><dt>Constraint</dt><dd>A rule: equality <i>g</i>(<i>x</i>) = 0 or inequality <i>g</i>(<i>x</i>) ≤ 0.</dd></div>
+    <div><dt>Feasible set</dt><dd>All points that obey every rule. With linear rules it is convex.</dd></div>
+    <div><dt>Partial derivative</dt><dd>Slope in one variable, holding the others fixed.</dd></div>
+    <div><dt>Gradient ∇f</dt><dd>The vector of partial derivatives. Points uphill, perpendicular to the height line.</dd></div>
+    <div><dt>Level curve</dt><dd>A curve where <i>f</i> is constant (a height line on the map).</dd></div>
+    <div><dt>Dot product</dt><dd><span class="m">⟨<i>a</i>, <i>b</i>⟩ = <i>a</i><sub>1</sub><i>b</i><sub>1</sub> + … + <i>a</i><sub><i>n</i></sub><i>b</i><sub><i>n</i></sub></span>; zero means perpendicular.</dd></div>
+    <div><dt>Stationary point</dt><dd>A point where ∇<i>f</i> = 0.</dd></div>
+    <div><dt>Convex function / convex set</dt><dd>Bowl-shaped function; a set that contains the straight segment between any two of its points.</dd></div>
+    <div><dt>Convex optimization problem</dt><dd>A convex <i>f</i> minimised over a convex feasible set. Any local minimum is global.</dd></div>
+    <div><dt>Lagrange multiplier λ</dt><dd>The scale between ∇<i>f</i> and ∇<i>g</i> at the optimum; the price of an equality rule. Any sign.</dd></div>
+    <div><dt>Lagrangian L</dt><dd><span class="m">L(<i>x</i>, <i>α</i>) = <i>f</i>(<i>x</i>) + Σ <i>α</i><sub><i>i</i></sub><i>g</i><sub><i>i</i></sub>(<i>x</i>)</span>: objective plus priced rules.</dd></div>
+    <div><dt>Active / inactive constraint</dt><dd>Tight (<i>g</i> = 0, you touch the fence) vs slack (<i>g</i> &lt; 0, price 0).</dd></div>
+    <div><dt>Active set</dt><dd>The rules that are tight at the answer.</dd></div>
+    <div><dt>Primal problem (P)</dt><dd>The original problem: min <i>f</i>(<i>x</i>) subject to <i>Ax</i> ≤ <i>b</i>. Optimal value <i>p</i>*.</dd></div>
+    <div><dt>KKT conditions</dt><dd>Stationarity, primal feasibility, dual feasibility (α ≥ 0), complementary slackness.</dd></div>
+    <div><dt>Complementary slackness</dt><dd><span class="m"><i>α</i><sub><i>i</i></sub><i>g</i><sub><i>i</i></sub>(<i>x</i>*) = 0</span>: price zero or rule tight.</dd></div>
+    <div><dt>Dual function F(α)</dt><dd>min over <i>x</i> of L(<i>x</i>, <i>α</i>). Always concave; always ≤ <i>p</i>*.</dd></div>
+    <div><dt>Dual problem (D)</dt><dd>Maximise <i>F</i>(<i>α</i>) over <i>α</i> ≥ 0. Optimal value <i>d</i>*.</dd></div>
+    <div><dt>Weak duality</dt><dd><i>d</i>* ≤ <i>p</i>*, always.</dd></div>
+    <div><dt>Duality gap</dt><dd><i>p</i>* − <i>d</i>*.</dd></div>
+    <div><dt>Strong duality</dt><dd><i>d</i>* = <i>p</i>*: the gap is zero.</dd></div>
+    <div><dt>Slater's condition</dt><dd>Some point satisfies every inequality strictly; enough for strong duality in convex problems. (With only straight-line rules, any allowed point is enough.)</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">05</span>The maths, gently</h2>
+  <h3>Equality: the Lagrangian</h3>
+  <div class="math">L(<i>x</i>, <i>λ</i>) = <i>f</i>(<i>x</i>) + <i>λ g</i>(<i>x</i>)<span class="eq-note">set ∂L/∂<i>x</i><sub><i>j</i></sub> = 0 for every <i>j</i>, and ∂L/∂<i>λ</i> = <i>g</i>(<i>x</i>) = 0</span></div>
+  <dl class="where">
+    <div><dt><i>f</i>(<i>x</i>)</dt><dd>the objective to minimise</dd></div>
+    <div><dt><i>g</i>(<i>x</i>) = 0</dt><dd>the rule, moved so that one side is zero</dd></div>
+    <div><dt><i>λ</i></dt><dd>the Lagrange multiplier, one extra unknown</dd></div>
+  </dl>
+  <p><strong>Worked:</strong> minimise <span class="m"><i>x</i><sub>1</sub><sup>2</sup> + 2<i>x</i><sub>2</sub><sup>2</sup></span> with <span class="m"><i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> = 3</span>. L = <i>x</i><sub>1</sub><sup>2</sup> + 2<i>x</i><sub>2</sub><sup>2</sup> + <i>λ</i>(<i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> − 3). Then 2<i>x</i><sub>1</sub> + <i>λ</i> = 0 and 4<i>x</i><sub>2</sub> + <i>λ</i> = 0, so <i>x</i><sub>1</sub> = −<i>λ</i>/2 and <i>x</i><sub>2</sub> = −<i>λ</i>/4. The rule gives −3<i>λ</i>/4 = 3, so <i>λ</i> = −4, <i>x</i>* = (2, 1), <i>f</i>* = 6. With a general <i>c</i>, <i>x</i>* = (2<i>c</i>/3, <i>c</i>/3) and <i>f</i>* = 2<i>c</i><sup>2</sup>/3.</p>
+
+  <h3>Inequalities: the general form</h3>
+  <p>The same idea for many straight-line rules at once. Each rule is one row. For example, the picture's rule <i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> ≥ 3 becomes the row <i>a</i><sub>1</sub> = (−1, −1), <i>b</i><sub>1</sub> = −3, because −<i>x</i><sub>1</sub> − <i>x</i><sub>2</sub> ≤ −3.</p>
+  <div class="math left">(P)&nbsp; min<sub><i>x</i> ∈ <i>C</i></sub> <i>f</i>(<i>x</i>)&nbsp; subject to&nbsp; <i>Ax</i> ≤ <i>b</i><br>L(<i>x</i>, <i>α</i>) = <i>f</i>(<i>x</i>) + Σ<sub><i>i</i>=1</sub><sup><i>m</i></sup> <i>α</i><sub><i>i</i></sub>(<i>a</i><sub><i>i</i></sub><i>x</i> − <i>b</i><sub><i>i</i></sub>),&nbsp; <i>α</i><sub><i>i</i></sub> ≥ 0</div>
+  <dl class="where">
+    <div><dt><i>x</i> ∈ ℝ<sup><i>n</i></sup></dt><dd>the <i>n</i> unknowns</dd></div>
+    <div><dt><i>C</i></dt><dd>a convex set the answer must lie in (often all of ℝ<sup><i>n</i></sup>)</dd></div>
+    <div><dt><i>A</i>, <i>b</i></dt><dd>an <i>m</i> × <i>n</i> matrix and an <i>m</i>-vector: <i>m</i> straight-line rules <i>a</i><sub><i>i</i></sub><i>x</i> ≤ <i>b</i><sub><i>i</i></sub>, where <i>a</i><sub><i>i</i></sub> is row <i>i</i> of <i>A</i></dd></div>
+    <div><dt><i>α</i><sub><i>i</i></sub></dt><dd>the price of rule <i>i</i>; must be ≥ 0</dd></div>
+    <div><dt><i>a</i><sub><i>i</i></sub><i>x</i> − <i>b</i><sub><i>i</i></sub></dt><dd>≤ 0 when rule <i>i</i> holds, &gt; 0 when broken, so a broken rule adds a penalty</dd></div>
+  </dl>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>The "+ <i>α g</i>" form needs every rule written as <i>g</i> ≤ 0. Flip a "≥" rule first: <span class="m"><i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> ≥ 3</span> becomes <span class="m">3 − <i>x</i><sub>1</sub> − <i>x</i><sub>2</sub> ≤ 0</span>. In SVMs, <span class="m"><i>y</i><sub><i>i</i></sub>(<i>w</i><sup>T</sup><i>x</i><sub><i>i</i></sub> + <i>b</i>) ≥ 1</span> becomes <span class="m">1 − <i>y</i><sub><i>i</i></sub>(<i>w</i><sup>T</sup><i>x</i><sub><i>i</i></sub> + <i>b</i>) ≤ 0</span>, which is why the SVM Lagrangian has a minus sign. Also: always check whether the free minimum is already allowed before assuming a rule is active.</p>
+  </div>
+
+  <h3>The dual, worked</h3>
+  <div class="math left"><i>F</i>(<i>α</i>) = min<sub><i>x</i></sub> L(<i>x</i>, <i>α</i>)<br>(D)&nbsp; max<sub><i>α</i> ≥ 0</sub> <i>F</i>(<i>α</i>),&nbsp; optimal value <i>d</i>* ≤ <i>p</i>*</div>
+  <dl class="where">
+    <div><dt><i>F</i>(<i>α</i>)</dt><dd>the dual function: cheapest penalised value at prices <i>α</i></dd></div>
+    <div><dt><i>d</i>*, <i>p</i>*</dt><dd>best values of the dual and of the original problem</dd></div>
+  </dl>
+  <p>Minimise <span class="m"><i>x</i><sub>1</sub><sup>2</sup> + 4<i>x</i><sub>2</sub><sup>2</sup></span> with <span class="m"><i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> ≤ −1</span>. The origin breaks the rule, so it is active. L = <i>x</i><sub>1</sub><sup>2</sup> + 4<i>x</i><sub>2</sub><sup>2</sup> + <i>α</i>(<i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> + 1).</p>
+  <ol class="steps">
+    <li><strong>Minimise over <i>x</i>.</strong> 2<i>x</i><sub>1</sub> + <i>α</i> = 0 and 8<i>x</i><sub>2</sub> + <i>α</i> = 0, so <i>x</i> = (−<i>α</i>/2, −<i>α</i>/8).</li>
+    <li><strong>Substitute.</strong> <span class="m"><i>F</i>(<i>α</i>) = <i>α</i><sup>2</sup>/4 + <i>α</i><sup>2</sup>/16 − 5<i>α</i><sup>2</sup>/8 + <i>α</i> = <i>α</i> − 5<i>α</i><sup>2</sup>/16</span>.</li>
+    <li><strong>Maximise.</strong> <span class="m"><i>F</i>′(<i>α</i>) = 1 − 10<i>α</i>/16 = 0</span> gives <i>α</i>* = 8/5. Then <i>d</i>* = 8/5 − 4/5 = 4/5.</li>
+    <li><strong>Recover <i>x</i>*.</strong> <i>x</i>* = (−4/5, −1/5), and <i>p</i>* = 16/25 + 4/25 = 4/5 = <i>d</i>*. Strong duality. Any other price gives less, e.g. <i>F</i>(1) = 11/16 = 0.6875.</li>
+  </ol>
+  <p>For the picture above (<span class="m"><i>f</i> = <i>x</i><sub>1</sub><sup>2</sup> + 2<i>x</i><sub>2</sub><sup>2</sup></span>, rule <span class="m"><i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> ≥ <i>c</i></span>) the same steps give <span class="m"><i>F</i>(<i>α</i>) = <i>cα</i> − 3<i>α</i><sup>2</sup>/8</span>, so <i>α</i>* = 4<i>c</i>/3 when <i>c</i> &gt; 0. At <i>c</i> = 3: <i>α</i>* = 4 and <i>F</i>(4) = 12 − 6 = 6 = <i>p</i>*.</p>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">06</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>No rules: solve ∇<i>f</i> = 0. For convex <i>f</i> that is the global minimum.</li>
+      <li>Equality rule: at the optimum ∇<i>f</i> and ∇<i>g</i> are parallel. Use L = <i>f</i> + <i>λg</i> and set all derivatives to 0. <i>λ</i> can have any sign.</li>
+      <li>Inequality <i>g</i> ≤ 0: inactive (<i>α</i> = 0, ignore it) or active (treat as equality). <i>α</i> must be ≥ 0; a negative <i>α</i> means a wrong guess.</li>
+      <li>KKT = stationarity + primal feasibility + <i>α</i> ≥ 0 + complementary slackness. For convex problems with linear rules, KKT ⇔ optimal.</li>
+      <li>Dual: <i>F</i>(<i>α</i>) = min<sub><i>x</i></sub> L is a lower bound on <i>p</i>*; maximise it. Strong duality: <i>d</i>* = <i>p</i>*.</li>
+      <li>Always rewrite rules as <i>g</i>(<i>x</i>) ≤ 0 before writing the Lagrangian.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">07</span>Go deeper</h2>
+  <p>A Lagrange problem and a dual problem worked through by hand, every formula in one place, and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" role="group" id="ws1" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: a minimum on a straight fence</h4>
+      <p>Minimise <span class="m"><i>f</i>(<i>x</i>) = <i>x</i><sub>1</sub><sup>2</sup> + 2<i>x</i><sub>2</sub><sup>2</sup></span> subject to <span class="m"><i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> = 3</span>.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="Height lines of the bowl as nested ellipses around the origin, and the straight fence line x1 + x2 = 3. At the end, the point (2, 1) where the fence just touches an ellipse, with the two gradient arrows lying on one line."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Rule as <i>g</i>(<i>x</i>) = 0: &nbsp;<i>g</i> = <i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> − 3. &nbsp;L = <i>x</i><sub>1</sub><sup>2</sup> + 2<i>x</i><sub>2</sub><sup>2</sup> + <i>λ</i>(<i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> − 3).</div>
+          <p class="step-why">We moved everything in the rule to one side and added it to <i>f</i> with an unknown price <i>λ</i>. That is the Lagrangian.</p></li>
+        <li><div class="step-work">∂L/∂<i>x</i><sub>1</sub> = 2<i>x</i><sub>1</sub> + <i>λ</i> = 0, &nbsp;∂L/∂<i>x</i><sub>2</sub> = 4<i>x</i><sub>2</sub> + <i>λ</i> = 0.</div>
+          <p class="step-why">∂L/∂<i>x</i><sub>1</sub> means the slope of L in <i>x</i><sub>1</sub> with the other letters held fixed. Setting each slope of L to zero is the "gradients are parallel" condition, written one coordinate at a time.</p></li>
+        <li><div class="step-work">So <i>x</i><sub>1</sub> = −<i>λ</i>/2 and <i>x</i><sub>2</sub> = −<i>λ</i>/4.</div>
+          <p class="step-why">Both unknowns are now written in terms of the one price <i>λ</i>.</p></li>
+        <li><div class="step-work">∂L/∂<i>λ</i> = 0 gives back the rule: −<i>λ</i>/2 − <i>λ</i>/4 = 3, so −3<i>λ</i>/4 = 3 and <i>λ</i> = −4.</div>
+          <p class="step-why">The fence fixes the price. For an equality rule a negative <i>λ</i> is fine.</p></li>
+        <li><div class="step-work"><i>x</i>* = (−(−4)/2, −(−4)/4) = (2, 1). &nbsp;<i>f</i>* = 4 + 2 = 6.</div>
+          <p class="step-why">That is the point where the fence touches the ellipse <i>f</i> = 6 without crossing it.</p></li>
+        <li><div class="step-work">Check: ∇<i>f</i>(2, 1) = (2<i>x</i><sub>1</sub>, 4<i>x</i><sub>2</sub>) = (4, 4); ∇<i>g</i> = (1, 1). So ∇<i>f</i> = 4∇<i>g</i> = −<i>λ</i>∇<i>g</i>.</div>
+          <p class="step-why">The two arrows point the same way, as tangency demands. They are parallel, not equal: one is 4 times the other.</p></li>
+        <li><div class="step-work">Move the fence to <i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> = <i>c</i>: <i>f</i>* = 2<i>c</i><sup>2</sup>/3, so d<i>f</i>*/d<i>c</i> = 4<i>c</i>/3 = 4 at <i>c</i> = 3, which is −<i>λ</i>.</div>
+          <p class="step-why">The multiplier is a price: pushing the fence out by a little raises the best value by about 4 times that little.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" role="group" id="ws2" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: solve through the dual</h4>
+      <p>Minimise <span class="m"><i>x</i><sub>1</sub><sup>2</sup> + 4<i>x</i><sub>2</sub><sup>2</sup></span> subject to <span class="m"><i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> ≤ −1</span>, with price <span class="m"><i>α</i> ≥ 0</span>.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="The dual function F of alpha, an upside-down bowl, below a dashed line at the true best value 0.8. The current price is marked on the curve; at the best price the curve touches the line."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Free minimum (0, 0): 0 + 0 ≤ −1? No. So the rule is active. &nbsp;L = <i>x</i><sub>1</sub><sup>2</sup> + 4<i>x</i><sub>2</sub><sup>2</sup> + <i>α</i>(<i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> + 1).</div>
+          <p class="step-why">The rule is already in the form <i>g</i> ≤ 0 with <i>g</i> = <i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> + 1. The bottom of the bowl breaks it, so the fence will matter.</p></li>
+        <li><div class="step-work">Minimise over <i>x</i>: 2<i>x</i><sub>1</sub> + <i>α</i> = 0, 8<i>x</i><sub>2</sub> + <i>α</i> = 0, so <i>x</i> = (−<i>α</i>/2, −<i>α</i>/8).</div>
+          <p class="step-why">For a fixed price we drop the fence and find the cheapest point of the penalised landscape.</p></li>
+        <li><div class="step-work">Substitute, piece by piece: <i>x</i><sub>1</sub><sup>2</sup> = <i>α</i><sup>2</sup>/4; &nbsp;4<i>x</i><sub>2</sub><sup>2</sup> = 4 × <i>α</i><sup>2</sup>/64 = <i>α</i><sup>2</sup>/16; &nbsp;<i>α</i>(<i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> + 1) = <i>α</i>(−<i>α</i>/2 − <i>α</i>/8 + 1) = −5<i>α</i><sup>2</sup>/8 + <i>α</i>. &nbsp;Sum: F(<i>α</i>) = (4 + 1 − 10)<i>α</i><sup>2</sup>/16 + <i>α</i> = <i>α</i> − 5<i>α</i><sup>2</sup>/16.</div>
+          <p class="step-why">The dual function is an upside-down bowl in <i>α</i>. Every value of it is a floor under the true answer. Why? For any allowed <i>x</i>, <i>g</i>(<i>x</i>) ≤ 0 and <i>α</i> ≥ 0, so <i>α g</i>(<i>x</i>) ≤ 0 and L(<i>x</i>, <i>α</i>) ≤ <i>f</i>(<i>x</i>). F(<i>α</i>) is the minimum of L over all <i>x</i>, which is lower still. So F(<i>α</i>) ≤ <i>f</i>(<i>x</i>) for every allowed <i>x</i>. This is called <strong>weak duality</strong>.</p></li>
+        <li><div class="step-work">Try a price: F(1) = 1 − 5/16 = 11/16 = 0.6875.</div>
+          <p class="step-why">A floor, but not the highest one. We want the price that lifts the floor the most.</p></li>
+        <li><div class="step-work">F′(<i>α</i>) = 1 − 10<i>α</i>/16 = 0 gives <i>α</i>* = 8/5 = 1.6, and <i>d</i>* = 1.6 − 5(1.6)<sup>2</sup>/16 = 1.6 − 0.8 = 0.8.</div>
+          <p class="step-why">The top of the upside-down bowl is the best lower bound, <i>d</i>* = 4/5.</p></li>
+        <li><div class="step-work"><i>x</i>* = (−1.6/2, −1.6/8) = (−0.8, −0.2). &nbsp;<i>p</i>* = 0.64 + 4 × 0.04 = 0.8 = <i>d</i>*.</div>
+          <p class="step-why">The best floor equals the true answer: strong duality. Solving the dual solved the original problem.</p></li>
+        <li><div class="step-work">KKT check: <i>α</i>* = 1.6 ≥ 0 ✓; <i>g</i>(<i>x</i>*) = −0.8 − 0.2 + 1 = 0 ✓ (tight); <i>α</i>* × <i>g</i> = 0 ✓.</div>
+          <p class="step-why">All four boxes tick: stationarity (step 2), feasibility, a non-negative price, and complementary slackness.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Lagrangian for an equality rule</h4>
+      <div class="math left">L(<i>x</i>, <i>λ</i>) = <i>f</i>(<i>x</i>) + <i>λ g</i>(<i>x</i>)<br>∂L/∂<i>x</i><sub><i>j</i></sub> = 0 for every <i>j</i>, &nbsp;∂L/∂<i>λ</i> = <i>g</i>(<i>x</i>) = 0</div>
+      <dl class="where">
+        <div><dt><i>f</i></dt><dd>the objective to minimise</dd></div>
+        <div><dt><i>g</i>(<i>x</i>) = 0</dt><dd>the rule, moved so one side is zero</dd></div>
+        <div><dt><i>λ</i></dt><dd>Lagrange multiplier: any sign</dd></div>
+      </dl>
+      <p class="use-when">you minimise on a line or surface (Example 1).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Tangency</h4>
+      <div class="math">∇<i>f</i>(<i>x</i>*) = −<i>λ</i> ∇<i>g</i>(<i>x</i>*)</div>
+      <dl class="where">
+        <div><dt>∇<i>f</i>, ∇<i>g</i></dt><dd>gradients: arrows perpendicular to the height lines</dd></div>
+      </dl>
+      <p class="use-when">you want to see why the answer sits where the fence touches a height line.</p>
+    </li>
+    <li class="formula-card">
+      <h4>The multiplier as a price</h4>
+      <div class="math">d<i>f</i>*/d<i>c</i> = −<i>λ</i></div>
+      <dl class="where">
+        <div><dt><i>c</i></dt><dd>where the rule sits, in <i>g</i> = <i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> − <i>c</i></dd></div>
+        <div><dt><i>f</i>*</dt><dd>the best value at that <i>c</i></dd></div>
+      </dl>
+      <p class="use-when">you ask "how much would relaxing this rule help?"</p>
+    </li>
+    <li class="formula-card">
+      <h4>General problem and Lagrangian</h4>
+      <div class="math left">(P) min <i>f</i>(<i>x</i>) subject to <i>Ax</i> ≤ <i>b</i><br>L(<i>x</i>, <i>α</i>) = <i>f</i>(<i>x</i>) + Σ<sub><i>i</i></sub> <i>α</i><sub><i>i</i></sub>(<i>a</i><sub><i>i</i></sub><i>x</i> − <i>b</i><sub><i>i</i></sub>), &nbsp;<i>α</i><sub><i>i</i></sub> ≥ 0</div>
+      <dl class="where">
+        <div><dt><i>a</i><sub><i>i</i></sub>, <i>b</i><sub><i>i</i></sub></dt><dd>row <i>i</i> of <i>A</i> and entry <i>i</i> of <i>b</i>: rule <i>a</i><sub><i>i</i></sub><i>x</i> ≤ <i>b</i><sub><i>i</i></sub></dd></div>
+        <div><dt><i>α</i><sub><i>i</i></sub></dt><dd>price of rule <i>i</i>; never negative</dd></div>
+      </dl>
+      <p class="use-when">there are one-sided rules ("stay on this side").</p>
+    </li>
+    <li class="formula-card">
+      <h4>KKT conditions</h4>
+      <div class="math left">1. −∇<i>f</i>(<i>x</i>*) = Σ <i>α</i><sub><i>i</i></sub>∇<i>g</i><sub><i>i</i></sub>(<i>x</i>*)<br>2. <i>g</i><sub><i>i</i></sub>(<i>x</i>*) ≤ 0<br>3. <i>α</i><sub><i>i</i></sub> ≥ 0<br>4. <i>α</i><sub><i>i</i></sub> <i>g</i><sub><i>i</i></sub>(<i>x</i>*) = 0</div>
+      <dl class="where">
+        <div><dt>1</dt><dd>stationarity: the pulls balance</dd></div>
+        <div><dt>2, 3</dt><dd>primal and dual feasibility</dd></div>
+        <div><dt>4</dt><dd>complementary slackness: price 0 or rule tight</dd></div>
+      </dl>
+      <p class="use-when">you check or find the answer of a convex problem with rules.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Dual function and dual problem</h4>
+      <div class="math left">F(<i>α</i>) = min<sub><i>x</i></sub> L(<i>x</i>, <i>α</i>)<br>(D) max<sub><i>α</i> ≥ 0</sub> F(<i>α</i>) = <i>d</i>* ≤ <i>p</i>*</div>
+      <dl class="where">
+        <div><dt><i>p</i>*, <i>d</i>*</dt><dd>best values of the original and of the dual problem</dd></div>
+        <div><dt><i>p</i>* − <i>d</i>*</dt><dd>the duality gap; 0 for nice convex problems</dd></div>
+      </dl>
+      <p class="use-when">the dual is easier to solve, as in SVMs (Example 2).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Dual of the picture problem</h4>
+      <div class="math">F(<i>α</i>) = <i>cα</i> − 3<i>α</i><sup>2</sup>/8, &nbsp;<i>α</i>* = 4<i>c</i>/3</div>
+      <dl class="where">
+        <div><dt><i>c</i></dt><dd>fence position in <i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> ≥ <i>c</i>, for <i>f</i> = <i>x</i><sub>1</sub><sup>2</sup> + 2<i>x</i><sub>2</sub><sup>2</sup>, <i>c</i> &gt; 0</dd></div>
+      </dl>
+      <p class="use-when">you check the interactive chart: at <i>c</i> = 3, F(4) = 12 − 6 = 6 = <i>p</i>*.</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Write the rule however it was given"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Add <i>α</i>(<i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> − 3) for the rule <i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> ≥ 3.</p></div>
+        <div class="mistake-right"><p>The "+ <i>α g</i>" form needs <i>g</i> ≤ 0. Flip first: 3 − <i>x</i><sub>1</sub> − <i>x</i><sub>2</sub> ≤ 0. That flip is why the SVM Lagrangian has a minus sign.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Every rule is active"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Treat <i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> ≤ 3 as an equality and solve.</p></div>
+        <div class="mistake-right"><p>That gives <i>α</i> = −4, a negative price: the guess was wrong. Check the free minimum first. Here (0, 0) obeys the rule, so the answer is the origin with <i>α</i> = 0.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Every multiplier must be positive"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p><i>λ</i> = −4 in Example 1 means a mistake.</p></div>
+        <div class="mistake-right"><p>Only inequality prices <i>α</i> must be ≥ 0. An equality multiplier <i>λ</i> can have any sign.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Any price gives the answer"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Pick a price, minimise the penalised function, done.</p></div>
+        <div class="mistake-right"><p>Each price gives only a floor. For <i>x</i><sub>1</sub><sup>2</sup> + 2<i>x</i><sub>2</sub><sup>2</sup> with <i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> ≥ 3: F(2) = F(6) = 4.5, below <i>p</i>* = 6. Only the best price, <i>α</i> = 4, reaches it.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="The dual function F of alpha equals 3 alpha minus 3 alpha squared over 8, an upside-down bowl under a dashed line at 6. Prices 2 and 6 both give 4.5; only price 4 touches the line."></svg>
+        <figcaption>F(<i>α</i>) = 3<i>α</i> − 3<i>α</i><sup>2</sup>/8 never rises above <i>p</i>* = 6.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"Tangent means the gradients are equal"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>At the answer ∇<i>f</i> = ∇<i>g</i>.</p></div>
+        <div class="mistake-right"><p>They are only parallel. In Example 1, ∇<i>f</i> = (4, 4) and ∇<i>g</i> = (1, 1). The multiplier is the scale between them.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="svm.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Support vector machines &amp; kernels</span><span class="lead-why">KKT and the dual in action: complementary slackness picks out the support vectors.</span></a></li>
+    <li><a class="lead-card" href="ridge-lasso.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Ridge &amp; LASSO regularization</span><span class="lead-why">A penalty with a price is the same as a budget rule on the weights.</span></a></li>
+    <li><a class="lead-card" href="mle-convexity.html"><span class="lead-kicker">Look back</span><span class="lead-title">Maximum likelihood &amp; convexity</span><span class="lead-why">Why convexity makes the KKT conditions a guarantee, not just a hint.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="classifier-metrics.html"><small>← Previous</small><span class="title">Confusion matrix, precision/recall &amp; ROC</span></a>
+  <a class="next" href="svm.html"><small>Next →</small><span class="title">Support vector machines &amp; kernels</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  function f(x) { return x[0] * x[0] + 2 * x[1] * x[1]; }
+  function gradf(x) { return [2 * x[0], 4 * x[1]]; }
+  var LEVELS = [0.5, 1.5, 3, 6, 9, 12, 16, 20];
+
+  /** Equal-scale contour plot of f into svg; returns P with pixel-per-unit k. */
+  function contourPlot(svg, h) {
+    var W = 640, M = { t: 16, r: 16, b: 36, l: 40 };
+    var iw = W - M.l - M.r, ih = h - M.t - M.b, XR = 4.5, YR = XR * ih / iw;
+    var P = V.plot(svg, { w: W, h: h, m: M, x: [-XR, XR], y: [-YR, YR] });
+    P.under = P.layer('under');
+    V.axes(P.layer('axes', true), P.xs, P.ys, { xTicks: 9, yTicks: 5, xLabel: 'x₁', yLabel: 'x₂', origin: true });
+    var cg = P.layer('cont'), k = P.xs(1) - P.xs(0);
+    LEVELS.forEach(function (c) {
+      V.svg('ellipse', { cx: P.xs(0), cy: P.ys(0), rx: Math.sqrt(c) * k, ry: Math.sqrt(c / 2) * k, 'class': 'f-none s-line thin' }, cg);
+    });
+    V.svg('text', { x: P.xs(0) + 6, y: P.ys(0) - 8, 'class': 'ann', text: 'free minimum' }, cg);
+    V.svg('circle', { cx: P.xs(0), cy: P.ys(0), r: 3, 'class': 'f-muted' }, cg);
+    P.k = k; P.XR = XR; P.YR = YR;
+    return P;
+  }
+  /** Pixel endpoints of the line x1 + x2 = c across the plot. */
+  function lineSeg(P, c) {
+    var a = [-P.XR, c + P.XR], b = [P.XR, c - P.XR];
+    return [[P.xs(a[0]), P.ys(a[1])], [P.xs(b[0]), P.ys(b[1])]];
+  }
+  /** Arrow from data point p in pixel direction of data vector v, fixed length L px. */
+  function arrow(el, P, p, v, L) {
+    var dx = v[0], dy = -v[1], n = Math.hypot(dx, dy);
+    if (n < 1e-9) { el.style.display = 'none'; return; }
+    el.style.display = '';
+    V.attr(el, { x1: P.xs(p[0]), y1: P.ys(p[1]), x2: P.xs(p[0]) + dx / n * L, y2: P.ys(p[1]) + dy / n * L });
+  }
+  function pt(x, d) { return '(' + V.fmt(x[0], d) + ', ' + V.fmt(x[1], d) + ')'; }
+
+  /* ================= VIZ 1: equality constraint ================= */
+  var svg1 = V.$('#v1-svg');
+  var P1 = contourPlot(svg1, 400);
+  var line1 = V.svg('line', { 'class': 'curve s-red' }, P1.layer('line'));
+  var lvl1 = V.svg('ellipse', { 'class': 'f-none s-accent thin' }, P1.layer('lvl'));
+  var opt1 = V.svg('circle', { r: 6, 'class': 'f-green' }, P1.layer('opt'));
+  var gF = V.svg('line', { 'class': 'curve s-violet', 'marker-end': V.arrowMarker(svg1, 'violet', 7) }, P1.layer('arr', true));
+  var gG = V.svg('line', { 'class': 'curve s-red', 'marker-end': V.arrowMarker(svg1, 'red', 7) }, P1.layer('arr', true));
+  var lab1 = V.svg('text', { 'class': 'lbl-math' }, P1.layer('arr', true));
+  var lab2 = V.svg('text', { 'class': 'lbl-math' }, P1.layer('arr', true));
+  var h1 = V.svg('g', {}, P1.layer('handle', true));
+  V.svg('circle', { r: 16, 'class': 'ring' }, h1);
+  V.svg('circle', { r: 8, 'class': 'f-accent' }, h1);
+  var s1 = { c: 3, u: 1.5 };  // point = (c/2 + u, c/2 − u)
+  function p1() { return [s1.c / 2 + s1.u, s1.c / 2 - s1.u]; }
+  function draw1() {
+    var c = s1.c, x = p1(), e = lineSeg(P1, c);
+    V.attr(line1, { x1: e[0][0], y1: e[0][1], x2: e[1][0], y2: e[1][1] });
+    var fx = f(x), gf = gradf(x);
+    V.attr(lvl1, { cx: P1.xs(0), cy: P1.ys(0), rx: Math.sqrt(fx) * P1.k, ry: Math.sqrt(fx / 2) * P1.k });
+    var xs = [2 * c / 3, c / 3], show = V.$('#v1-opt').checked;
+    V.attr(opt1, { cx: P1.xs(xs[0]), cy: P1.ys(xs[1]) });
+    opt1.style.display = show ? '' : 'none';
+    h1.setAttribute('transform', 'translate(' + P1.xs(x[0]) + ',' + P1.ys(x[1]) + ')');
+    arrow(gF, P1, x, gf, 70);
+    arrow(gG, P1, x, [1, 1], 50);
+    var n = Math.hypot(gf[0], gf[1]) || 1;
+    V.attr(lab1, { x: P1.xs(x[0]) + gf[0] / n * 78, y: P1.ys(x[1]) - gf[1] / n * 78, text: '∇f' });
+    V.attr(lab2, { x: P1.xs(x[0]) + 40, y: P1.ys(x[1]) - 44, text: '∇g' });
+    var cosang = (gf[0] + gf[1]) / (n * Math.SQRT2), ang = V.deg(Math.acos(V.clamp(cosang, -1, 1)));
+    V.text('#v1-x', pt(x, 2));
+    V.text('#v1-f', V.fmt(fx, 3));
+    V.text('#v1-gf', pt(gf, 2));
+    V.text('#v1-ang', V.fmt(ang, 1) + '°');
+    var el = V.$('#v1-verdict'), msg, cls = '';
+    if (ang < 0.5) {
+      var lam = -gf[0];
+      msg = 'Parallel: ∇f = ' + V.fmt(-lam, 2) + ' × ∇g, so λ = ' + V.fmt(lam, 2) + '. The line touches the ellipse f = ' + V.fmt(fx, 2) + '. This is the constrained minimum.';
+      cls = 'good';
+    } else {
+      var dir = (gf[0] - gf[1]) > 0 ? 'up-left' : 'down-right';
+      msg = 'Not parallel (' + V.fmt(ang, 0) + '° apart). The ellipse crosses the line, so sliding ' + dir + ' along the line reaches lower f.';
+    }
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  V.drag(h1, {
+    svg: svg1, label: 'Point on the constraint line. Drag, or use arrow keys, to slide it.', keyStep: 4,
+    getPos: function () { var x = p1(); return { x: P1.xs(x[0]), y: P1.ys(x[1]) }; },
+    onMove: function (p) {
+      var x = [P1.xs.invert(p.x), P1.ys.invert(p.y)];
+      var u = ((x[0] - s1.c / 2) - (x[1] - s1.c / 2)) / 2;  // projection onto direction (1, −1)
+      var hi = Math.min(P1.XR - s1.c / 2, P1.YR + s1.c / 2) - 0.1, lo = Math.max(-P1.XR - s1.c / 2, s1.c / 2 - P1.YR) + 0.1;
+      s1.u = V.clamp(Math.round(u * 20) / 20, lo, hi);
+      draw1();
+    }
+  });
+  var c1 = V.bindSlider('#v1-c', { out: '#v1-c-out', fmt: function (v) { return V.fmt(v, 1); }, onInput: function (v) { s1.c = v; draw1(); } });
+  V.bindCheck('#v1-opt', draw1);
+  function snap1() { s1.u = s1.c / 6; draw1(); }   // (2c/3, c/3) = (c/2 + c/6, c/2 − c/6)
+  V.$('#v1-snap').addEventListener('click', snap1);
+  var TRY1 = { cross: [3, 2], touch: [3, 0.5], move: [2, null] };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY1[b.getAttribute('data-try')];
+      s1.c = p[0]; c1.set(p[0], true);
+      if (p[1] === null) snap1(); else { s1.u = p[1]; draw1(); }
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw1();
+
+  /* ================= VIZ 2: inequality, KKT, dual ================= */
+  var svg2 = V.$('#v2-svg');
+  var P2 = contourPlot(svg2, 400);
+  var feas = V.svg('path', { 'class': 'fs-green', 'fill-opacity': 0.8 }, P2.under);
+  var line2 = V.svg('line', { 'class': 'curve s-red' }, P2.layer('line'));
+  var path2 = V.svg('line', { 'class': 'curve thin dotted s-accent' }, P2.layer('path'));
+  var xstar = V.svg('circle', { r: 7, 'class': 'f-green s-surface', 'stroke-width': 2 }, P2.layer('xstar'));
+  var xa = V.svg('circle', { r: 7, 'class': 'f-surface s-accent', 'stroke-width': 3 }, P2.layer('xa', true));
+  var xaLab = V.svg('text', { 'class': 'lbl-math' }, P2.layer('xa', true));
+  var svgD = V.$('#v2-dual');
+  var PD = V.plot(svgD, { w: 640, h: 200, m: { t: 16, r: 16, b: 38, l: 44 }, x: [0, 8], y: [-4, 12] });
+  var dAx = PD.layer('axes', true), dP = V.svg('line', { 'class': 'curve thin dashed s-green' }, PD.layer('p'));
+  var dPl = V.svg('text', { 'class': 'ann' }, PD.layer('p'));
+  var dCurve = V.svg('path', { 'class': 'curve s-violet' }, PD.layer('c'));
+  var dDot = V.svg('circle', { r: 6, 'class': 'f-accent' }, PD.layer('d', true));
+  var s2 = { s: 1, c: 3, a: 2 };
+  function setMark(id, ok) {
+    var li = V.$('#' + id); li.className = ok ? 'yes' : 'no';
+    V.text(li.querySelector('.mark'), ok ? '✓' : '✗');
+  }
+  /** Keep the part of polygon pts (data coords) where s*(x1 + x2 − c) ≥ 0. */
+  function clipHalf(pts, s, c) {
+    var out = [];
+    function val(p) { return s * (p[0] + p[1] - c); }
+    for (var i = 0; i < pts.length; i++) {
+      var a = pts[i], b = pts[(i + 1) % pts.length], va = val(a), vb = val(b);
+      if (va >= 0) out.push(a);
+      if ((va >= 0) !== (vb >= 0)) { var t = va / (va - vb); out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]); }
+    }
+    return out;
+  }
+  function draw2() {
+    var s = s2.s, c = s2.c, a = s2.a;
+    var rect = [[-P2.XR, -P2.YR], [P2.XR, -P2.YR], [P2.XR, P2.YR], [-P2.XR, P2.YR]];
+    var poly = clipHalf(rect, s, c);
+    feas.setAttribute('d', poly.length > 2 ? V.path(poly.map(function (p) { return [P2.xs(p[0]), P2.ys(p[1])]; })) + 'Z' : '');
+    var e = lineSeg(P2, c);
+    V.attr(line2, { x1: e[0][0], y1: e[0][1], x2: e[1][0], y2: e[1][1] });
+    // g(x) = s (c − x1 − x2); x(α) = α s (1/2, 1/4); F(α) = s c α − 3α²/8
+    var astar = Math.max(0, 4 * s * c / 3), xs = [astar * s / 2, astar * s / 4], pstar = f(xs);
+    var xA = [a * s / 2, a * s / 4], gA = s * (c - xA[0] - xA[1]), FA = s * c * a - 3 * a * a / 8;
+    V.attr(xstar, { cx: P2.xs(xs[0]), cy: P2.ys(xs[1]) });
+    V.attr(xa, { cx: P2.xs(xA[0]), cy: P2.ys(xA[1]) });
+    V.attr(xaLab, { x: P2.xs(xA[0]) + 10, y: P2.ys(xA[1]) - 10, text: 'x(α)' });
+    var far = 8 * s;
+    V.attr(path2, { x1: P2.xs(0), y1: P2.ys(0), x2: P2.xs(far / 2), y2: P2.ys(far / 4) });
+    // dual chart
+    var lo = Math.min(-4, FA - 1), hi = Math.max(8, pstar * 1.25 + 1);
+    PD.ys = V.scale([lo, hi], [PD.y0, PD.y1]);
+    V.axes(dAx, PD.xs, PD.ys, { xTicks: 8, yTicks: 4, xLabel: 'price α', yLabel: 'F(α)' });
+    dCurve.setAttribute('d', V.fnPath(function (al) { return s * c * al - 3 * al * al / 8; }, PD.xs, PD.ys, 0, 8, 200, lo, hi));
+    V.attr(dP, { x1: PD.x0, x2: PD.x1, y1: PD.ys(pstar), y2: PD.ys(pstar) });
+    V.attr(dPl, { x: PD.x1 - 4, y: PD.ys(pstar) - 6, 'text-anchor': 'end', text: 'p* = ' + V.num(pstar, 4) });
+    V.attr(dDot, { cx: PD.xs(a), cy: PD.ys(FA) });
+    // KKT at (x(α), α)
+    var feasOK = gA <= 1e-9, slack = Math.abs(a * gA) < 1e-9;
+    setMark('k1', true); setMark('k2', feasOK); setMark('k3', a >= 0); setMark('k4', slack);
+    V.text('#v2-xa', pt(xA, 2));
+    V.text('#v2-g', V.fmt(gA, 2));
+    V.text('#v2-F', V.fmt(FA, 3));
+    V.text('#v2-xs', pt(xs, 2) + ', ' + V.fmt(astar, 2));
+    V.text('#v2-p', V.fmt(pstar, 3));
+    var el = V.$('#v2-verdict'), msg, cls = '';
+    var guess = 4 * s * c / 3;
+    if (feasOK && slack) {
+      msg = 'All four boxes tick: x(α) = x* and F(α) = p* = ' + V.fmt(pstar, 3) + '. ' + (astar > 0 ? 'The fence is active and its price is ' + V.fmt(astar, 2) + '.' : 'The fence is inactive, so its price is 0.');
+      cls = 'good';
+    } else if (!feasOK) msg = 'Price too low: the penalty is too cheap, so x(α) breaks the rule (g = ' + V.fmt(gA, 2) + ' > 0). F(α) = ' + V.fmt(FA, 3) + ' is only a lower bound on p*.';
+    else msg = 'x(α) obeys the rule but is not touching the fence (g = ' + V.fmt(gA, 2) + ' < 0) while the price is positive. Complementary slackness fails: lower the price.';
+    if (astar === 0 && guess < 0) msg += ' (Assuming the fence is active would give α = ' + V.fmt(guess, 2) + ' < 0: a wrong guess.)';
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  var dir2 = V.bindRadios('v2-dir', function (v) { s2.s = +v; draw2(); });
+  var c2 = V.bindSlider('#v2-c', { out: '#v2-c-out', fmt: function (v) { return V.fmt(v, 1); }, onInput: function (v) { s2.c = v; draw2(); } });
+  var a2 = V.bindSlider('#v2-a', { out: '#v2-a-out', fmt: function (v) { return V.fmt(v, 1); }, onInput: function (v) { s2.a = v; draw2(); } });
+  var TRY2 = { low: [1, 3, 2], high: [1, 3, 6], right: [1, 3, 4], inactive: [1, -3, 0], wrong: [-1, 3, 0] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY2[b.getAttribute('data-try2')];
+      s2.s = p[0]; s2.c = p[1]; s2.a = p[2];
+      dir2.set(String(p[0]), true); c2.set(p[1], true); a2.set(p[2], true);
+      draw2();
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw2();
+})();
+/* ================= GO DEEPER: Lagrange and dual steppers, mistake picture ================= */
+(function () {
+  'use strict';
+  /* ---- Example 1: ellipses, the fence, the tangent point ---- */
+  var svg = V.$('#ws1-svg');
+  var P = V.plot(svg, { w: 320, h: 230, m: { t: 20, r: 12, b: 34, l: 34 }, x: [-1, 4], y: [-1.2, 2.4] });
+  V.axes(P.layer('axes', true), P.xs, P.ys, { xTicks: 5, yTicks: 4, xLabel: 'x₁', yLabel: 'x₂', origin: true });
+  function ellipse(k) {
+    var p = [];
+    for (var j = 0; j <= 120; j++) { var t = 2 * Math.PI * j / 120; p.push([P.xs(Math.sqrt(k) * Math.cos(t)), P.ys(Math.sqrt(k / 2) * Math.sin(t))]); }
+    return V.path(p) + 'Z';
+  }
+  var cont = P.layer('cont');
+  [1, 2.5, 4.5].forEach(function (k) { V.svg('path', { d: ellipse(k), 'class': 'curve thin s-line f-none' }, cont); });
+  var best = V.svg('path', { d: ellipse(6), 'class': 'curve s-green f-none' }, P.layer('best'));
+  V.svg('line', { x1: P.xs(-1), y1: P.ys(4), x2: P.xs(4), y2: P.ys(-1), 'class': 'curve s-red' }, P.layer('fence'));
+  var arrows = P.layer('arrows', true);
+  var pt = V.svg('circle', { r: 6, 'class': 'f-accent', cx: P.xs(2), cy: P.ys(1) }, P.layer('pt', true));
+  var mV = V.arrowMarker(svg, 'violet'), mB = V.arrowMarker(svg, 'blue');
+  // ∇f = (4, 4) and ∇g = (1, 1), both drawn from x* (∇f scaled by 0.25 to fit)
+  V.svg('line', { x1: P.xs(2), y1: P.ys(1), x2: P.xs(2 + 1), y2: P.ys(1 + 1), 'class': 'curve s-violet', 'marker-end': mV }, arrows);
+  V.svg('line', { x1: P.xs(2), y1: P.ys(1), x2: P.xs(2 + 0.5), y2: P.ys(1 + 0.5), 'class': 'curve s-blue', 'marker-end': mB }, arrows);
+  V.svg('text', { x: P.xs(3.05), y: P.ys(2.05), 'class': 'lbl-sm', text: '∇f' }, arrows);
+  V.svg('text', { x: P.xs(2.55), y: P.ys(1.2), 'class': 'lbl-sm', text: '∇g' }, arrows);
+  function draw1(i) {
+    V.attr(best, { visibility: i >= 4 ? null : 'hidden' });
+    V.attr(pt, { visibility: i >= 4 ? null : 'hidden' });
+    V.attr(arrows, { visibility: i >= 5 ? null : 'hidden' });
+    var cap = ['Fence x₁ + x₂ = 3 and height lines f = 1, 2.5, 4.5', 'Fence x₁ + x₂ = 3 and height lines f = 1, 2.5, 4.5', 'Fence x₁ + x₂ = 3 and height lines f = 1, 2.5, 4.5', 'λ = −4', 'x* = (2, 1), f* = 6', '∇f = (4, 4) = 4 × ∇g', 'λ = −4, so df*/dc = 4'];
+    V.text('#ws1-cap', cap[i]);
+  }
+  V.stepper('#ws1', { onStep: draw1 });
+
+  /* ---- Example 2: the dual function ---- */
+  var F2 = function (a) { return a - 5 * a * a / 16; };
+  var svg2 = V.$('#ws2-svg');
+  var Q = V.plot(svg2, { w: 320, h: 230, m: { t: 20, r: 12, b: 34, l: 40 }, x: [0, 3.2], y: [-0.4, 1] });
+  V.axes(Q.layer('axes', true), Q.xs, Q.ys, { xTicks: 4, yTicks: 4, xLabel: 'α', yLabel: 'F(α)', origin: true });
+  var curve2 = V.svg('path', { 'class': 'curve s-blue', d: V.fnPath(F2, Q.xs, Q.ys, 0, 3.2, 120) }, Q.layer('curve'));
+  var pline = V.svg('line', { x1: Q.xs(0), x2: Q.xs(3.2), y1: Q.ys(0.8), y2: Q.ys(0.8), 'class': 'curve thin dashed s-green' }, Q.layer('p'));
+  var plab = V.svg('text', { x: Q.xs(3.15), y: Q.ys(0.8) - 6, 'text-anchor': 'end', 'class': 'lbl-sm', text: 'p* = 0.8' }, Q.layer('p'));
+  var dot2 = V.svg('circle', { r: 6, 'class': 'f-accent' }, Q.layer('dot', true));
+  var A = [null, null, null, 1, 1.6, 1.6, 1.6];
+  function draw2(i) {
+    var show = i >= 2;
+    V.attr(curve2, { visibility: show ? null : 'hidden' });
+    V.attr(pline, { visibility: i >= 5 ? null : 'hidden' });
+    V.attr(plab, { visibility: i >= 5 ? null : 'hidden' });
+    if (A[i] !== null) V.attr(dot2, { cx: Q.xs(A[i]), cy: Q.ys(F2(A[i])), visibility: null }); else V.attr(dot2, { visibility: 'hidden' });
+    V.text('#ws2-cap', A[i] === null ? (show ? 'F(α) = α − 5α²/16' : (i ? 'x(α) = (−α/2, −α/8)' : 'Free minimum (0, 0) breaks x₁ + x₂ ≤ −1')) : 'α = ' + V.fmt(A[i], 2) + ', F(α) = ' + V.fmt(F2(A[i]), 4));
+  }
+  V.stepper('#ws2', { onStep: draw2 });
+
+  /* ---- Mistake picture: every price is only a floor ---- */
+  var F3 = function (a) { return 3 * a - 3 * a * a / 8; };
+  var m = V.$('#mk1-svg');
+  V.attr(m, { viewBox: '0 0 420 170' });
+  var xs = V.scale([0, 8], [30, 410]), ys = V.scale([0, 7], [150, 14]);
+  V.svg('line', { 'class': 'ax', x1: 30, x2: 410, y1: 150, y2: 150 }, m);
+  V.svg('line', { x1: 30, x2: 410, y1: ys(6), y2: ys(6), 'class': 'curve thin dashed s-green' }, m);
+  V.svg('text', { x: 406, y: ys(6) - 6, 'text-anchor': 'end', 'class': 'lbl-sm', text: 'p* = 6' }, m);
+  V.svg('path', { 'class': 'curve s-blue', d: V.fnPath(F3, xs, ys, 0, 8, 120, 0, 7) }, m);
+  [2, 4, 6].forEach(function (a) {
+    V.svg('circle', { cx: xs(a), cy: ys(F3(a)), r: a === 4 ? 6 : 4, 'class': a === 4 ? 'f-accent' : 'f-muted' }, m);
+    V.svg('text', { x: xs(a), y: ys(F3(a)) + (a === 4 ? -12 : 18), 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'F(' + a + ') = ' + V.fmt(F3(a), 1) }, m);
+    V.svg('text', { x: xs(a), y: 165, 'text-anchor': 'middle', 'class': 'tick', text: 'α = ' + a }, m);
+  });
+})();
+</script>
+</body>
+</html>

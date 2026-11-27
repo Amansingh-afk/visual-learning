@@ -1,0 +1,810 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pub-sub / message queue · System design</title>
+<meta name="description" content="How to answer the LLD question &#x27;design an in-memory pub-sub or message queue&#x27;: topics, partitions, consumer groups, offsets, at-least-once delivery, retries and a dead-letter topic, with runnable Python.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Pub-sub / message queue</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD question 9 of 14</p>
+  <h1>Design an in-memory pub-sub / message queue</h1>
+  <p class="big-idea">Store each topic as an <em>append-only log, and let every consumer group keep only an offset into it</em>: publishing stays O(1) however many subscribers there are, a slow group hurts only itself, and replay comes for free.</p>
+  <div class="hero-meta"><span>60-minute LLD round</span><span>Level: senior</span><span>Uses: <a href="messaging.html">queues and streams</a>, <a href="concurrency.html">condition variables</a>, <a href="behavioral.html">observer</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design an in-memory publish-subscribe system. Publishers send messages to topics; subscribers receive them. Multiple subscribers, thread-safe, and handle a subscriber that fails. Write working code.</p>
+    <p class="sd-q-meta">Common in machine-coding rounds. Weak answers keep a list of callbacks and call them in a loop on the publisher's thread; strong ones separate storage (the log) from delivery (groups, offsets, workers).</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know the two delivery models (fan-out to every group, competing consumers inside a group) and the guarantees: at-most-once, at-least-once, ordering per key?</li>
+      <li>Producer-consumer concurrency: condition variables, no busy-waiting, no publisher blocked by a slow subscriber, clean shutdown.</li>
+      <li>Failure handling: retries with backoff, a dead-letter topic, and why consumers must be idempotent.</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 60-minute LLD round">
+  <span class="sd-label"><span>Time budget</span><span>60 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:10"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">10-20</span></a></li>
+    <li style="--m:5"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">20-25</span></a></li>
+    <li style="--m:20"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">25-45</span></a></li>
+    <li style="--m:7"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Concurrency</span><span class="tb-min">45-52</span></a></li>
+    <li style="--m:5"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">52-57</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">57-60</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Delivery model and guarantees first</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>"Pub-sub" covers everything from an event bus to Kafka, so let me pin down the delivery model and the guarantees, because those decide the data structure.</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> Create topics; publish a message to a topic with an optional key.</li>
+        <li><b>F2</b> Subscribe with a <strong>group</strong> name: every group gets every message (fan-out); consumers inside one group share the work (competing consumers).</li>
+        <li><b>F3</b> Messages with the same key are handled <strong>in publish order</strong> within a group.</li>
+        <li><b>F4</b> A handler that throws is retried with backoff; after 3 attempts the message goes to a <strong>dead-letter topic</strong>.</li>
+        <li><b>F5</b> A new group chooses to start from the earliest retained message or only new ones.</li>
+        <li><b>N1</b> Thread-safe; publishers <strong>never wait</strong> for subscribers; one slow group does not slow the others.</li>
+        <li><b>N2</b> At-least-once delivery inside the process.</li>
+        <li class="out"><b>—</b> Out of scope: persistence and replication across machines (that is Kafka; see the messaging page), exactly-once, wildcard topics, network protocol.</li>
+      </ul>
+      <p>Six terms I'll use, each in one line:</p>
+      <dl class="sd-kv">
+        <dt>partition</dt><dd>one append-only list inside a topic; a key always maps to the same one, so its order is kept</dd>
+        <dt>offset</dt><dd>a message's position in its partition: 0, 1, 2 …</dd>
+        <dt>consumer group</dt><dd>a named reader with its own offsets; every group sees every message</dd>
+        <dt>lag</dt><dd>messages published but not yet committed by a group</dd>
+        <dt>at-least-once</dt><dd>commit after handling, so a failure means a repeat, never a loss</dd>
+        <dt>DLQ</dt><dd>dead-letter queue: where a message goes after its last failed attempt</dd>
+      </dl>
+      <p>The questions that change the code:</p>
+      <ol>
+        <li><strong>Push or pull?</strong> "I'll push to handler callbacks run on the group's own worker threads; internally, workers pull from the log."</li>
+        <li><strong>Guarantee</strong>: "At-least-once, so I commit after the handler returns. Is that right, or is losing a message on a crash acceptable?"</li>
+        <li><strong>Ordering scope</strong>: "Global order or per key? Per key lets me run partitions in parallel."</li>
+        <li><strong>Memory</strong>: "Messages stay until every group has read them, or for a fixed retention?"</li>
+      </ol>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>"Fan-out vs competing consumers" and "per-key ordering" are the vocabulary they listen for. Say them in the first two minutes.</li>
+        <li><b>Draw now</b>The list, and a sketch: publisher → topic → two groups, one with two workers.</li>
+        <li><b>Seniority signal</b>Asking which guarantee they want, and naming what it costs: at-least-once means duplicates.</li>
+        <li><b>Common mistake</b>Assuming "subscribers" means a list of callbacks called on the publisher's thread.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">Entities, and the one big decision</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before classes, the one decision that shapes everything: <strong>where do messages live?</strong></p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Where messages live</th><th scope="col">Publish cost</th><th scope="col">Slow subscriber</th><th scope="col">Replay</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Callbacks</th><td><span class="mark bad">O(subscribers), blocking</span></td><td>Blocks the publisher</td><td>No</td></tr>
+            <tr><th scope="row">Queue per group</th><td><span class="mark meh">O(groups) copies</span></td><td>Its queue grows</td><td>No: gone once read</td></tr>
+            <tr class="pick"><th scope="row">Log + offsets</th><td><span class="mark good">O(1) append</span></td><td>Only its lag grows</td><td>Yes: move the offset</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Callbacks run on the publisher's thread. A queue per group copies each message on publish, like a RabbitMQ fanout exchange. Log plus offsets is Kafka's model: one log per partition, one offset per group.</p>
+      <ul class="script">
+        <li>I'll take the log-plus-offsets model: one append per publish whatever the number of groups, and a group is just a number per partition. It costs memory until retention trims the log.</li>
+      </ul>
+      <p>Then the nouns: <strong>Message</strong> (value object: topic, partition, offset, key, payload, headers), <strong>Topic</strong> (P partition logs and one condition variable), <strong>ConsumerGroup</strong> (committed offset per partition, worker threads, retry policy), <strong>Broker</strong> (the facade: creates topics, publishes, subscribes) and <strong>StartFrom</strong> (enum: earliest or latest).</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>Comparing three storage options in a small table is the senior move. It turns "I know Kafka" into a reasoned choice.</li>
+        <li><b>Draw now</b>One horizontal strip of numbered cells (the log) and two arrows pointing at different cells labelled with group names.</li>
+        <li><b>Common mistake</b>A <code>Subscriber</code> class with a <code>notify()</code> and no thought about whose thread runs it.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="log-title">
+    <p class="sd-fig-title" id="log-title">The model: partitioned logs, groups that only hold offsets</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Partition diagram, scrollable">
+      <svg class="sd-diagram" viewBox="0 0 880 340" role="img" aria-label="Publishers append to topic orders, which has four partitions, P0 to P3; the partition is chosen by crc32 of the key modulo 4. Each partition is a row of numbered offsets. The billing group has two workers, one owning P0 and P2, the other P1 and P3; highlighted cells show billing's next offset in each partition. The email group has four workers, one per partition. A message that fails three times in email goes to the orders.dlq topic.">
+        <g class="sd-client" transform="translate(16 144)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Publishers</text><text class="sd-ts" x="60" y="40">publish(key, payload)</text></g>
+        <g class="sd-zone" transform="translate(168 20)"><rect width="420" height="300" rx="8"/><text x="12" y="20">TOPIC orders · 4 PARTITIONS</text></g>
+        <text class="sd-t sd-tl" x="182" y="75">P0</text>
+        <g class="sd-queue"><rect x="212" y="56" width="30" height="28" rx="3"/><text class="sd-ts" x="227" y="74">0</text><rect x="246" y="56" width="30" height="28" rx="3"/><text class="sd-ts" x="261" y="74">1</text><rect x="280" y="56" width="30" height="28" rx="3"/><text class="sd-ts" x="295" y="74">2</text><rect x="314" y="56" width="30" height="28" rx="3"/><text class="sd-ts" x="329" y="74">3</text><rect x="348" y="56" width="30" height="28" rx="3"/><text class="sd-ts" x="363" y="74">4</text><rect x="382" y="56" width="30" height="28" rx="3"/><text class="sd-ts" x="397" y="74">5</text><g class="focal"><rect x="416" y="56" width="30" height="28" rx="3"/></g><text class="sd-ts" x="431" y="74">6</text><rect x="450" y="56" width="30" height="28" rx="3"/><text class="sd-ts" x="465" y="74">7</text><rect x="484" y="56" width="30" height="28" rx="3"/><text class="sd-ts" x="499" y="74">8</text></g>
+        <text class="sd-t sd-tl" x="182" y="143">P1</text>
+        <g class="sd-queue"><rect x="212" y="124" width="30" height="28" rx="3"/><text class="sd-ts" x="227" y="142">0</text><rect x="246" y="124" width="30" height="28" rx="3"/><text class="sd-ts" x="261" y="142">1</text><rect x="280" y="124" width="30" height="28" rx="3"/><text class="sd-ts" x="295" y="142">2</text><rect x="314" y="124" width="30" height="28" rx="3"/><text class="sd-ts" x="329" y="142">3</text><rect x="348" y="124" width="30" height="28" rx="3"/><text class="sd-ts" x="363" y="142">4</text><rect x="382" y="124" width="30" height="28" rx="3"/><text class="sd-ts" x="397" y="142">5</text><rect x="416" y="124" width="30" height="28" rx="3"/><text class="sd-ts" x="431" y="142">6</text></g>
+        <text class="sd-t sd-tl" x="182" y="211">P2</text>
+        <g class="sd-queue"><rect x="212" y="192" width="30" height="28" rx="3"/><text class="sd-ts" x="227" y="210">0</text><rect x="246" y="192" width="30" height="28" rx="3"/><text class="sd-ts" x="261" y="210">1</text><rect x="280" y="192" width="30" height="28" rx="3"/><text class="sd-ts" x="295" y="210">2</text><rect x="314" y="192" width="30" height="28" rx="3"/><text class="sd-ts" x="329" y="210">3</text><rect x="348" y="192" width="30" height="28" rx="3"/><text class="sd-ts" x="363" y="210">4</text><rect x="382" y="192" width="30" height="28" rx="3"/><text class="sd-ts" x="397" y="210">5</text><rect x="416" y="192" width="30" height="28" rx="3"/><text class="sd-ts" x="431" y="210">6</text><rect x="450" y="192" width="30" height="28" rx="3"/><text class="sd-ts" x="465" y="210">7</text><g class="focal"><rect x="484" y="192" width="30" height="28" rx="3"/></g><text class="sd-ts" x="499" y="210">8</text><rect x="518" y="192" width="30" height="28" rx="3"/><text class="sd-ts" x="533" y="210">9</text></g>
+        <text class="sd-t sd-tl" x="182" y="279">P3</text>
+        <g class="sd-queue"><rect x="212" y="260" width="30" height="28" rx="3"/><text class="sd-ts" x="227" y="278">0</text><rect x="246" y="260" width="30" height="28" rx="3"/><text class="sd-ts" x="261" y="278">1</text><rect x="280" y="260" width="30" height="28" rx="3"/><text class="sd-ts" x="295" y="278">2</text><rect x="314" y="260" width="30" height="28" rx="3"/><text class="sd-ts" x="329" y="278">3</text><rect x="348" y="260" width="30" height="28" rx="3"/><text class="sd-ts" x="363" y="278">4</text><g class="focal"><rect x="382" y="260" width="30" height="28" rx="3"/></g><text class="sd-ts" x="397" y="278">5</text></g>
+        <text class="sd-ann" x="420" y="110">billing reads here next</text>
+        <path class="sd-arrow focal" d="M136 170 H168"/>
+        <text class="sd-ann" x="76" y="220" text-anchor="middle">crc32(key) % 4</text>
+        <g class="sd-zone" transform="translate(620 20)"><rect width="244" height="140" rx="8"/><text x="12" y="18">GROUP billing · 2 workers</text></g>
+        <g class="sd-svc" transform="translate(636 52)"><rect width="212" height="44" rx="6"/><text class="sd-t" x="106" y="20">billing-0</text><text class="sd-ts" x="106" y="35">owns P0, P2</text></g>
+        <g class="sd-svc" transform="translate(636 104)"><rect width="212" height="44" rx="6"/><text class="sd-t" x="106" y="20">billing-1</text><text class="sd-ts" x="106" y="35">owns P1, P3</text></g>
+        <g class="sd-zone" transform="translate(620 176)"><rect width="244" height="144" rx="8"/><text x="12" y="18">GROUP email · 4 workers</text></g>
+        <g class="sd-svc" transform="translate(636 204)"><rect width="212" height="44" rx="6"/><text class="sd-t" x="106" y="20">email-0 … email-3</text><text class="sd-ts" x="106" y="35">one partition each</text></g>
+        <g class="sd-queue" transform="translate(636 268)"><rect width="212" height="44" rx="6"/><line x1="184" y1="8" x2="184" y2="36"/><line x1="194" y1="8" x2="194" y2="36"/><line x1="204" y1="8" x2="204" y2="36"/><text class="sd-t" x="88" y="20">orders.dlq</text><text class="sd-ts" x="88" y="35">after 3 failed attempts</text></g>
+        <path class="sd-arrow" d="M588 76 H636"/>
+        <path class="sd-arrow" d="M588 226 H636"/>
+        <path class="sd-arrow async" d="M742 248 V268"/>
+        <g class="sd-num" transform="translate(152 156)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(568 40)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(604 60)"><circle r="9"/><text>3</text></g>
+        <g class="sd-num" transform="translate(604 210)"><circle r="9"/><text>4</text></g>
+        <g class="sd-num" transform="translate(760 258)"><circle r="9"/><text>5</text></g>
+      </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Publish"><b>Publish.</b> The key picks the partition: <code>crc32(key) % 4</code>. Same key, same partition, so same order.</li>
+      <li data-title="Append"><b>Append.</b> The message gets the next offset in that partition, and waiting workers are woken.</li>
+      <li data-title="Read"><b>Read.</b> Each group reads from its own committed offset. Billing has two workers, so each owns two partitions.</li>
+      <li data-title="Fan-out"><b>Fan-out.</b> Email reads the same log independently, with four workers, one per partition.</li>
+      <li data-title="Dead letter"><b>Dead letter.</b> A message that fails three times is published to <code>orders.dlq</code>, and the partition moves on.</li>
+    </ol>
+  </figure>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Class diagram, built up in four steps</h2><span class="phase-time">min 10-20</span></div>
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">In-memory pub-sub: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 440" role="img" aria-label="Class diagram. Broker composes many Topics and many ConsumerGroups. A Topic composes many Messages, held in one list per partition. Each ConsumerGroup reads one Topic, starts from a StartFrom enum value, and calls a Handler, a callable that takes a Message. Failed messages are published back through the Broker to a dead-letter topic."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Message and Topic"><b>Message and Topic.</b> A frozen Message carries its own coordinates (partition, offset). Topic owns the partition logs and the condition variable that guards them.</li>
+      <li data-title="Broker"><b>Broker.</b> The facade users see: <code>publish</code>, <code>subscribe</code>, <code>close</code>. It owns topics and groups.</li>
+      <li data-title="ConsumerGroup"><b>ConsumerGroup.</b> Committed offsets, worker threads with fixed partitions, and the retry policy. It only <em>refers</em> to its topic.</li>
+      <li data-title="Handler and DLQ"><b>Handler and DLQ.</b> The handler is any callable. A dead letter goes back through <code>Broker.publish</code> to <code>&lt;topic&gt;.dlq</code>, an ordinary topic.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>◆ composition</li><li>→ uses / refers to</li><li>⇢ depends on</li></ul>
+  </figure>
+  <div class="beat">
+    <div class="say">
+      <p>Two choices I'd point at. <strong>The group does not own messages</strong>, only offsets: that's why adding a fifth group costs a list of four integers. And the <strong>dead-letter queue is just another topic</strong>, so an ops team subscribes to it with the same API, inspects, and replays by publishing back.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-20</span></p>
+      <ul>
+        <li><b>Why say this</b>"Groups hold offsets, not messages" is the sentence that proves you understand the model.</li>
+        <li><b>Draw now</b>Six boxes. Keep worker threads out of the diagram; they are an implementation detail of ConsumerGroup.</li>
+        <li><b>Seniority signal</b>Reusing the topic abstraction for the DLQ instead of a special class.</li>
+        <li><b>Common mistake</b>A <code>Subscriber</code> interface with <code>onMessage</code> and a <code>Publisher</code> class that does nothing but forward.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">Patterns, each tied to a requirement</h2><span class="phase-time">min 20-25</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Pattern</th><th scope="col">Requirement</th><th scope="col">Where</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">Observer (pub-sub)</th><td>F1-F2: publishers don't know subscribers</td><td>Topic + ConsumerGroup; handlers are the observers</td></tr>
+            <tr class="pick"><th scope="row">Producer-consumer</th><td>N1: workers sleep until there is work, publishers never wait</td><td><code>Topic.cond</code>: <code>notify_all</code> on append, <code>wait</code> in <code>_next</code></td></tr>
+            <tr class="pick"><th scope="row">Hash partitioning</th><td>F3: per-key order with parallelism</td><td><code>Topic.partition_for</code></td></tr>
+            <tr class="pick"><th scope="row">Facade</th><td>One small public API</td><td><code>Broker</code></td></tr>
+            <tr><th scope="row">Retry + dead-letter channel</th><td>F4: a poison message must not block its partition forever (exponential backoff)</td><td><code>ConsumerGroup._deliver</code></td></tr>
+            <tr><th scope="row">Strategy (if asked)</th><td>Other partitioners or retry policies</td><td>Would replace <code>partition_for</code> and the retry loop</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul class="script">
+        <li>Per-key order comes from one rule: a partition is read by exactly one worker in a group, and that worker commits in order. Parallelism comes from having more partitions.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 20-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Ordering and parallelism pull against each other. Showing exactly where you trade them is the core of this question.</li>
+        <li><b>Seniority signal</b>Noting that workers above the partition count sit idle, which is why Kafka consumers can't scale past partitions.</li>
+        <li><b>Common mistake</b>A thread pool per group pulling any message: fast, and it breaks ordering.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code</h2><span class="phase-time">min 25-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Order: <strong>Message → Topic (append, partition) → ConsumerGroup (next, run, deliver) → Broker → demo</strong>. I get one group consuming one partition first, then add partitions, then retries.</p>
+      <ul class="script">
+        <li>I use crc32 rather than Python's hash for the partition, because hash of a string is randomised per process. The same key would land in a different partition after a restart.</li>
+      </ul>
+      <p class="core-lead"><strong>Type this first</strong> (56 lines, about 15 minutes). One topic, one list, one offset per group and a condition variable. Partitions, retries and the DLQ are upgrades that plug in at the <code># later:</code> comment. Full reference version below.</p>
+      <figure class="sd-code core" data-lang="python">
+        <figcaption>pubsub_core.py · level 1: one log, one offset per group · runnable: <code>python3 pubsub_core.py</code></figcaption>
+        <pre><code>"""Level 1 pub-sub: one topic log, one offset per group, a condition variable."""
+import threading
+from typing import Any, Callable
+
+
+class Bus:
+    def __init__(self) -&gt; None:
+        self.log: list[Any] = []                     # the topic: append-only
+        self.offsets: dict[str, int] = {}            # group -&gt; next offset to handle
+        self.cond = threading.Condition()
+        self.running = True
+
+    def publish(self, msg: Any) -&gt; None:
+        with self.cond:
+            self.log.append(msg)
+            self.cond.notify_all()                   # wake every group's worker
+
+    def subscribe(self, group: str, handler: Callable[[Any], None]) -&gt; threading.Thread:
+        with self.cond:
+            self.offsets[group] = 0                  # earliest; len(self.log) = latest
+        t = threading.Thread(target=self._run, args=(group, handler), daemon=True)
+        t.start()
+        return t
+
+    def _run(self, group: str, handler: Callable[[Any], None]) -&gt; None:
+        while True:
+            with self.cond:
+                while self.running and self.offsets[group] &gt;= len(self.log):
+                    self.cond.wait()                 # in a while loop: no lost wake-up
+                if not self.running:
+                    return
+                msg = self.log[self.offsets[group]]
+            handler(msg)                             # user code OUTSIDE the lock
+            with self.cond:
+                self.offsets[group] += 1             # commit after handling: at-least-once
+                self.cond.notify_all()
+            # later: partitions by key, worker per partition, retries + DLQ
+
+    def close(self) -&gt; None:
+        with self.cond:
+            self.running = False
+            self.cond.notify_all()
+
+
+if __name__ == "__main__":
+    bus, got = Bus(), {"a": [], "b": []}
+    ta = bus.subscribe("a", got["a"].append)
+    tb = bus.subscribe("b", got["b"].append)
+    for i in range(100):
+        bus.publish(i)
+    with bus.cond:                                   # wait until both groups caught up
+        bus.cond.wait_for(lambda: all(o == 100 for o in bus.offsets.values()), timeout=5)
+    bus.close()
+    ta.join(); tb.join()
+    assert got["a"] == got["b"] == list(range(100))  # fan-out, in order
+    print("level 1 ok")</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="60">
+        <figcaption>minibus.py · full reference (partitions, groups, retries, DLQ) · complete and runnable: <code>python3 minibus.py</code></figcaption>
+        <pre><code>"""In-memory pub-sub with partitions, consumer groups, retries and a dead-letter topic.
+
+Delivery is at-least-once; order is kept per key (one partition = one worker).
+Run:  python3 minibus.py
+"""
+from __future__ import annotations
+
+import itertools
+import threading
+import time
+import zlib
+from collections import defaultdict
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Callable
+
+Handler = Callable[["Message"], None]
+
+
+class StartFrom(Enum):
+    EARLIEST = "earliest"      # replay everything still retained
+    LATEST = "latest"          # only messages published after subscribe
+
+
+@dataclass(frozen=True)
+class Message:
+    topic: str
+    partition: int
+    offset: int
+    key: str | None
+    payload: Any
+    headers: dict[str, Any] = field(default_factory=dict)
+
+
+class Topic:
+    """P append-only logs. The log is the source of truth; consumers only keep offsets."""
+
+    def __init__(self, name: str, partitions: int) -&gt; None:
+        self.name = name
+        self.logs: list[list[Message]] = [[] for _ in range(partitions)]
+        self.cond = threading.Condition()            # publishers notify, workers wait
+        self._rr = itertools.count()
+
+    def partition_for(self, key: str | None) -&gt; int:
+        if key is None:                              # no key: spread round-robin
+            return next(self._rr) % len(self.logs)
+        return zlib.crc32(key.encode()) % len(self.logs)   # stable across runs, unlike hash()
+
+    def append(self, key: str | None, payload: Any, headers: dict[str, Any]) -&gt; Message:
+        with self.cond:
+            p = self.partition_for(key)
+            msg = Message(self.name, p, len(self.logs[p]), key, payload, headers)
+            self.logs[p].append(msg)
+            self.cond.notify_all()
+            return msg
+
+    def end_offsets(self) -&gt; list[int]:
+        with self.cond:
+            return [len(log) for log in self.logs]
+
+
+class ConsumerGroup:
+    """Every group sees every message (fan-out); inside a group, each partition
+    belongs to exactly one worker thread (competing consumers, order kept)."""
+
+    def __init__(self, broker: Broker, topic: Topic, name: str, handler: Handler,
+                 workers: int, start: StartFrom, max_attempts: int, backoff_s: float) -&gt; None:
+        self.broker, self.topic, self.name, self.handler = broker, topic, name, handler
+        self.max_attempts, self.backoff_s = max_attempts, backoff_s
+        ends = topic.end_offsets()
+        self.committed = [0] * len(ends) if start is StartFrom.EARLIEST else ends
+        self._stop = threading.Event()
+        n = min(workers, len(ends))
+        self._threads = [threading.Thread(target=self._run, args=(range(i, len(ends), n),),
+                                          name=f"{name}-{i}", daemon=True) for i in range(n)]
+        for t in self._threads:
+            t.start()
+
+    def _next(self, parts: range, after: int) -&gt; Message | None:
+        """Round-robin over my partitions, starting after the one served last,
+        so a hot partition cannot starve the others."""
+        k = len(parts)
+        with self.topic.cond:
+            while not self._stop.is_set():
+                for i in range(1, k + 1):
+                    p = parts[(after + i) % k]
+                    if self.committed[p] &lt; len(self.topic.logs[p]):
+                        return self.topic.logs[p][self.committed[p]]
+                self.topic.cond.wait(timeout=0.5)    # every append notifies; timeout only for stop()
+            return None
+
+    def _run(self, parts: range) -&gt; None:
+        last = len(parts) - 1                        # so the first scan starts at parts[0]
+        while (msg := self._next(parts, last)) is not None:
+            last = parts.index(msg.partition)
+            self._deliver(msg)
+            with self.topic.cond:
+                self.committed[msg.partition] = msg.offset + 1   # commit AFTER handling
+                self.topic.cond.notify_all()
+
+    def _deliver(self, msg: Message) -&gt; None:
+        for attempt in range(1, self.max_attempts + 1):
+            try:
+                self.handler(msg)
+                return
+            except Exception as exc:                 # noqa: BLE001 - a handler bug must not kill the worker
+                if attempt == self.max_attempts:
+                    self.broker.publish(f"{self.topic.name}.dlq", msg.payload, key=msg.key,
+                                        headers={**msg.headers, "group": self.name, "error": repr(exc),
+                                                 "source_offset": (msg.partition, msg.offset)})
+                    return
+                # Backoff blocks this partition on purpose: it keeps per-key order
+                # (the cost is head-of-line blocking for that partition only).
+                time.sleep(self.backoff_s * 2 ** (attempt - 1))
+
+    def lag(self) -&gt; int:
+        with self.topic.cond:
+            return sum(len(log) - c for log, c in zip(self.topic.logs, self.committed))
+
+    def stop(self) -&gt; None:
+        self._stop.set()
+        with self.topic.cond:
+            self.topic.cond.notify_all()
+        for t in self._threads:
+            t.join()
+
+
+class Broker:
+    def __init__(self, default_partitions: int = 4) -&gt; None:
+        self._topics: dict[str, Topic] = {}
+        self._groups: dict[tuple[str, str], ConsumerGroup] = {}
+        self._lock = threading.Lock()
+        self.default_partitions = default_partitions
+
+    def topic(self, name: str, partitions: int | None = None) -&gt; Topic:
+        with self._lock:
+            if name not in self._topics:
+                self._topics[name] = Topic(name, partitions or self.default_partitions)
+            return self._topics[name]
+
+    def publish(self, topic: str, payload: Any, key: str | None = None,
+                headers: dict[str, Any] | None = None) -&gt; Message:
+        return self.topic(topic).append(key, payload, headers or {})
+
+    def subscribe(self, topic: str, group: str, handler: Handler, workers: int = 1,
+                  start: StartFrom = StartFrom.EARLIEST, max_attempts: int = 3,
+                  backoff_s: float = 0.01) -&gt; ConsumerGroup:
+        t = self.topic(topic)                        # takes and releases _lock itself
+        with self._lock:                             # check and insert in ONE critical section
+            if (topic, group) in self._groups:
+                raise ValueError(f"group {group!r} already consumes {topic!r}")
+            g = ConsumerGroup(self, t, group, handler, workers, start, max_attempts, backoff_s)
+            self._groups[(topic, group)] = g
+        return g
+
+    def wait_idle(self, timeout: float = 5.0) -&gt; bool:
+        """True once every group has committed everything (for demos and tests)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() &lt; deadline:
+            with self._lock:
+                groups = list(self._groups.values())
+            if all(g.lag() == 0 for g in groups):
+                return True
+            time.sleep(0.01)
+        return False
+
+    def close(self) -&gt; None:
+        with self._lock:
+            groups = list(self._groups.values())
+        for g in groups:
+            g.stop()
+
+
+if __name__ == "__main__":
+    bus = Broker(default_partitions=4)
+    seen: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    seen_lock = threading.Lock()
+
+    def recorder(group: str) -&gt; Handler:
+        def handle(m: Message) -&gt; None:
+            with seen_lock:
+                seen[group].append((m.key, m.payload["seq"]))
+        return handle
+
+    def flaky_email(m: Message) -&gt; None:
+        if m.payload["seq"] == 7 and m.key == "user-3":
+            raise RuntimeError("SMTP 550")           # always fails: must land in the DLQ
+        recorder("email")(m)
+
+    bus.subscribe("orders", "billing", recorder("billing"), workers=2)
+    bus.subscribe("orders", "email", flaky_email, workers=4)
+    dlq: list[Message] = []
+    bus.subscribe("orders.dlq", "ops", dlq.append)
+
+    for seq in range(25):                            # 10 users x 25 orders, in order per user
+        for u in range(10):
+            bus.publish("orders", {"seq": seq}, key=f"user-{u}")
+    late = bus.subscribe("orders", "late-joiner", recorder("late"), start=StartFrom.LATEST)
+    bus.publish("orders", {"seq": 25}, key="user-0")
+
+    assert bus.wait_idle(10)
+    assert len(seen["billing"]) == 251 and len(seen["email"]) == 250
+    for u in range(10):                              # per-key order kept inside each group
+        mine = [s for k, s in seen["billing"] if k == f"user-{u}"]
+        assert mine == list(range(26 if u == 0 else 25)), (u, mine)
+    assert len(dlq) == 1 and dlq[0].headers["group"] == "email", dlq
+
+    # Two threads subscribe the same group at once: exactly one wins.
+    wins: list[str] = []
+    def race_subscribe() -&gt; None:
+        try:
+            bus.subscribe("orders", "audit", lambda m: None)
+            wins.append("ok")
+        except ValueError:
+            pass
+    rs = [threading.Thread(target=race_subscribe) for _ in range(8)]
+    for t in rs:
+        t.start()
+    for t in rs:
+        t.join()
+    assert wins == ["ok"], wins
+    assert seen["late"] == [("user-0", 25)] and late.lag() == 0
+    bus.close()
+    print("billing", len(seen["billing"]), "email", len(seen["email"]), "dlq", len(dlq))
+    print("all checks passed")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-45</span></p>
+      <ul>
+        <li><b>Why say this</b>Say "commit after handling" as you type that line. It is your at-least-once guarantee, in one statement.</li>
+        <li><b>Seniority signal</b>The <code>while</code> loop around <code>cond.wait</code> (spurious wake-ups), and the timeout so <code>stop()</code> is noticed.</li>
+        <li><b>If short on time</b>One partition, one worker per group, no DLQ. Then add partitions; the rest of the code doesn't change.</li>
+        <li><b>Common mistake</b>Calling the handler while holding the topic lock: one slow handler then blocks every publisher.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. CONCURRENCY ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">Locks, guarantees, and the next requirement</h2><span class="phase-time">min 45-52</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The shared state is the logs and the committed offsets, both guarded by the topic's condition variable. The rules:</p>
+      <ul>
+        <li><strong>Never run user code under the lock.</strong> A worker takes the lock only to find the next message and to commit. The handler runs outside it, so a 2-second handler doesn't block publishers.</li>
+        <li><strong>One owner per partition per group.</strong> Worker <em>i</em> of <em>n</em> owns partitions <em>i</em>, <em>i+n</em>, ...; no two threads ever commit the same offset, so offsets need no compare-and-set.</li>
+        <li><strong>Commit after the handler.</strong> If the handler raises, the message is delivered again (and with a persistent log, also after a crash, because the offset was never committed): <span class="hl">at-least-once, so handlers must be idempotent</span>, for example by storing <code>(partition, offset)</code> or a business id they have already processed.</li>
+        <li><strong>Head-of-line blocking is bounded.</strong> A failing message holds its partition for at most 3 attempts with 10 ms and 20 ms backoff, then goes to the DLQ.</li>
+        <li><strong>Fair inside a worker.</strong> A worker that owns several partitions serves them round-robin, starting after the one it served last, so a hot P0 can't starve P2.</li>
+        <li><strong>One registration per group.</strong> <code>subscribe</code> checks for the name and inserts the group in one critical section, so two racing subscribes can't both start workers.</li>
+        <li><strong>Shutdown</strong>: <code>stop()</code> sets an event, wakes everyone with <code>notify_all</code>, and joins the threads.</li>
+      </ul>
+      <ul class="script">
+        <li>The 0.5-second wait timeout isn't polling. Every append notifies; the timeout only lets <code>stop()</code> finish.</li>
+        <li>The retry backoff blocks that partition on purpose. It keeps per-key order; the cost is head-of-line blocking for that one partition.</li>
+      </ul>
+      <p>One cost I accept: <code>notify_all</code> wakes every worker of every group on each publish. At tens of groups that's fine; beyond that I'd keep one condition per partition.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Next requirement</th><th scope="col">What changes</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">"Memory must be bounded"</th><td>Retention: drop log prefixes older than a time or size limit (Kafka defaults to 7 days), or below the slowest group's offset. Offsets stay absolute, so keep a base offset per partition.</td></tr>
+            <tr><th scope="row">"Add workers to a running group"</th><td>Rebalance: pause, reassign partitions, resume from committed offsets. Kafka's cooperative sticky assignor moves only the partitions that must move.</td></tr>
+            <tr><th scope="row">"Exactly-once effects"</th><td>Not in the broker: an idempotent consumer that writes its result and the offset in one database transaction.</td></tr>
+            <tr><th scope="row">"Delay a message 30 s"</th><td>A delay topic plus a scheduler (min-heap by due time) that republishes when due.</td></tr>
+            <tr><th scope="row">"Pull API like SQS"</th><td><code>receive()</code> hands out a message with a visibility timeout; no <code>ack</code> before it expires means redelivery.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 45-52</span></p>
+      <ul>
+        <li><b>Why say this</b>At-least-once plus idempotent consumers is how every real queue is used. Saying it unprompted is a strong signal.</li>
+        <li><b>Seniority signal</b>Naming head-of-line blocking and bounding it.</li>
+        <li><b>Common mistake</b>Claiming exactly-once delivery. Delivery can't be exactly-once; only the effect can, with idempotency.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 52-57</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Cases: <strong>same key, same partition</strong>; <strong>fan-out</strong> to two groups; <strong>work split</strong> across a group's workers; a <strong>poison message</strong> tried exactly 3 times then dead-lettered; <strong>LATEST</strong> skipping history; a <strong>duplicate group</strong> name refused. The demo checks per-key order over 251 messages with 2 and 4 workers.</p>
+      <p>Async tests are flaky when they sleep. I wait on a condition instead: <code>wait_idle()</code> returns once every group's lag is zero, with a timeout.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_minibus.py · <code>python3 -m unittest test_minibus</code></figcaption>
+        <pre><code>import threading
+import unittest
+
+from minibus import Broker, Message, StartFrom
+
+
+class MinibusTest(unittest.TestCase):
+    def setUp(self) -&gt; None:
+        self.bus = Broker(default_partitions=4)
+
+    def tearDown(self) -&gt; None:
+        self.bus.close()
+
+    def test_same_key_always_same_partition(self) -&gt; None:
+        parts = {self.bus.publish("t", i, key="k").partition for i in range(20)}
+        self.assertEqual(len(parts), 1)
+
+    def test_every_group_gets_every_message(self) -&gt; None:
+        a: list[int] = []
+        b: list[int] = []
+        self.bus.subscribe("t", "a", lambda m: a.append(m.payload))
+        self.bus.subscribe("t", "b", lambda m: b.append(m.payload))
+        for i in range(30):
+            self.bus.publish("t", i, key=str(i))
+        self.assertTrue(self.bus.wait_idle())
+        self.assertEqual(sorted(a), list(range(30)))
+        self.assertEqual(sorted(b), list(range(30)))
+
+    def test_one_worker_takes_turns_across_its_partitions(self) -&gt; None:
+        hot = [self.bus.publish("rr", i, key="hot") for i in range(40)]
+        cold_key = next(k for k in map(str, range(100))
+                        if self.bus.topic("rr").partition_for(k) != hot[0].partition)
+        self.bus.publish("rr", "cold", key=cold_key)
+        order: list[object] = []
+        self.bus.subscribe("rr", "g", lambda m: order.append(m.payload), workers=1)
+        self.assertTrue(self.bus.wait_idle())
+        self.assertLess(order.index("cold"), 3)      # not stuck behind 40 hot messages
+
+    def test_workers_in_a_group_split_partitions(self) -&gt; None:
+        threads: set[str] = set()
+        lock = threading.Lock()
+
+        def h(m: Message) -&gt; None:
+            with lock:
+                threads.add(threading.current_thread().name)
+        self.bus.subscribe("t", "g", h, workers=4)
+        for i in range(100):
+            self.bus.publish("t", i, key=f"k{i}")
+        self.assertTrue(self.bus.wait_idle())
+        self.assertEqual(len(threads), 4)
+
+    def test_poison_message_retried_then_dead_lettered(self) -&gt; None:
+        attempts: list[int] = []
+
+        def bad(m: Message) -&gt; None:
+            attempts.append(m.offset)
+            raise ValueError("bad payload")
+        dlq: list[Message] = []
+        self.bus.subscribe("t", "g", bad, max_attempts=3, backoff_s=0.001)
+        self.bus.subscribe("t.dlq", "ops", dlq.append)
+        self.bus.publish("t", "x", key="k")
+        self.assertTrue(self.bus.wait_idle())
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(dlq[0].payload, "x")
+        self.assertIn("bad payload", dlq[0].headers["error"])
+
+    def test_latest_skips_history_and_duplicate_group_rejected(self) -&gt; None:
+        self.bus.publish("t", "old")
+        got: list[str] = []
+        self.bus.subscribe("t", "g", lambda m: got.append(m.payload), start=StartFrom.LATEST)
+        self.bus.publish("t", "new")
+        self.assertTrue(self.bus.wait_idle())
+        self.assertEqual(got, ["new"])
+        with self.assertRaises(ValueError):
+            self.bus.subscribe("t", "g", got.append)
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 52-57</span></p>
+      <ul>
+        <li><b>Why say this</b>"I don't sleep in tests; I wait for a condition" is something reviewers notice.</li>
+        <li><b>Common mistake</b>Forgetting <code>close()</code> in <code>tearDown</code>, leaving threads running between tests.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up</h2><span class="phase-time">min 57-60</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Topics are partitioned append-only logs; groups hold only offsets, so fan-out is free and replay is moving a number. One worker per partition gives per-key order, commit-after-handle gives at-least-once, and poison messages go to a DLQ after three tries. Next: retention and rebalancing.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 57-60</span></p>
+      <ul>
+        <li><b>Why say this</b>Tick F1-F5 off the list; name the two next steps.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why not give each subscriber its own queue?</summary><div class="ans"><p>It works, and it's what a RabbitMQ fanout exchange does. But publish then costs one copy per group, a message is gone once read so there's no replay, and adding a group later means it misses history. With a log, publish is one append and a new group can start from offset 0.</p></div></details>
+    <details><summary>How do you get exactly-once?</summary><div class="ans"><p>Delivery can't be exactly-once across a crash; the effect can. The consumer records what it processed, in the same transaction as its side effect: either a processed-ids table with a unique key, or the offset itself stored next to the result. Then a redelivery is detected and skipped.</p></div></details>
+    <details><summary>A consumer group is falling behind. What do you do?</summary><div class="ans"><p>First measure: lag per partition, which <code>lag()</code> gives. If it's even across partitions, add workers, up to the partition count; beyond that I need more partitions. If one partition is hot, it's a hot key, and I'd split that key with a suffix or handle it on a dedicated path.</p></div></details>
+    <details><summary>Push or pull: which is better?</summary><div class="ans"><p>Pull lets each consumer go at its own speed and batch, which is why Kafka and SQS are pull. Push gives lower latency when consumers are fast, which is why RabbitMQ pushes with a prefetch limit. My design pulls internally and pushes to the handler, with one worker per partition acting as the flow control.</p></div></details>
+    <details><summary>How would you make this survive a restart?</summary><div class="ans"><p>Append each message to a segment file per partition and fsync in batches, say every 5 ms; keep a sparse index from offset to file position; store committed offsets in a small compacted topic. That is exactly Kafka's design, and replication is the next step after that.</p></div></details>
+    <details><summary>What happens if a handler hangs forever?</summary><div class="ans"><p>Its partition stops. I'd run the handler with a timeout, in a separate executor, and treat a timeout as a failure that goes through retries and the DLQ. I'd also alert on lag that stops moving.</p></div></details>
+  </div>
+</section>
+
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"On publish I loop over subscribers and call each one."</p><p class="yes">"Publish is one append to a partition log; each group's workers read from their own offset on their own threads."</p></li>
+    <li><p class="no">"It guarantees exactly-once delivery."</p><p class="yes">"It's at-least-once: I commit after the handler, so handlers must be idempotent."</p></li>
+    <li><p class="no">"Messages are processed in order."</p><p class="yes">"Messages with the same key are processed in order within a group, because one worker owns each partition."</p></li>
+    <li><p class="no">"If a handler fails we retry until it works."</p><p class="yes">"Three attempts with exponential backoff, then the dead-letter topic, so one poison message can't stall the partition."</p></li>
+    <li><p class="no">"I'll use hash(key) for the partition."</p><p class="yes">"crc32 of the key, because Python's string hash is randomised per process."</p></li>
+  </ul>
+</section>
+
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Each topic is a set of append-only partition logs; the key's crc32 picks the partition.</li>
+      <li>A consumer group holds only committed offsets: every group sees every message, and workers in a group split the partitions.</li>
+      <li>One worker per partition gives per-key order; more partitions give more parallelism.</li>
+      <li>Workers wait on a condition variable, run handlers outside the lock, and commit after success: at-least-once, so consumers are idempotent.</li>
+      <li>Failures retry three times with exponential backoff, then go to a dead-letter topic; next come retention and rebalancing.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="logger.html"><small>← Previous</small><span class="title">Design a logging framework</span></a>
+  <a class="next" href="kv-store-lld.html"><small>Next →</small><span class="title">Design an in-memory key-value store</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: Message and Topic
+  var msg = box({ x: 20, y: 250, w: 220, name: 'Message', stereo: '«value object»', fields: ['topic: str', 'partition: int', 'offset: int', 'key: str | None', 'payload: Any', 'headers: dict'], step: 1 });
+  var topic = box({ x: 20, y: 20, w: 220, name: 'Topic', fields: ['name: str', 'logs: list[list[Message]]', 'cond: Condition'], methods: ['+partition_for(key) int', '+append(key, payload) Message', '+end_offsets() list[int]'], step: 1 });
+  SD.relate(svg, topic, msg, { kind: 'compose', from: 'bottom', to: 'top', m2: '*', step: 1 });
+  // Step 2: Broker
+  var broker = box({ x: 320, y: 20, w: 240, name: 'Broker', focal: true, fields: ['-topics: dict[str, Topic]', '-groups: dict[(str, str), Group]'], methods: ['+publish(topic, payload, key)', '+subscribe(topic, group, handler)', '+wait_idle(timeout) bool', '+close()'], step: 2 });
+  SD.relate(svg, broker, topic, { kind: 'compose', from: 'left', ft: 0.3, to: 'right', tt: (broker.y + broker.h * 0.3 - topic.y) / topic.h, m2: '*', step: 2 });
+  // Step 3: ConsumerGroup + StartFrom
+  var grp = box({ x: 320, y: 250, w: 240, name: 'ConsumerGroup', fields: ['name: str', 'committed: list[int]', 'max_attempts: int', 'backoff_s: float', '-threads: list[Thread]'], methods: ['+lag() int', '+stop()'], step: 3 });
+  var start = box({ x: 640, y: 330, w: 200, name: 'StartFrom', kind: 'enum', fields: ['EARLIEST', 'LATEST'], step: 3 });
+  SD.relate(svg, broker, grp, { kind: 'compose', from: 'bottom', to: 'top', m2: '*', step: 3 });
+  SD.relate(svg, grp, topic, { kind: 'assoc', from: 'left', ft: 0.2, to: 'right', tt: 0.85, elbow: 'h', label: 'reads', step: 3 });
+  SD.relate(svg, grp, start, { kind: 'assoc', from: 'right', ft: (start.cy - grp.y) / grp.h, to: 'left', step: 3 });
+  // Step 4: Handler and DLQ
+  var h = box({ x: 640, y: 160, w: 200, name: 'Handler', stereo: '«callable»', fields: ['(Message) -> None'], step: 4 });
+  SD.relate(svg, grp, h, { kind: 'assoc', from: 'right', ft: 0.15, to: 'bottom', tt: 0.3, via: [[700, 250 + grp.h * 0.15]], label: 'calls', step: 4 });
+  SD.relate(svg, grp, broker, { kind: 'depend', from: 'top', ft: 0.8, to: 'bottom', tt: 0.8, label: 'DLQ publish', step: 4 });
+})();
+</script>
+</body>
+</html>

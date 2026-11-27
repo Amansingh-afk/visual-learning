@@ -1,0 +1,821 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Collaborative editor · System design</title>
+<meta name="description" content="Design a collaborative document editor, answered as you would say it in a 45-minute system design interview: operational transformation versus CRDTs, a session server per document, the op log and snapshots, presence, offline editing and failure handling.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Collaborative editor</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · HLD question 16 of 16</p>
+  <h1>Design a collaborative document editor</h1>
+  <p class="big-idea">Everyone types into their own copy, and the system must make every copy end up identical: either <em>a server that orders and transforms every edit (OT)</em> or <em>edits designed to merge in any order (CRDT)</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: senior to staff</span><span>Uses: <a href="cap-consistency.html">consistency models</a>, <a href="sharding.html">partitioning</a>, <a href="chat.html">WebSockets</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a collaborative document editor where several people edit the same document at the same time and see each other's changes and cursors live.</p>
+    <p class="sd-q-meta">Asked as "design Google Docs". The whole question turns on "OT or CRDT, and why".</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you understand why concurrent edits conflict, and how OT and CRDTs each guarantee convergence?</li>
+      <li>Can you build the serving side: one ordering point per document, an op log, snapshots, and fan-out over WebSockets?</li>
+      <li>Do you handle reconnects, offline edits and server failover without losing or duplicating keystrokes?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before I draw anything, let me scope the editor. I'll assume rich text, but I'll reason about plain text, since formatting is extra attributes on the same mechanism.</p>
+      <ul class="req">
+        <li><b>F1</b> Many users edit one document at once; each sees others' edits within a fraction of a second.</li>
+        <li><b>F2</b> Live cursors and selections of other users (presence).</li>
+        <li><b>F3</b> Version history: see and restore earlier versions.</li>
+        <li><b>F4</b> Short offline periods: keep typing, sync on reconnect.</li>
+        <li class="out"><b>—</b> Out of scope: comments and suggestions, spreadsheets, permissions UI, export to other formats.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> <span class="hl">Convergence: every replica ends with the same document</span>, and no acknowledged keystroke is lost.</li>
+        <li><b>N2</b> Local typing never waits for the network (optimistic, applied locally at once); remote edits appear in under <strong>200 ms</strong> p95 in-region.</li>
+        <li><b>N3</b> Scale: <strong>50 M daily users</strong>, <strong>5 M</strong> connected at peak, most documents with 1-3 editors, a few with 100+ viewers.</li>
+        <li><b>N4</b> Intention preservation: if I type a word in a paragraph you're editing, my word stays where I put it.</li>
+      </ul>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+  <ul>
+    <li><b>Why say this</b>N1, N2 and N4 together define the hard problem: local-first typing plus convergence.</li>
+    <li><b>Draw now</b>Requirements; write "converge" and "never block typing" in large letters.</li>
+    <li><b>Seniority signal</b>Separating presence (lossy) from edits (must not be lost).</li>
+    <li><b>Common mistake</b>"Lock the paragraph while someone edits." Real editors never lock.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The interesting numbers are op rate, connections and the op log size.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Assumptions: 5 M connected at peak, 20% typing at any instant. Clients batch keystrokes every ≈ 200-500 ms: ≈ 2 batches per second per typist, ≈ 200 B each. Shared documents average 3 viewers. 50,000 connections per gateway, 30,000 open documents per session server, 3 M open documents. Snapshot every 1,000 ops.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Op batches in</td><td>5 M × 20% × 2 /s</td><td>2 M /s (≈ 400 MB/s)</td></tr>
+            <tr><td>Messages out (fan-out)</td><td>2 M × 3 viewers</td><td>≈ 6 M /s</td></tr>
+            <tr><td>WebSocket gateways</td><td>5 M ÷ 50,000</td><td>100 servers</td></tr>
+            <tr><td>Session servers</td><td>3 M docs ÷ 30,000</td><td>100 servers</td></tr>
+            <tr class="total"><td>Op log growth</td><td>2 M × 200 B × 86,400</td><td>≈ 35 TB/day</td></tr>
+            <tr><td>Snapshots</td><td>2 M ÷ 1,000</td><td>2,000 /s</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Two conclusions. Per document the rate is tiny: even 50 people typing is about 100 batches a second, which one process can order easily, so <strong>one owner per document</strong> works and avoids distributed consensus per keystroke. In aggregate, 35 TB a day of raw ops is too much to keep forever, so I keep raw ops for 30 days and <strong>compact</strong> older history into snapshots at meaningful points.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+  <ul>
+    <li><b>Why say this</b>"Tiny per document, large in aggregate" justifies one owner per document plus horizontal partitioning.</li>
+    <li><b>Draw now</b>The table; circle "2 M/s in aggregate" and "~100/s per doc".</li>
+    <li><b>Seniority signal</b>Op-log compaction as a cost decision.</li>
+    <li><b>Common mistake</b>Sizing as if every keystroke were its own message with its own database transaction.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The API contract</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Open over HTTPS to get the latest snapshot and revision, then everything flows over one <strong>WebSocket</strong> per document. Each batch says which revision it was made against; the server answers with an ack carrying the revision it was assigned.</p>
+<figure class="sd-code" data-lang="http">
+  <figcaption>Open a document, then the WebSocket protocol for ops, acks and presence</figcaption>
+  <pre><code>GET /v1/docs/d_42                                   // open: latest snapshot + revision, then connect
+HTTP/1.1 200 OK
+{ "doc_id": "d_42", "rev": 18230, "snapshot": { … }, "ws": "wss://collab.example/d_42" }
+
+// WebSocket, client -&gt; server: one batch of ops at a time, against the last revision it saw
+→ { "type": "ops", "base_rev": 18230, "client_seq": 77,
+    "ops": [ { "ins": "Hello", "at": 1042 }, { "del": 3, "at": 2001 } ] }
+// server -&gt; sender: accepted as revision 18231 (ops may have been transformed)
+← { "type": "ack", "client_seq": 77, "rev": 18231 }
+// server -&gt; everyone else, in revision order
+← { "type": "ops", "rev": 18231, "author": "u_7", "ops": [ { "ins": "Hello", "at": 1042 }, … ] }
+// presence: not stored, not ordered, dropped if late
+→ { "type": "cursor", "at": 1047, "sel_len": 0 }
+
+GET /v1/docs/d_42/revisions?before=18000&amp;limit=50   // version history (from snapshots + op log)</code></pre>
+</figure>
+      <p><code>client_seq</code> makes resends safe: after a reconnect the client resends unacknowledged batches, and the server drops any (author, seq) it already has. Presence messages are separate: unordered, never stored, and dropped if they arrive late.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+  <ul>
+    <li><b>Why say this</b>base_rev and client_seq are the two fields that make the protocol correct and retry-safe.</li>
+    <li><b>Draw now</b>Three arrows: ops → ack, ops broadcast, cursor.</li>
+    <li><b>Seniority signal</b>Treating presence as a different class of data.</li>
+    <li><b>Common mistake</b>Sending the whole document on each change, or a diff against "the latest" with no revision.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Schema and the choice of store</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The document's truth is <strong>snapshot + op log</strong>: the latest snapshot in object storage, plus every op after it in a log keyed by (doc_id, rev). Loading a document reads one snapshot and replays at most 1,000 ops.</p>
+<figure class="sd-code" data-lang="sql">
+  <figcaption>Documents, the op log, and access control</figcaption>
+  <pre><code>CREATE TABLE documents (
+  doc_id        VARCHAR(16) PRIMARY KEY,
+  owner_id      BIGINT      NOT NULL,
+  title         TEXT        NOT NULL,
+  head_rev      BIGINT      NOT NULL,          -- last accepted revision
+  owner_epoch   BIGINT      NOT NULL,          -- lease epoch of the current owning server
+  snapshot_rev  BIGINT      NOT NULL,          -- revision of the latest snapshot
+  snapshot_key  TEXT        NOT NULL           -- object storage key of that snapshot
+);
+
+CREATE TABLE doc_ops (                         -- the op log: sharded Postgres shown
+  doc_id      VARCHAR(16) NOT NULL,            -- partition key: one doc's log is contiguous
+  rev         BIGINT      NOT NULL,            -- dense, assigned by the session server
+  author_id   BIGINT      NOT NULL,
+  client_seq  INT         NOT NULL,            -- (author, client_seq) dedupes a resent batch
+  epoch       BIGINT      NOT NULL,            -- owner's lease epoch at append time
+  ops         BYTEA       NOT NULL,            -- encoded op batch, after transformation
+  created_at  TIMESTAMP   NOT NULL,
+  PRIMARY KEY (doc_id, rev),
+  UNIQUE (doc_id, author_id, client_seq)       -- a resent batch can never be stored twice
+);
+
+-- The fence is the epoch check, in one transaction with the append:
+BEGIN;
+UPDATE documents SET head_rev = 18231
+ WHERE doc_id = 'd_42' AND owner_epoch = 7 AND head_rev = 18230;  -- 0 rows: I lost ownership
+INSERT INTO doc_ops (doc_id, rev, author_id, client_seq, epoch, ops, created_at)
+VALUES ('d_42', 18231, 901, 77, 7, '\x..', now());
+COMMIT;
+-- Cassandra or Bigtable upsert silently on a duplicate key, so there the append must be
+-- conditional: Cassandra INSERT ... IF NOT EXISTS (a lightweight transaction, ~4 round
+-- trips) or Bigtable CheckAndMutateRow on the epoch cell.
+
+CREATE TABLE acl (
+  doc_id   VARCHAR(16) NOT NULL,
+  user_id  BIGINT      NOT NULL,
+  role     VARCHAR(8)  NOT NULL,              -- owner | editor | commenter | viewer
+  PRIMARY KEY (doc_id, user_id)
+);</code></pre>
+</figure>
+      <p>The op log needs fast ordered appends and range reads per document. Sharded Postgres works, and so do Bigtable or Cassandra with <code>doc_id</code> as the partition key. The <strong>fence</strong> is the owner's lease epoch: every append checks, in the same transaction, that the document's <code>owner_epoch</code> is still mine and <code>head_rev</code> is the one before. If two servers ever think they own a document, the stale one gets 0 rows and learns it has lost ownership. A primary key alone is not a fence on Cassandra or Bigtable: they upsert silently on a duplicate key, so there the append must be a conditional write (an <code>IF NOT EXISTS</code> lightweight transaction, or CheckAndMutate).</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+  <ul>
+    <li><b>Why say this</b>Snapshot + log is the event-sourcing shape; the epoch fence on each append shows failure thinking.</li>
+    <li><b>Draw now</b>Snapshot box at rev 18000 → ops 18001…18230 → head.</li>
+    <li><b>Seniority signal</b>Fencing a stale owner with a lease epoch checked on write, and knowing which stores upsert silently.</li>
+    <li><b>Common mistake</b>Storing only the latest document text, which makes history, recovery and resync impossible.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>Let me draw one edit from Alice reaching Bob, who is editing the same document.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Collaborative editor: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 400" role="img" aria-label="Alice and Bob hold WebSockets to a gateway that routes by document id, using a registry that maps each document to its session server. The session server for the document orders and transforms ops, appends them to the op log before acknowledging, broadcasts them back through the gateway to Bob, and writes snapshots to object storage. Changes flow from the op log to Kafka for version history, search indexing and notifications. Cursors and presence stay in memory.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 96)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Alice</text><text class="sd-ts" x="52" y="40">local copy</text></g>
+        <g class="sd-client" transform="translate(16 272)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Bob</text><text class="sd-ts" x="52" y="40">local copy</text></g>
+        <g class="sd-lb" transform="translate(160 176)"><rect width="120" height="56" rx="6"/><text class="sd-t" x="60" y="25">WS gateway</text><text class="sd-ts" x="60" y="42">route by doc_id</text></g>
+        <path class="sd-arrow focal" d="M120 122 H220 V176"/>
+        <path class="sd-arrow reply" d="M220 232 V298 H120"/>
+        <g class="sd-num" transform="translate(170 122)"><circle r="9"/><text>1</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-cache" transform="translate(336 24)"><rect width="144" height="44" rx="6"/><text class="sd-t" x="72" y="19">Doc registry</text><text class="sd-ts" x="72" y="34">etcd · doc → server</text></g>
+        <g class="sd-svc focal" transform="translate(336 176)"><rect width="144" height="56" rx="6"/><text class="sd-t" x="72" y="25">Session server</text><text class="sd-ts" x="72" y="42">orders · transforms</text></g>
+        <path class="sd-arrow" d="M260 176 V46 H336"/>
+        <text class="sd-elabel start" x="268" y="112">lookup</text>
+        <path class="sd-arrow focal" d="M280 196 H336"/>
+        <path class="sd-arrow reply" d="M336 216 H280"/>
+        <g class="sd-num" transform="translate(308 184)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(308 230)"><circle r="9"/><text>4</text></g>
+        <g class="sd-num" transform="translate(208 264)"><circle r="9"/><text>5</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-store" transform="translate(552 156)"><path d="M0 12 V84 A68 12 0 0 0 136 84 V12"/><ellipse cx="68" cy="12" rx="68" ry="12"/><text class="sd-t" x="68" y="50">Op log</text><text class="sd-ts" x="68" y="66">(doc_id, rev)</text></g>
+        <g class="sd-store" transform="translate(552 296)"><path d="M0 10 V70 A68 10 0 0 0 136 70 V10"/><ellipse cx="68" cy="10" rx="68" ry="10"/><text class="sd-t" x="68" y="44">Snapshots</text><text class="sd-ts" x="68" y="60">S3 · every 1k ops</text></g>
+        <path class="sd-arrow focal" d="M480 204 H552"/>
+        <text class="sd-elabel mid" x="516" y="196">append</text>
+        <path class="sd-arrow async" d="M440 232 V336 H552"/>
+        <g class="sd-num" transform="translate(516 218)"><circle r="9"/><text>3</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-queue" transform="translate(744 182)"><rect width="120" height="44" rx="6"/><line x1="94" y1="8" x2="94" y2="36"/><line x1="102" y1="8" x2="102" y2="36"/><line x1="110" y1="8" x2="110" y2="36"/><text class="sd-t" x="46" y="20">Kafka</text><text class="sd-ts" x="46" y="35">doc.changed</text></g>
+        <g class="sd-svc" transform="translate(744 296)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Consumers</text><text class="sd-ts" x="60" y="40">history · search</text></g>
+        <path class="sd-arrow async" d="M688 204 H744"/>
+        <path class="sd-arrow async" d="M804 226 V296"/>
+      </g>
+      <g data-step="5">
+        <g class="sd-note" transform="translate(336 100)"><rect width="200" height="22" rx="3"/><text x="8" y="15">cursors: in memory, never logged</text></g>
+        <g class="sd-note" transform="translate(16 352)"><rect width="252" height="22" rx="3"/><text x="8" y="15">offline: queue ops locally, resend with seq</text></g>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Clients and gateway"><b>Clients and gateway.</b> (1) Alice types; her editor applies the change locally at once and sends a batch over her WebSocket. Gateways only hold connections and route by document id.</li>
+      <li data-title="One owner per document"><b>One owner per document.</b> (2) The gateway looks up which session server owns the document in a registry (etcd, with leases) and forwards the batch. That server is the single ordering point for the document.</li>
+      <li data-title="Durable before ack"><b>Durable before ack.</b> (3) The session server transforms the batch against anything newer than its base revision, appends it to the op log, and only then (4) acks Alice and broadcasts it, (5) reaching Bob through his gateway. Every 1,000 ops it writes a snapshot.</li>
+      <li data-title="Everything else, async"><b>Everything else, async.</b> Committed ops flow to Kafka for version history, search indexing, notifications and analytics. None of these can slow typing.</li>
+      <li data-title="Presence and offline"><b>Presence and offline.</b> Cursors go through the same session server but are never stored. Offline edits queue on the client and are sent with their base revision and sequence numbers on reconnect.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync</li><li><i class="async"></i>async / broadcast</li><li><i class="focal"></i>edit path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>The latency budget for N2: Alice to gateway to session server is two in-region hops, the op-log append is a few milliseconds, and the broadcast is two hops back, so about 50 ms in-region. Alice herself sees no latency at all, because her edit is applied locally before it's sent.</p>
+      <p>Users in different regions on one document all talk to the document's single owner. That costs cross-region latency for the remote ones, about 100-150 ms, which is acceptable for N2, and it keeps ordering simple. I'd place a document's owner in the region of most of its editors.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+  <ul>
+    <li><b>Why say this</b>"Durable before ack" and "local apply first" are the two properties that make users trust the editor.</li>
+    <li><b>Draw now</b>Alice → gateway → session server → op log, then back to Bob. Number 1-5.</li>
+    <li><b>Seniority signal</b>A registry with leases for document ownership; placing owners near editors.</li>
+    <li><b>Common mistake</b>Peer-to-peer broadcast between clients with no ordering point, then hand-waving about conflicts.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The heart of this question is <strong>OT versus CRDT</strong>. After that, <strong>ownership and failover</strong> of a document, and <strong>offline and reconnect</strong>. Let me start with why edits conflict at all.</p>
+      <h3>Deep dive A: OT or CRDT</h3>
+      <p>Take the document "abc". At the same moment Alice inserts X at position 0 and Bob deletes position 2, the "c". If Alice naively applies Bob's "delete 2" to her "Xabc", she deletes the "b". The copies diverge. <strong>Operational transformation</strong> fixes this by rewriting a remote op against the ops that happened concurrently: Bob's delete becomes "delete 3" on Alice's side.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 25-27</span></p>
+  <ul>
+    <li><b>Why say this</b>One tiny concrete example makes the whole problem obvious; draw it before naming any algorithm.</li>
+    <li><b>Draw now</b>The diamond below: abc at the top, two edits, both paths ending at Xab.</li>
+    <li><b>Seniority signal</b>Explaining the failure before the fix.</li>
+  </ul>
+</aside>
+  </div>
+
+  <figure class="sd-fig" id="ot" aria-labelledby="ot-title">
+    <p class="sd-fig-title" id="ot-title">Why transformation is needed: two concurrent edits, one result</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Operational transformation diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 720 260" role="img" aria-label="Both start from abc. Alice inserts X at position 0, giving Xabc. Bob deletes position 2, giving ab. Alice receives Bob's delete transformed to delete position 3 and gets Xab. Bob receives Alice's insert, which stays insert at 0, and also gets Xab. Both converge.">
+      <g class="sd-svc" transform="translate(300 12)"><rect width="120" height="40" rx="6"/><text class="sd-t" x="60" y="25">"abc"</text></g>
+      <g class="sd-client" transform="translate(100 108)"><rect width="120" height="40" rx="6"/><text class="sd-t" x="60" y="25">"Xabc"</text></g>
+      <g class="sd-client" transform="translate(500 108)"><rect width="120" height="40" rx="6"/><text class="sd-t" x="60" y="25">"ab"</text></g>
+      <g class="sd-svc focal" transform="translate(300 204)"><rect width="120" height="40" rx="6"/><text class="sd-t" x="60" y="25">"Xab"</text></g>
+      <path class="sd-arrow" d="M300 32 H160 V108"/><text class="sd-elabel mid" x="230" y="26">Alice: ins(0, "X")</text>
+      <path class="sd-arrow" d="M420 32 H560 V108"/><text class="sd-elabel mid" x="490" y="26">Bob: del(2)</text>
+      <path class="sd-arrow focal" d="M160 148 V224 H300"/><text class="sd-elabel mid" x="230" y="218">del(3): shifted past X</text>
+      <path class="sd-arrow focal" d="M560 148 V224 H420"/><text class="sd-elabel mid" x="490" y="218">ins(0, "X"): unchanged</text>
+      <text class="sd-ann" x="230" y="134">naive del(2) here</text>
+      <text class="sd-ann" x="230" y="150">would delete "b"</text>
+    </svg>
+    </div>
+    <figcaption>The transform function rewrites each remote op against concurrent local ops so both orders reach the same document.</figcaption>
+  </figure>
+
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>OT versus CRDT for a collaborative editor. The accent row is the choice for a server-backed product.</caption>
+      <thead><tr><th scope="col">Approach</th><th scope="col">How it converges</th><th scope="col">Needs a server?</th><th scope="col">Costs</th></tr></thead>
+      <tbody>
+        <tr class="pick"><th scope="row">OT with a central server</th><td>Server gives every op a revision and transforms late ops against earlier ones; clients transform incoming ops past their unacked ones</td><td><span class="mark meh">Yes</span>: one ordering point per document</td><td>Transform functions are subtle for rich text; offline for long periods is awkward. Small payloads, plain integer positions</td></tr>
+        <tr><th scope="row">CRDT (RGA, YATA, Fugue: three ways to order characters by id)</th><td>Every character has a unique id; inserts say "after id X"; merge is commutative, so any order works</td><td><span class="mark good">No</span>: peer-to-peer and offline-first work</td><td>Per-character metadata and tombstones: memory 2-10× the text unless compacted; harder to do access control and server-side validation</td></tr>
+        <tr><th scope="row">Lock / last writer wins</th><td>Lock paragraphs, or overwrite</td><td>Yes</td><td><span class="mark bad">Loses edits</span> or blocks typing: fails N1 and N2</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <p>For a server-backed product like this, I'll take <strong>OT with a central server per document</strong>, the approach used by the classic Jupiter system (the 1990s design: one server, each client syncs only with it) and by Google Docs. The server's total order makes transformation simple: the server only transforms against the log, and each client only against its own one in-flight batch and its local buffer.</p>
+      <p>The client is a three-state machine, and it is the part interviewers push on: <strong>synced</strong> (nothing unacknowledged); <strong>awaiting ack</strong> (one batch sent, typing goes into a local buffer); <strong>awaiting ack with a buffer</strong>. When the ack arrives, the buffer becomes the next batch. Incoming ops from others are transformed past the in-flight batch and then the buffer. Only one batch is ever in flight, so the server can transform it against its log alone.</p>
+      <p>Here's the whole protocol for single-character ops, with a fuzz test of random concurrent sessions:</p>
+      <p class="stage">The piece to write if asked: transform one op past a concurrent one. The demo checks every pair converges (TP1). (transform for single-character insert and delete, about 25 lines.)</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard: <code>ot_core.py</code> · runnable</figcaption>
+        <pre><code>from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Ins:
+    pos: int
+    ch: str
+    site: int                                # breaks ties when both insert at one spot
+
+
+@dataclass(frozen=True)
+class Del:
+    pos: int
+
+
+def transform(a, b):
+    """Rewrite op a so it can run AFTER concurrent op b (both made on the same text)."""
+    if isinstance(a, Ins):
+        if isinstance(b, Ins) and (b.pos, b.site) &lt; (a.pos, a.site):
+            return Ins(a.pos + 1, a.ch, a.site)
+        if isinstance(b, Del) and b.pos &lt; a.pos:
+            return Ins(a.pos - 1, a.ch, a.site)
+        return a
+    if isinstance(b, Ins) and b.pos &lt;= a.pos:
+        return Del(a.pos + 1)
+    if isinstance(b, Del) and b.pos &lt; a.pos:
+        return Del(a.pos - 1)
+    if isinstance(b, Del) and b.pos == a.pos:
+        return None                          # both deleted the same character: no-op
+    return a
+
+
+def apply(s, op):
+    if op is None:
+        return s
+    if isinstance(op, Ins):
+        return s[:op.pos] + op.ch + s[op.pos:]
+    return s[:op.pos] + s[op.pos + 1:]
+
+
+if __name__ == "__main__":
+    import itertools
+    s = "abc"
+    ops = [Ins(p, "X", 1) for p in range(4)] + [Ins(p, "Y", 2) for p in range(4)] + [Del(p) for p in range(3)]
+    for a, b in itertools.product(ops, ops):
+        if isinstance(a, Ins) and isinstance(b, Ins) and a.site == b.site:
+            continue
+        left = apply(apply(s, a), transform(b, a))
+        right = apply(apply(s, b), transform(a, b))
+        assert left == right, (a, b, left, right)    # TP1: both orders converge
+    print("ok")</code></pre>
+      </figure>
+<figure class="sd-code" data-lang="python" data-collapse="40">
+  <figcaption>ot.py · runnable: <code>python3 ot.py</code> (300 random sessions with 3 clients and random network interleavings all converge)</figcaption>
+  <pre><code>"""Operational transformation with a central server (Jupiter / Google Docs style), single-char ops.
+The server orders every op; clients keep one op in flight and transform incoming ops past their own."""
+from __future__ import annotations
+
+import random
+from collections import deque
+from dataclasses import dataclass, replace
+
+
+@dataclass(frozen=True)
+class Ins:
+    pos: int
+    ch: str
+    site: int            # tie-break for two inserts at the same position
+
+
+@dataclass(frozen=True)
+class Del:
+    pos: int
+
+
+Op = Ins | Del | None    # None = no-op (both sides deleted the same character)
+
+
+def transform(a: Op, b: Op) -&gt; Op:
+    """Rewrite a so it applies after b, when a and b were made against the same document."""
+    if a is None or b is None:
+        return a
+    if isinstance(a, Ins):
+        if isinstance(b, Ins):
+            first = a.pos &lt; b.pos or (a.pos == b.pos and a.site &lt; b.site)
+            return a if first else replace(a, pos=a.pos + 1)
+        return a if a.pos &lt;= b.pos else replace(a, pos=a.pos - 1)
+    if isinstance(b, Ins):
+        return a if a.pos &lt; b.pos else Del(a.pos + 1)
+    if a.pos == b.pos:
+        return None
+    return a if a.pos &lt; b.pos else Del(a.pos - 1)
+
+
+def apply(doc: str, op: Op) -&gt; str:
+    if op is None:
+        return doc
+    if isinstance(op, Ins):
+        return doc[:op.pos] + op.ch + doc[op.pos:]
+    return doc[:op.pos] + doc[op.pos + 1:]
+
+
+class Server:
+    """One per document: the single place where ops get a total order (a revision number)."""
+
+    def __init__(self, doc: str) -&gt; None:
+        self.doc, self.log = doc, []          # log[i] = the op that produced revision i + 1
+        self.outbox: dict[int, deque] = {}
+
+    def receive(self, site: int, op: Op, base_rev: int) -&gt; None:
+        for done in self.log[base_rev:]:      # ops this client had not seen
+            op = transform(op, done)
+        self.doc = apply(self.doc, op)
+        self.log.append(op)                   # in production: append to the durable op log first
+        for s, box in self.outbox.items():
+            box.append(("ack",) if s == site else ("op", op))
+
+
+class Client:
+    def __init__(self, site: int, server: Server) -&gt; None:
+        self.site, self.server = site, server
+        self.doc, self.rev = server.doc, len(server.log)
+        self.pending: Op = None               # sent, not yet acknowledged
+        self.has_pending = False
+        self.buffer: list[Op] = []            # typed, not yet sent
+        self.inbox: deque = deque()
+        server.outbox[site] = self.inbox
+
+    def edit(self, op: Op) -&gt; None:
+        self.doc = apply(self.doc, op)
+        self.buffer.append(op)
+
+    def flush(self) -&gt; None:
+        if not self.has_pending and self.buffer:
+            self.pending, self.has_pending = self.buffer.pop(0), True
+            self.server.receive(self.site, self.pending, self.rev)
+
+    def deliver_one(self) -&gt; None:
+        msg = self.inbox.popleft()
+        self.rev += 1
+        if msg[0] == "ack":
+            self.pending, self.has_pending = None, False
+            return
+        remote = msg[1]
+        local = ([self.pending] if self.has_pending else []) + self.buffer
+        for i, mine in enumerate(local):      # transform both ways past each other
+            local[i], remote = transform(mine, remote), transform(remote, mine)
+        if self.has_pending:
+            self.pending, self.buffer = local[0], local[1:]
+        else:
+            self.buffer = local
+        self.doc = apply(self.doc, remote)
+
+
+def random_op(doc: str, site: int, rnd: random.Random) -&gt; Op:
+    if doc and rnd.random() &lt; 0.4:
+        return Del(rnd.randrange(len(doc)))
+    return Ins(rnd.randrange(len(doc) + 1), rnd.choice("abcdefgh"), site)
+
+
+if __name__ == "__main__":
+    # The diamond from the page: "abc"; Alice inserts X at 0, Bob deletes index 2, concurrently.
+    assert apply(apply("abc", Ins(0, "X", 1)), transform(Del(2), Ins(0, "X", 1))) == "Xab"
+    assert apply(apply("abc", Del(2)), transform(Ins(0, "X", 1), Del(2))) == "Xab"
+
+    for trial in range(300):                  # fuzz: random edits, random network interleavings
+        rnd = random.Random(trial)
+        srv = Server("hello")
+        clients = [Client(s, srv) for s in range(3)]
+        for _ in range(60):
+            c = rnd.choice(clients)
+            r = rnd.random()
+            if r &lt; 0.45:
+                c.edit(random_op(c.doc, c.site, rnd))
+            elif r &lt; 0.7:
+                c.flush()
+            elif c.inbox:
+                c.deliver_one()
+        while any(c.buffer or c.has_pending or c.inbox for c in clients):
+            for c in clients:                 # drain the network
+                c.flush()
+                while c.inbox:
+                    c.deliver_one()
+        assert all(c.doc == srv.doc for c in clients), (trial, srv.doc, [c.doc for c in clients])
+    print("ok: 300 random concurrent sessions converged; e.g. final doc", repr(srv.doc))</code></pre>
+</figure>
+      <p>I'd choose a <strong>CRDT</strong> instead if offline-first or peer-to-peer were core requirements: long offline sessions, end-to-end encryption where the server can't read ops, or local-first apps. Libraries such as Yjs and Automerge make that practical today, and modern CRDTs keep the overhead manageable. Here's the core idea of one, RGA:</p>
+<figure class="sd-code" data-lang="python" data-collapse="30">
+  <figcaption>rga.py · runnable: <code>python3 rga.py</code> (three replicas edit offline, then exchange ops in random order and converge)</figcaption>
+  <pre><code>"""A sequence CRDT (RGA): every character has a unique id, inserts say "after id X", deletes are
+tombstones. Replicas apply the same ops in any causal order and end with the same text, no server."""
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass
+
+Id = tuple[int, int]              # (Lamport counter, site id): unique and totally ordered
+ROOT: Id = (0, 0)
+
+
+@dataclass(frozen=True)
+class Insert:
+    id: Id
+    after: Id
+    ch: str
+
+
+@dataclass(frozen=True)
+class Delete:
+    target: Id
+
+
+class Replica:
+    def __init__(self, site: int) -&gt; None:
+        self.site, self.clock = site, 0
+        self.order: list[Id] = [ROOT]          # document order, tombstones included
+        self.chars: dict[Id, str] = {}
+        self.dead: set[Id] = set()
+        self.log: list[Insert | Delete] = []   # ops made here, to send to peers
+
+    # -- local edits ------------------------------------------------------
+    def visible(self) -&gt; list[Id]:
+        return [i for i in self.order[1:] if i not in self.dead]
+
+    def insert(self, index: int, ch: str) -&gt; None:
+        vis = self.visible()
+        after = vis[index - 1] if index &gt; 0 else ROOT
+        self.clock += 1
+        op = Insert((self.clock, self.site), after, ch)
+        self.apply(op)
+        self.log.append(op)
+
+    def delete(self, index: int) -&gt; None:
+        op = Delete(self.visible()[index])
+        self.apply(op)
+        self.log.append(op)
+
+    # -- applying any op, local or remote ------------------------------------
+    def ready(self, op: Insert | Delete) -&gt; bool:
+        """Causal delivery: an op can apply once the character it refers to exists here."""
+        return (op.after in self.chars or op.after == ROOT) if isinstance(op, Insert) else op.target in self.chars
+
+    def apply(self, op: Insert | Delete) -&gt; None:
+        if isinstance(op, Delete):
+            self.dead.add(op.target)           # tombstone: position stays, so later ops still resolve
+            return
+        if op.id in self.chars:
+            return                             # duplicate delivery is harmless (idempotent)
+        self.clock = max(self.clock, op.id[0])
+        i = self.order.index(op.after) + 1
+        # Concurrent inserts after the same character: higher id goes first. Skip past any
+        # run of elements with a higher id (they, and what hangs off them, belong before us).
+        while i &lt; len(self.order) and self.order[i] &gt; op.id:
+            i += 1
+        self.order.insert(i, op.id)
+        self.chars[op.id] = op.ch
+
+    def text(self) -&gt; str:
+        return "".join(self.chars[i] for i in self.visible())
+
+
+def sync(replicas: list[Replica], rnd: random.Random) -&gt; None:
+    """Deliver every op to every replica in a random (but causal) order."""
+    for r in replicas:
+        todo = [op for other in replicas if other is not r for op in other.log]
+        rnd.shuffle(todo)
+        while todo:
+            op = next(o for o in todo if r.ready(o))
+            todo.remove(op)
+            r.apply(op)
+
+
+if __name__ == "__main__":
+    for trial in range(200):
+        rnd = random.Random(trial)
+        reps = [Replica(s) for s in (1, 2, 3)]
+        for r in reps:                         # same starting text everywhere
+            if r.site == 1:
+                for k, ch in enumerate("crdt"):
+                    r.insert(k, ch)
+        sync(reps, rnd)
+        for r in reps:
+            r.log.clear()
+        for _ in range(30):                    # offline, concurrent edits on all three replicas
+            r = rnd.choice(reps)
+            if r.visible() and rnd.random() &lt; 0.35:
+                r.delete(rnd.randrange(len(r.visible())))
+            else:
+                r.insert(rnd.randrange(len(r.visible()) + 1), rnd.choice("xyz"))
+        sync(reps, rnd)
+        assert len({r.text() for r in reps}) == 1, (trial, [r.text() for r in reps])
+    print("ok: 200 trials converged with no central server; e.g.", repr(reps[0].text()))</code></pre>
+</figure>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 27-33</span></p>
+  <ul>
+    <li><b>Why say this</b>The interviewer wants a reasoned choice, not "CRDTs are newer". Tie it to server vs offline-first requirements.</li>
+    <li><b>Draw now</b>Two columns, OT / CRDT, with "server orders" vs "ids make order irrelevant".</li>
+    <li><b>Seniority signal</b>Knowing that a central server removes most of OT's historical complexity (no TP2 needed: TP2 is the extra rule that transforming past two concurrent ops gives the same result in either order, which only peer-to-peer OT needs), and when CRDTs win.</li>
+    <li><b>Common mistake</b>Claiming OT doesn't need a server, or that CRDTs have no cost.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: document ownership and failover</h3>
+      <p>Exactly one session server must own a document. I keep <code>doc_id → server</code> in etcd with a <strong>lease</strong>: the owner renews it every few seconds. If the owner dies, the lease expires (about 10 seconds), another server takes it, loads the latest snapshot plus the op log after it, and clients reconnect and resend unacknowledged batches.</p>
+      <p>The dangerous case is a paused old owner that wakes up still believing it owns the document. The fence is the <strong>lease epoch</strong>: etcd gives each new owner a higher epoch, and every append is a conditional write that checks the document's epoch is still the writer's. The old owner's append fails, so it learns it lost ownership and drops its connections. On takeover, the new owner also rebuilds its dedupe map (the latest <code>client_seq</code> per author) from the log since the snapshot; the unique index on (doc_id, author_id, client_seq) backs it up. Combined with "append before ack", no acknowledged op is ever lost or duplicated.</p>
+      <p>Hot documents (a company all-hands doc with 2,000 viewers) are fine for ordering, since few people type, but fan-out is large. The session server sends each op once per gateway, not once per client, and gateways fan out to their own connections.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 33-36</span></p>
+  <ul>
+    <li><b>Why say this</b>Leases plus fencing is the standard, correct answer to "what if two servers think they own it?".</li>
+    <li><b>Draw now</b>Registry: doc_42 → server B (lease 10 s, epoch 7); each append checks epoch 7.</li>
+    <li><b>Seniority signal</b>Fan-out per gateway rather than per client for big audiences.</li>
+    <li><b>Common mistake</b>Using sticky sessions on the load balancer as the only ownership mechanism.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: offline edits and reconnect</h3>
+      <p>While disconnected, the client keeps applying edits locally and queues them with their base revision. On reconnect it fetches the ops it missed since its revision, transforms its queue past them, and resends with the same <code>client_seq</code> numbers, so anything the server already got is dropped as a duplicate. With OT this works well for minutes or hours of offline work; for days offline with heavy edits on both sides, intent can be surprising, which is exactly the case where a CRDT behaves better.</p>
+      <p>Version history comes from the same data: snapshots at revision points plus the op log let me rebuild any revision. After 30 days I compact raw ops, keeping snapshots at session boundaries, which is where users expect history entries anyway.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 36-38</span></p>
+  <ul>
+    <li><b>Why say this</b>Reconnect is where real bugs live; seq numbers and catch-up from a revision show you've thought about it.</li>
+    <li><b>Seniority signal</b>Admitting OT's weakness for long offline divergence and naming CRDTs as the fix.</li>
+    <li><b>Common mistake</b>Treating reconnect as "reload the document" and losing the offline edits.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>What breaks, worst first.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Session server dies</th><td>Its documents pause for a few seconds</td><td>Lease expiry, new owner loads snapshot + log, clients resend unacked batches by seq</td></tr>
+            <tr><th scope="row">Split brain: two owners</th><td>Divergent histories</td><td>The lease epoch, checked on every append, fences the stale owner; it stops on the first failed append</td></tr>
+            <tr><th scope="row">Op log store slow</th><td>Acks slow; typing still instant locally</td><td>Clients buffer; session server applies back-pressure; alert on append latency</td></tr>
+            <tr><th scope="row">Gateway restarts</th><td>Thousands of sockets drop</td><td>Reconnect with jitter; resume from last revision; no state lives on the gateway</td></tr>
+            <tr><th scope="row">Transform bug</th><td>Replicas silently diverge</td><td>Clients send a periodic checksum of their text at a revision; a mismatch forces a reload from the server; fuzz tests in CI</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs: <strong>a single owner per document</strong> gives a simple total order but makes that owner a per-document bottleneck and a brief outage on failover. <strong>OT over CRDT</strong> keeps payloads small and lets the server validate and authorise every op, at the cost of weaker offline behaviour. <strong>Append before ack</strong> adds a few milliseconds to remote visibility, never to local typing.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+  <ul>
+    <li><b>Why say this</b>The checksum row shows you plan for your own bugs, which is what experienced engineers do.</li>
+    <li><b>Seniority signal</b>Divergence detection, not just divergence prevention.</li>
+    <li><b>Common mistake</b>Assuming the algorithm is correct and having no way to notice when it isn't.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up: clients apply edits locally and send batches with a base revision over a WebSocket. Each document has one session server, found through a leased registry, which transforms late ops against the log, appends to an op log keyed by (doc_id, rev) before acking, and broadcasts in revision order. Snapshots every 1,000 ops keep loading fast; Kafka feeds history and search. I chose OT with a central server for a server-backed product, and I'd switch to a CRDT for offline-first or end-to-end encrypted use.</p>
+      <p>Next: rich-text attributes and tables in the transform functions, suggestion mode, and cross-region placement of document owners.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+  <ul>
+    <li><b>Why say this</b>End on the OT-vs-CRDT decision and its condition; that's the line they'll remember.</li>
+    <li><b>Common mistake</b>Leaving the OT/CRDT choice implicit.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why must the client wait for an ack before sending the next batch?</summary><div class="ans"><p>With one batch in flight, the server can transform it against the log alone, and the client only transforms incoming ops against that batch and its local buffer. That keeps the algorithm simple and correct; batching keystrokes every few hundred milliseconds hides the wait.</p></div></details>
+    <details><summary>How do cursors stay in the right place?</summary><div class="ans"><p>A cursor is a position, so it's transformed by every incoming op just like a pending insert. Remote cursors are sent as presence messages a few times a second and are transformed locally between updates; stale ones are simply replaced.</p></div></details>
+    <details><summary>How would you scale to 10,000 people viewing one document?</summary><div class="ans"><p>Ordering load is unchanged, since few people type. Fan-out is the issue: the session server sends each op once per gateway, and gateways fan out locally. For very large audiences, viewers can get batched updates every second instead of every op.</p></div></details>
+    <details><summary>What are tombstones and why do they matter in CRDTs?</summary><div class="ans"><p>A deleted character in a CRDT stays as an invisible marker, because later ops may refer to it by id. Long-lived documents accumulate them. Real CRDT libraries compact runs of characters into one entry and garbage-collect tombstones once all replicas have seen the delete.</p></div></details>
+    <details><summary>How do you enforce permissions on edits?</summary><div class="ans"><p>The gateway authenticates the socket and the session server checks the ACL when the document is opened and on every batch: viewers' ops are rejected. Server-side validation is easy with a central server, which is one more reason to prefer OT here.</p></div></details>
+    <details><summary>Could you use a database transaction per keystroke instead?</summary><div class="ans"><p>At 2 million batches a second, a transaction per keystroke on a shared row is far too slow and contended, and it still wouldn't solve intention: two inserts at the same position need a rule, not a lock. Ordering in memory on one owner plus an append-only log is cheaper and correct.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We lock the paragraph while someone types."</p><p class="yes">"Edits apply locally at once; one session server per document orders them, and OT rewrites concurrent ops so every copy converges."</p></li>
+    <li><p class="no">"CRDTs are better than OT."</p><p class="yes">"With a central server, OT is simple and lets the server validate every op; I'd pick a CRDT like Yjs for offline-first or end-to-end encrypted editing."</p></li>
+    <li><p class="no">"We save the document on every change."</p><p class="yes">"Ops are appended to a log keyed by (doc_id, rev) before the ack, with snapshots every 1,000 ops."</p></li>
+    <li><p class="no">"If the server crashes, users reconnect."</p><p class="yes">"A lease in etcd expires, a new owner loads snapshot plus log, clients resend unacked batches by sequence number, and a lease epoch checked on every append fences any stale owner."</p></li>
+    <li><p class="no">"We broadcast cursor positions with the edits."</p><p class="yes">"Presence is separate: unordered, unlogged, dropped if late, and transformed locally between updates."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Typing applies locally at once; batches go over a WebSocket with a base revision and a sequence number.</li>
+      <li>Each document has one session server, found through a leased registry, that orders ops and transforms late ones against the log.</li>
+      <li>Ops are appended to a (doc_id, rev) log before the ack, with snapshots every 1,000 ops; a lease epoch on each append fences a stale owner.</li>
+      <li>About 2 million batches a second overall, but only around 100 a second per document, so one owner per document is enough.</li>
+      <li>OT with a central server for this product; a CRDT such as RGA or Yjs when offline-first or peer-to-peer matters.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="proximity.html"><small>← Previous</small><span class="title">Design a nearby places service</span></a>
+  <a class="next" href="solid.html"><small>Next →</small><span class="title">SOLID principles</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

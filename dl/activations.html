@@ -1,0 +1,753 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Activation functions · Visual DL notes</title>
+<meta name="description" content="Sigmoid, tanh, ReLU and its cousins, and softmax: what each one does to a number, and how its slope lets the training signal through or blocks it.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+  .formula-map > li { min-width: 0; }   /* long formulas scroll inside their card on phones */
+  .control.is-off { opacity: 0.45; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="index.html" aria-current="page">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Deep learning &amp; generative AI</a></li>
+    <li aria-current="page">Activation functions</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Deep learning · Topic 2 of 17 · Neural network basics</p>
+  <h1>Activation functions</h1>
+  <p class="big-idea">The activation is the bend after every weighted sum. Its shape matters, but <em>its slope matters more</em>: the slope decides whether the training signal flows back through the layer or gets stuck.</p>
+  <div class="hero-meta"><span>About 15 minutes</span><span>Needs: what a neuron computes (previous topic); what a slope is</span></div>
+</header>
+
+<!-- ============ 01 ============ -->
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Think of each layer as a tap on a long pipe. During training, a correction signal flows backwards through every tap. A tap that is wide open (slope 1) lets the signal through untouched. A tap that is nearly closed (slope near 0) lets almost nothing through. Put ten half-closed taps in a row and only a trickle reaches the start of the pipe.</p>
+  </div>
+  <p>After a neuron adds up its weighted inputs into <i>z</i>, it passes <i>z</i> through an <span class="t">activation function</span>. This adds the bend (the <span class="t">non-linearity</span>) without which a deep network collapses into a single straight-line model.</p>
+  <ul>
+    <li>The <strong>tap's opening</strong> is the activation's <span class="t">derivative</span> (slope). Backpropagation multiplies the signal by it at every layer.</li>
+    <li>A <strong>nearly closed tap</strong> is <span class="t">saturation</span>: the function has gone flat, so its slope is close to 0 and the neuron stops learning.</li>
+    <li>A trickle after many taps is the <span class="t">vanishing gradient</span> problem: early layers barely learn.</li>
+    <li>A <strong>tap stuck shut</strong> is a <span class="t">dying ReLU</span>: a neuron whose slope is 0 for every input, forever.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Pick an activation and slide the input along it</h3>
+    <p>The solid blue curve is the function <i>a</i>(<i>z</i>). The dashed violet curve is its slope <i>a</i>′(<i>z</i>). Drag the orange point (or use the arrow keys) to choose the input <i>z</i>.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="Plot of the chosen activation function and its derivative, with a draggable input point."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">function a(z)</span></li>
+    <li class="c-violet"><span class="swatch dash"></span><span class="c-muted">slope a′(z)</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">your input z</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v1-f-label">Function</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-f-label">
+        <input type="radio" name="v1-f" id="v1-f-sig" value="sigmoid" checked><label for="v1-f-sig">Sigmoid</label>
+        <input type="radio" name="v1-f" id="v1-f-tanh" value="tanh"><label for="v1-f-tanh">Tanh</label>
+        <input type="radio" name="v1-f" id="v1-f-relu" value="relu"><label for="v1-f-relu">ReLU</label>
+        <input type="radio" name="v1-f" id="v1-f-leaky" value="leaky"><label for="v1-f-leaky">Leaky ReLU</label>
+        <input type="radio" name="v1-f" id="v1-f-elu" value="elu"><label for="v1-f-elu">ELU</label>
+        <input type="radio" name="v1-f" id="v1-f-gelu" value="gelu"><label for="v1-f-gelu">GELU</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v1-z">Input <span class="m"><i>z</i></span></label>
+      <input type="range" id="v1-z" min="-6" max="6" step="0.1" value="2">
+      <output id="v1-z-out" for="v1-z"></output>
+    </div>
+    <div class="control grow" id="v1-alpha-wrap">
+      <label for="v1-alpha">Negative-side setting <span class="m"><i>α</i></span></label>
+      <input type="range" id="v1-alpha" min="0" max="1.5" step="0.01" value="0.01">
+      <output id="v1-alpha-out" for="v1-alpha"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Output a(z)</span><span class="v" id="v1-a">0</span></div>
+    <div class="readout accent"><span class="k">Slope a′(z)</span><span class="v" id="v1-d">0</span></div>
+    <div class="readout"><span class="k">Signal after 10 such layers (a′)¹⁰</span><span class="v" id="v1-d10">0</span></div>
+    <div class="readout"><span class="k">Output range</span><span class="v" id="v1-range">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Sigmoid's best case.</strong> Sigmoid at <span class="m"><i>z</i> = 0</span>. Guess first: what is the steepest a sigmoid ever gets? Now read the slope: only 0.25. Even so, ten layers shrink the signal to about 9.5 × 10<sup>−7</sup>.</span><button class="btn small" type="button" data-try="sig0">Set it up</button></li>
+    <li><span><strong>Saturation.</strong> Sigmoid at <span class="m"><i>z</i> = 5</span>. The output is 0.993, almost flat. The slope is about 0.0066: the tap is nearly shut.</span><button class="btn small" type="button" data-try="sig5">Set it up</button></li>
+    <li><span><strong>Tanh is better, not cured.</strong> Tanh at <span class="m"><i>z</i> = 0</span> has slope 1. At <span class="m"><i>z</i> = 2</span> it is already down to about 0.071.</span><button class="btn small" type="button" data-try="tanh2">Set it up</button></li>
+    <li><span><strong>ReLU's open tap.</strong> ReLU at <span class="m"><i>z</i> = 2</span>: slope exactly 1, and 1<sup>10</sup> = 1. No vanishing on the active side. Now drag to <span class="m"><i>z</i> = −2</span>: slope 0. That is how a neuron dies.</span><button class="btn small" type="button" data-try="relu">Set it up</button></li>
+    <li><span><strong>Keep a trickle.</strong> Leaky ReLU at <span class="m"><i>z</i> = −2</span> with <span class="m"><i>α</i> = 0.01</span> outputs −0.02 and keeps slope 0.01. Raise <i>α</i> to see the leak.</span><button class="btn small" type="button" data-try="leaky">Set it up</button></li>
+    <li><span><strong>Smooth negative side.</strong> ELU with <span class="m"><i>α</i> = 1</span> at <span class="m"><i>z</i> = −2</span> outputs about −0.865 and never goes below −1.</span><button class="btn small" type="button" data-try="elu">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Formulas used:</strong> sigmoid 1/(1 + e<sup>−z</sup>); tanh; ReLU max(0, z); Leaky ReLU z or αz; ELU z or α(e<sup>z</sup> − 1); GELU z·Φ(z), where Φ is the standard normal cumulative probability. The "10 layers" readout multiplies only the activation slopes, ignoring the weights, to show the effect of the shape alone.</figcaption>
+</figure>
+
+<!-- ============ 02 ============ -->
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Sigmoid squashes into (0, 1).</strong> Handy for a probability on a yes/no output. But its slope peaks at 0.25, it goes flat for large |<i>z</i>|, and its outputs are always positive. Outputs that are not <span class="t">zero-centred</span> make the weight updates zig-zag. Here is why. If every input to the next neuron is positive, all of its weights get gradients with the same sign. They must all go up together or all go down together. Reaching a mix (some up, some down) then takes a zig-zag path.</li>
+    <li><strong>Tanh squashes into (−1, 1).</strong> It is zero-centred and its slope peaks at 1. It still saturates for large |<i>z</i>|, so deep tanh networks still suffer vanishing gradients. It is the usual squash inside RNN and LSTM cells.</li>
+    <li><strong>ReLU cuts negatives to 0.</strong> For positive inputs the slope is exactly 1, so the signal passes back unchanged. It is also very cheap. It became popular with AlexNet in 2012 and is now the default in hidden layers.</li>
+    <li><strong>ReLU's weak spot.</strong> If a neuron's input is negative for every example, its slope is always 0. It gets no gradient and can never recover: a dead neuron.</li>
+    <li><strong>The fixes give the negative side a small slope.</strong> Leaky ReLU, PReLU and ELU keep a trickle of gradient alive below zero.</li>
+  </ol>
+  <h3>The ReLU family</h3>
+  <p>You will meet these names in papers and code. For the last three (ReLU6, Maxout, GELU), the shape is all you need on a first read.</p>
+  <ul>
+    <li><span class="t">Leaky ReLU</span>: <i>z</i> for <i>z</i> &gt; 0, else 0.01<i>z</i>. So <i>z</i> = −2 gives −0.02.</li>
+    <li><span class="t">PReLU</span> (Parametric ReLU): the same, but the negative slope <i>α</i> is <strong>learned</strong>.</li>
+    <li><span class="t">ELU</span>: <i>z</i> for <i>z</i> ≥ 0, else <i>α</i>(e<sup><i>z</i></sup> − 1). Smooth, and its negative outputs push the average activation toward 0. With <i>α</i> = 1, <i>z</i> = −2 gives e<sup>−2</sup> − 1 ≈ −0.865. It never goes below −<i>α</i>.</li>
+    <li><span class="t">ReLU6</span>: min(max(0, <i>z</i>), 6). A ReLU capped at 6, used in MobileNet because it behaves well at low numeric precision.</li>
+    <li><span class="t">Maxout</span>: the largest of <i>k</i> linear functions, <span class="m"><i>h</i> = max<sub><i>j</i></sub>(<i>w</i><sub><i>j</i></sub><sup>T</sup><i>x</i> + <i>b</i><sub><i>j</i></sub>)</span>. It learns its own piecewise-linear shape (ReLU and Leaky ReLU are special cases) but costs <i>k</i> times the parameters.</li>
+    <li><span class="t">GELU</span>: <i>z</i> times the chance that a standard normal number is below <i>z</i>. A smooth ReLU look-alike with a small dip (lowest value about −0.17). It is common in Transformers.</li>
+  </ul>
+</section>
+
+<!-- ============ 03 SOFTMAX ============ -->
+<section class="story" aria-labelledby="s-soft">
+  <h2 id="s-soft"><span class="num">03</span>Softmax: scores into probabilities</h2>
+  <p>The last layer of a classifier gives one raw score per class. These scores are called <span class="t">logits</span>. They can be any numbers, even negative. <span class="t">Softmax</span> turns them into probabilities: all positive, adding up to 1, with bigger scores getting bigger shares.</p>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Three friends bid for slices of one pizza. Each bid is first made positive by "exponentiating" it, which also makes big bids much bigger. Then the pizza is shared in proportion. Everyone gets a slice, but the top bidder gets most of it.</p>
+  </div>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Drag the logits and watch the pizza get shared</h3>
+    <p>Left: the three raw scores (drag each bar up or down). Right: the probabilities softmax gives them.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Bar chart of three logits on the left and their softmax probabilities on the right."></svg>
+  </div>
+  <div class="controls">
+    <div class="btn-row">
+      <button class="btn" type="button" id="v2-up">Add 1 to every logit</button>
+      <button class="btn" type="button" id="v2-down">Subtract 1 from every logit</button>
+      <button class="btn" type="button" id="v2-reset">Reset to [2, 1, 0]</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">e<sup>z</sup> for cat, dog, bird</span><span class="v" id="v2-e">0</span></div>
+    <div class="readout"><span class="k">Sum</span><span class="v" id="v2-s">0</span></div>
+    <div class="readout accent"><span class="k">Probabilities</span><span class="v" id="v2-p">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>The worked example.</strong> Logits [2, 1, 0] give e<sup>z</sup> = [7.389, 2.718, 1], sum 11.107, probabilities [0.665, 0.245, 0.090].</span><button class="btn small" type="button" data-try2="base">Set it up</button></li>
+    <li><span><strong>Shift everything.</strong> Predict first: if you add 1 to every logit, do the probabilities change? Press "Add 1 to every logit" a few times. The raw scores move, but the probabilities stay the same, because only the differences between logits matter.</span><button class="btn small" type="button" data-try2="shift">Set it up</button></li>
+    <li><span><strong>One big winner.</strong> Logits [8, 1, 0]. Predict first: does bird get exactly 0? Press it. Cat takes about 0.999 of the pizza (0.9988 to four places), yet dog keeps about 0.00091 and bird about 0.00034. A slice is never exactly zero.</span><button class="btn small" type="button" data-try2="big">Set it up</button></li>
+    <li><span><strong>A tie.</strong> Make all three equal. Each class gets exactly 1/3.</span><button class="btn small" type="button" data-try2="tie">Set it up</button></li>
+  </ul>
+  <figcaption>Softmax is used only on the output layer of a multi-class classifier. For two classes, a single sigmoid output does the same job.</figcaption>
+</figure>
+
+<!-- ============ 04 TABLE ============ -->
+<section class="story" aria-labelledby="s-table">
+  <h2 id="s-table"><span class="num">04</span>Side by side</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Activation</th><th>Range</th><th class="num">Max slope</th><th>Main issue</th><th>Typical use</th></tr></thead>
+      <tbody>
+        <tr><td>Sigmoid</td><td>(0, 1)</td><td class="num">0.25</td><td>vanishing, saturates</td><td>binary output</td></tr>
+        <tr><td>Tanh</td><td>(−1, 1)</td><td class="num">1</td><td>saturates</td><td>RNN / LSTM cells</td></tr>
+        <tr><td>ReLU</td><td>[0, ∞)</td><td class="num">1</td><td>dying neurons</td><td>default hidden layers</td></tr>
+        <tr><td>Leaky ReLU / PReLU</td><td>(−∞, ∞)</td><td class="num">1</td><td>—</td><td>fix dying ReLU</td></tr>
+        <tr><td>ELU</td><td>(−α, ∞)</td><td class="num">1</td><td>slightly costlier (needs e<sup>z</sup>)</td><td>fix dying ReLU, mean near 0</td></tr>
+        <tr><td>Softmax</td><td>(0, 1), sums to 1</td><td class="num">—</td><td>—</td><td>multi-class output</td></tr>
+      </tbody>
+      <caption>"Max slope" is the largest value of the derivative. It caps how much of the training signal can pass through one layer.</caption>
+    </table>
+  </div>
+</section>
+
+<!-- ============ 05 KEY TERMS ============ -->
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">05</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Activation function</dt><dd>The non-linear function applied after each weighted sum.</dd></div>
+    <div><dt>Non-linearity</dt><dd>A bend; without it, stacked layers collapse into one linear layer.</dd></div>
+    <div><dt>Derivative / slope</dt><dd>How much the output changes per small change of input. Backprop multiplies by it at every layer.</dd></div>
+    <div><dt>Sigmoid (σ)</dt><dd>1/(1 + e<sup>−z</sup>): squashes into (0, 1). Slope at most 0.25.</dd></div>
+    <div><dt>Tanh</dt><dd>Squashes into (−1, 1), zero-centred, slope at most 1.</dd></div>
+    <div><dt>Saturation</dt><dd>The flat ends of sigmoid or tanh, where the slope is almost 0.</dd></div>
+    <div><dt>Vanishing gradient</dt><dd>The training signal shrinks as it is multiplied by many small slopes.</dd></div>
+    <div><dt>Zero-centred</dt><dd>Outputs average around 0 (tanh) instead of always positive (sigmoid).</dd></div>
+    <div><dt>ReLU</dt><dd>max(0, <i>z</i>). Slope 1 for positive inputs, 0 for negative.</dd></div>
+    <div><dt>Dying ReLU</dt><dd>A ReLU neuron whose input is always negative, so it never gets gradient again.</dd></div>
+    <div><dt>Leaky ReLU</dt><dd>Like ReLU but 0.01<i>z</i> for negative inputs.</dd></div>
+    <div><dt>PReLU</dt><dd>Leaky ReLU whose negative slope <i>α</i> is learned.</dd></div>
+    <div><dt>ELU</dt><dd><i>α</i>(e<sup><i>z</i></sup> − 1) for negative inputs: smooth, mean closer to 0.</dd></div>
+    <div><dt>ReLU6</dt><dd>ReLU capped at 6; good at low precision (MobileNet).</dd></div>
+    <div><dt>Maxout</dt><dd>The max of <i>k</i> linear functions; learns its own shape, <i>k</i>× the parameters.</dd></div>
+    <div><dt>GELU</dt><dd><i>z</i>·Φ(<i>z</i>): a smooth ReLU look-alike, common in Transformers.</dd></div>
+    <div><dt>Logits</dt><dd>The raw class scores before softmax.</dd></div>
+    <div><dt>Softmax</dt><dd>Turns logits into positive probabilities that sum to 1.</dd></div>
+  </dl>
+</section>
+
+<!-- ============ 06 MATHS ============ -->
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">06</span>The maths, gently</h2>
+  <h3>Sigmoid and its slope</h3>
+  <div class="math">σ(<i>z</i>) = 1 / (1 + e<sup>−<i>z</i></sup>)&nbsp;&nbsp;&nbsp; σ′(<i>z</i>) = σ(<i>z</i>) · (1 − σ(<i>z</i>))</div>
+  <dl class="where">
+    <div><dt><i>z</i></dt><dd>the neuron's weighted sum (the input to the activation)</dd></div>
+    <div><dt>e</dt><dd>Euler's number, about 2.718</dd></div>
+    <div><dt>σ′</dt><dd>the derivative (slope) of σ</dd></div>
+  </dl>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th class="num"><i>z</i></th><th class="num">σ(<i>z</i>)</th><th class="num">σ′(<i>z</i>) = σ(1 − σ)</th></tr></thead>
+      <tbody>
+        <tr><td class="num">0</td><td class="num">0.5</td><td class="num">0.5 × 0.5 = 0.25</td></tr>
+        <tr><td class="num">2</td><td class="num">0.881</td><td class="num">0.881 × 0.119 = 0.105</td></tr>
+        <tr><td class="num">5</td><td class="num">0.993</td><td class="num">≈ 0.0066 (saturated)</td></tr>
+      </tbody>
+      <caption>The slope is largest at the middle and collapses at the ends.</caption>
+    </table>
+  </div>
+
+  <h3>Tanh</h3>
+  <div class="math">tanh(<i>z</i>) = (e<sup><i>z</i></sup> − e<sup>−<i>z</i></sup>) / (e<sup><i>z</i></sup> + e<sup>−<i>z</i></sup>) = 2σ(2<i>z</i>) − 1&nbsp;&nbsp;&nbsp; tanh′(<i>z</i>) = 1 − tanh<sup>2</sup>(<i>z</i>)</div>
+  <dl class="where">
+    <div><dt>tanh<sup>2</sup>(<i>z</i>)</dt><dd>tanh(<i>z</i>) multiplied by itself</dd></div>
+    <div><dt>2σ(2<i>z</i>) − 1</dt><dd>tanh is a stretched and shifted sigmoid</dd></div>
+  </dl>
+  <p>Example: tanh(2) ≈ 0.964, so tanh′(2) = 1 − 0.964<sup>2</sup> ≈ 0.071.</p>
+
+  <h3>ReLU</h3>
+  <div class="math">ReLU(<i>z</i>) = max(0, <i>z</i>)&nbsp;&nbsp;&nbsp; ReLU′(<i>z</i>) = 1 if <i>z</i> &gt; 0, else 0</div>
+  <dl class="where">
+    <div><dt>max(0, <i>z</i>)</dt><dd>the larger of 0 and <i>z</i>: negatives become 0, positives pass unchanged</dd></div>
+  </dl>
+
+  <h3>Softmax</h3>
+  <div class="math">softmax(<i>z</i>)<sub><i>k</i></sub> = e<sup><i>z</i><sub><i>k</i></sub></sup> / Σ<sub><i>j</i></sub> e<sup><i>z</i><sub><i>j</i></sub></sup></div>
+  <dl class="where">
+    <div><dt><i>z</i></dt><dd>the list of logits, one per class</dd></div>
+    <div><dt><i>k</i></dt><dd>the class whose probability we want</dd></div>
+    <div><dt>Σ<sub><i>j</i></sub></dt><dd>add over all classes <i>j</i></dd></div>
+  </dl>
+  <p>Worked example: <i>z</i> = [2, 1, 0]. e<sup>2</sup> = 7.389, e<sup>1</sup> = 2.718, e<sup>0</sup> = 1, sum 11.107. Softmax = [7.389/11.107, 2.718/11.107, 1/11.107] = [0.665, 0.245, 0.090].</p>
+  <p>Adding the same constant <i>c</i> to every logit multiplies the top and the bottom by e<sup><i>c</i></sup>, which cancels. So only the <em>differences</em> between logits matter.</p>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>Sigmoid's maximum slope is 0.25, not 1. Ten sigmoid layers multiply the signal by at most 0.25<sup>10</sup> ≈ 9.5 × 10<sup>−7</sup>. And ReLU's slope is exactly 0 for negative inputs: it fixes vanishing only on the active side.</p>
+  </div>
+</section>
+
+<!-- ============ 07 REMEMBER ============ -->
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">07</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>The slope of the activation is what backprop multiplies by at every layer.</li>
+      <li>Sigmoid: range (0, 1), slope at most 0.25, saturates. Tanh: range (−1, 1), slope at most 1, still saturates.</li>
+      <li>ReLU: slope 1 for positive inputs, so no vanishing there. It is the default for hidden layers. Risk: dying neurons.</li>
+      <li>Leaky ReLU, PReLU and ELU give negatives a small slope to keep neurons alive.</li>
+      <li>Softmax turns logits into probabilities that sum to 1. Adding a constant to all logits changes nothing.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ 08 GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">08</span>Go deeper</h2>
+  <p>The slope and softmax calculations done slowly, every formula in one place, and the traps people fall into.</p>
+
+  <!-- 1. Worked examples -->
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" id="ws1" role="group" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: how much gradient each activation lets through</h4>
+      <p>Backprop multiplies the gradient by the activation's slope at every layer. For now take that on trust: going backwards, each layer multiplies the error signal by its activation's slope, and the Backprop page shows why (the chain rule). We read that slope for sigmoid, tanh and ReLU at a few inputs <i>z</i>.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="The slopes of three activations plotted against z: the sigmoid slope is a low hump peaking at 0.25, the tanh slope a taller hump peaking at 1, and the ReLU slope a step from 0 to 1. A dot marks the slope being read in the current step."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Why σ′ = σ(1 − σ): σ = (1 + e<sup>−<i>z</i></sup>)<sup>−1</sup>, so σ′ = e<sup>−<i>z</i></sup> / (1 + e<sup>−<i>z</i></sup>)<sup>2</sup> = [1 / (1 + e<sup>−<i>z</i></sup>)] × [e<sup>−<i>z</i></sup> / (1 + e<sup>−<i>z</i></sup>)] = σ × (1 − σ).</div>
+          <p class="step-why">The slope is a product of two numbers that add to 1 (σ and 1 − σ). Such a product is largest when both are 0.5, so the slope can never beat 0.5 × 0.5 = 0.25.</p></li>
+        <li><div class="step-work">Sigmoid at <i>z</i> = 0: σ(0) = 1 / (1 + e<sup>0</sup>) = 0.5, so σ′(0) = 0.5 × (1 − 0.5) = 0.25.</div>
+          <p class="step-why">This is the sigmoid's best case: the middle of the S, where it is steepest. Even here, it passes on only a quarter of the gradient.</p></li>
+        <li><div class="step-work">Sigmoid at <i>z</i> = 2: σ(2) ≈ 0.881, σ′(2) = 0.881 × 0.119 ≈ 0.105.</div>
+          <p class="step-why">Two units from the middle, the curve is already flattening. The slope has fallen to about a tenth.</p></li>
+        <li><div class="step-work">Sigmoid at <i>z</i> = 5: σ(5) ≈ 0.993, σ′(5) ≈ 0.993 × 0.007 ≈ 0.0066.</div>
+          <p class="step-why">The neuron is saturated: its output is stuck near 1 and almost no gradient gets through. It has nearly stopped learning.</p></li>
+        <li><div class="step-work">Tanh at <i>z</i> = 2: tanh(2) ≈ 0.964, tanh′(2) = 1 − (tanh 2)<sup>2</sup> = 1 − 0.964<sup>2</sup> ≈ 1 − 0.929 = 0.071.</div>
+          <p class="step-why">Tanh peaks at slope 1 (at <i>z</i> = 0), four times better than sigmoid. But it saturates too: at <i>z</i> = 2 the slope is already small.</p></li>
+        <li><div class="step-work">ReLU at <i>z</i> = 2: ReLU′(2) = 1. At <i>z</i> = −2: ReLU′(−2) = 0.</div>
+          <p class="step-why">On the positive side ReLU passes the gradient back untouched, however big <i>z</i> is. On the negative side it blocks it completely.</p></li>
+        <li><div class="step-work">Ten layers at the best case: sigmoid 0.25<sup>10</sup> ≈ 9.5 × 10<sup>−7</sup>; active ReLU 1<sup>10</sup> = 1.</div>
+          <p class="step-why">Slopes multiply layer by layer. Ten sigmoids shrink the gradient about a million times even in the best case. That is the vanishing gradient, and why ReLU is the default in hidden layers.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" id="ws2" role="group" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: softmax by hand</h4>
+      <p>Three classes with logits <span class="m"><i>z</i> = [2, 1, 0]</span>. Turn them into probabilities with <span class="m">softmax(<i>z</i>)<sub><i>k</i></sub> = e<sup><i>z</i><sub><i>k</i></sub></sup> / Σ<sub><i>j</i></sub> e<sup><i>z</i><sub><i>j</i></sub></sup></span>.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="Three bars, one per class, showing the numbers at the current step: first the logits, then their exponentials, then the probabilities."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Logits <i>z</i> = [2, 1, 0].</div>
+          <p class="step-why">Raw scores from the last layer. They can be any size or sign, and they do not add up to anything in particular.</p></li>
+        <li><div class="step-work">Exponentiate: e<sup>2</sup> ≈ 7.389, e<sup>1</sup> ≈ 2.718, e<sup>0</sup> = 1.</div>
+          <p class="step-why">e<sup><i>z</i></sup> makes every score positive and stretches the gaps: a lead of 1 in logits becomes a factor of about 2.718.</p></li>
+        <li><div class="step-work">Add them up: 7.389 + 2.718 + 1 = 11.107.</div>
+          <p class="step-why">This total is the bottom of the fraction, the same for every class.</p></li>
+        <li><div class="step-work">Divide: [7.389/11.107, 2.718/11.107, 1/11.107] ≈ [0.665, 0.245, 0.090].</div>
+          <p class="step-why">Each share of the total is a probability. The top class gets most, but every class keeps some.</p></li>
+        <li><div class="step-work">Check: 0.665 + 0.245 + 0.090 = 1.000.</div>
+          <p class="step-why">Softmax always gives positive numbers that add up to 1, so they can be read as probabilities.</p></li>
+        <li><div class="step-work">Add 10 to every logit: [12, 11, 10] → e<sup>12</sup> ≈ 162,755, e<sup>11</sup> ≈ 59,874, e<sup>10</sup> ≈ 22,026 → again [0.665, 0.245, 0.090].</div>
+          <p class="step-why">Every exponential got multiplied by e<sup>10</sup>, top and bottom alike, so it cancelled. Only the differences between logits matter.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <!-- 2. Formula map -->
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Sigmoid</h4>
+      <div class="math">σ(<i>z</i>) = 1 / (1 + e<sup>−<i>z</i></sup>),&nbsp; σ′(<i>z</i>) = σ(<i>z</i>)(1 − σ(<i>z</i>))</div>
+      <dl class="where">
+        <div><dt><i>z</i></dt><dd>the neuron's weighted sum</dd></div>
+        <div><dt>e</dt><dd>Euler's number, about 2.718</dd></div>
+        <div><dt>σ′</dt><dd>slope of σ, at most 0.25 (at <i>z</i> = 0)</dd></div>
+      </dl>
+      <p class="use-when">you need one probability for a yes/no output layer.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Tanh</h4>
+      <div class="math">tanh(<i>z</i>) = (e<sup><i>z</i></sup> − e<sup>−<i>z</i></sup>) / (e<sup><i>z</i></sup> + e<sup>−<i>z</i></sup>) = 2σ(2<i>z</i>) − 1<span class="eq-note">tanh′(<i>z</i>) = 1 − tanh<sup>2</sup>(<i>z</i>), at most 1</span></div>
+      <dl class="where">
+        <div><dt>tanh<sup>2</sup>(<i>z</i>)</dt><dd>tanh(<i>z</i>) times itself</dd></div>
+        <div><dt>2σ(2<i>z</i>) − 1</dt><dd>a stretched, shifted sigmoid</dd></div>
+      </dl>
+      <p class="use-when">you want a zero-centred squash into (−1, 1), as inside RNN and LSTM cells.</p>
+    </li>
+    <li class="formula-card">
+      <h4>ReLU</h4>
+      <div class="math">ReLU(<i>z</i>) = max(0, <i>z</i>),&nbsp; ReLU′(<i>z</i>) = 1 if <i>z</i> &gt; 0, else 0</div>
+      <dl class="where">
+        <div><dt>max(0, <i>z</i>)</dt><dd>negatives become 0, positives pass unchanged</dd></div>
+      </dl>
+      <p class="use-when">you pick an activation for hidden layers: the default.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Leaky ReLU and PReLU</h4>
+      <div class="math"><i>z</i> if <i>z</i> &gt; 0, else <i>αz</i><span class="eq-note">Leaky: <i>α</i> = 0.01, so <i>z</i> = −2 gives −0.02. PReLU: <i>α</i> is learned</span></div>
+      <dl class="where">
+        <div><dt><i>α</i></dt><dd>small slope on the negative side</dd></div>
+      </dl>
+      <p class="use-when">too many ReLU neurons are dying and you want a trickle of gradient below zero.</p>
+    </li>
+    <li class="formula-card">
+      <h4>ELU</h4>
+      <div class="math"><i>z</i> if <i>z</i> ≥ 0, else <i>α</i>(e<sup><i>z</i></sup> − 1)<span class="eq-note"><i>α</i> = 1, <i>z</i> = −2: e<sup>−2</sup> − 1 ≈ −0.865; never below −<i>α</i></span></div>
+      <dl class="where">
+        <div><dt><i>α</i></dt><dd>how deep the negative side can go</dd></div>
+      </dl>
+      <p class="use-when">you want a smooth ReLU whose average output sits nearer 0.</p>
+    </li>
+    <li class="formula-card">
+      <h4>ReLU6, Maxout, GELU</h4>
+      <div class="math left">ReLU6(<i>z</i>) = min(max(0, <i>z</i>), 6)<br><i>h</i> = max<sub><i>j</i></sub>(<i>w</i><sub><i>j</i></sub><sup>T</sup><i>x</i> + <i>b</i><sub><i>j</i></sub>)<br>GELU(<i>z</i>) = <i>z</i> × P(standard normal &lt; <i>z</i>)</div>
+      <dl class="where">
+        <div><dt>6</dt><dd>the cap on ReLU6 (MobileNet, low precision)</dd></div>
+        <div><dt><i>j</i></dt><dd>which of the <i>k</i> linear pieces in Maxout</dd></div>
+        <div><dt>P(…)</dt><dd>chance; GELU's lowest value is about −0.17</dd></div>
+      </dl>
+      <p class="use-when">you read a paper or code that uses them: ReLU6 in mobile nets, GELU in Transformers.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Softmax</h4>
+      <div class="math">softmax(<i>z</i>)<sub><i>k</i></sub> = e<sup><i>z</i><sub><i>k</i></sub></sup> / Σ<sub><i>j</i></sub> e<sup><i>z</i><sub><i>j</i></sub></sup><span class="eq-note">[2, 1, 0] → [0.665, 0.245, 0.090]</span></div>
+      <dl class="where">
+        <div><dt><i>z</i></dt><dd>logits, one per class</dd></div>
+        <div><dt><i>k</i></dt><dd>the class whose probability you want</dd></div>
+        <div><dt>Σ<sub><i>j</i></sub></dt><dd>add over all classes</dd></div>
+      </dl>
+      <p class="use-when">the output must pick one of several classes.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Slopes multiply through layers</h4>
+      <div class="math">gradient factor ≈ <i>a</i>′(<i>z</i><sub>1</sub>) × <i>a</i>′(<i>z</i><sub>2</sub>) × … × <i>a</i>′(<i>z</i><sub><i>L</i></sub>)<span class="eq-note">10 sigmoids, best case: 0.25<sup>10</sup> ≈ 9.5 × 10<sup>−7</sup></span></div>
+      <dl class="where">
+        <div><dt><i>a</i>′(<i>z</i><sub><i>l</i></sub>)</dt><dd>activation slope at layer <i>l</i></dd></div>
+        <div><dt><i>L</i></dt><dd>number of layers</dd></div>
+      </dl>
+      <p class="use-when">you want to judge whether an activation will make gradients vanish in a deep net.</p>
+    </li>
+  </ul>
+
+  <!-- 3. Common mistakes -->
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Sigmoid's slope can reach 1"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>The sigmoid is steep in the middle, so its slope there is about 1.</p></div>
+        <div class="mistake-right"><p>Its slope is at most 0.25, at <i>z</i> = 0. Tanh's slope peaks at 1. That factor of four, raised to the number of layers, is huge.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Slope of sigmoid, a low hump peaking at 0.25, drawn next to the slope of tanh, a hump peaking at 1."></svg>
+        <figcaption>Sigmoid's slope (blue) tops out at 0.25; tanh's (violet) at 1.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"ReLU fixed vanishing gradients for good"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>ReLU's slope is 1, so gradients never vanish.</p></div>
+        <div class="mistake-right"><p>Only for positive inputs. For negative inputs the slope is exactly 0. A neuron whose input is always negative gets no gradient and dies. Leaky ReLU, PReLU and ELU fix this.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Tanh is zero-centred, so it does not saturate"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Tanh fixes all of sigmoid's problems.</p></div>
+        <div class="mistake-right"><p>Zero-centring fixes the zig-zag updates, not the flat ends. tanh′(2) ≈ 0.071 and it keeps falling toward 0 for larger |<i>z</i>|.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Bigger logits everywhere make the model more confident"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>[12, 11, 10] is a more confident prediction than [2, 1, 0].</p></div>
+        <div class="mistake-right"><p>Both give [0.665, 0.245, 0.090]: adding a constant to every logit changes nothing. Only the gaps matter. Doubling the gaps, [4, 2, 0], does sharpen it: ≈ [0.867, 0.117, 0.016].</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Use sigmoid everywhere: it gives nice probabilities"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Put a sigmoid after every hidden layer of a deep network.</p></div>
+        <div class="mistake-right"><p>Keep sigmoid for a yes/no output and softmax for a many-class output. Use ReLU (or a variant) in hidden layers so gradients survive the trip back.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <!-- 4. Where this leads -->
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="loss-functions.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Loss functions</span><span class="lead-why">Softmax pairs with cross-entropy: together their gradient is simply ŷ − y.</span></a></li>
+    <li><a class="lead-card" href="backprop.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Backpropagation &amp; vanishing gradients</span><span class="lead-why">Where the slope products of Example 1 come from, and how initialisation keeps them near 1.</span></a></li>
+    <li><a class="lead-card" href="neuron-mlp.html"><span class="lead-kicker">Look back</span><span class="lead-title">Neurons, perceptron &amp; MLP</span><span class="lead-why">Why a network needs a non-linear activation at all: linear layers collapse into one.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="neuron-mlp.html"><small>← Previous</small><span class="title">Neurons, perceptron &amp; MLP</span></a>
+  <a class="next" href="loss-functions.html"><small>Next →</small><span class="title">Loss functions</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* standard normal CDF via an erf approximation (max error about 1.5e-7) */
+  function erf(x) {
+    var t = 1 / (1 + 0.3275911 * Math.abs(x));
+    var y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
+    return x >= 0 ? y : -y;
+  }
+  function Phi(z) { return 0.5 * (1 + erf(z / Math.SQRT2)); }
+
+  var s1 = { f: 'sigmoid', z: 2, alpha: 0.01 };
+  var F = {
+    sigmoid: { a: V.sigmoid, d: function (z) { var s = V.sigmoid(z); return s * (1 - s); }, range: '(0, 1)', alpha: false },
+    tanh: { a: Math.tanh, d: function (z) { var t = Math.tanh(z); return 1 - t * t; }, range: '(−1, 1)', alpha: false },
+    relu: { a: function (z) { return Math.max(0, z); }, d: function (z) { return z > 0 ? 1 : 0; }, range: '[0, ∞)', alpha: false },
+    leaky: { a: function (z) { return z > 0 ? z : s1.alpha * z; }, d: function (z) { return z > 0 ? 1 : s1.alpha; }, range: '(−∞, ∞)', alpha: 0.01 },
+    elu: { a: function (z) { return z >= 0 ? z : s1.alpha * (Math.exp(z) - 1); }, d: function (z) { return z >= 0 ? 1 : s1.alpha * Math.exp(z); }, range: '(−α, ∞)', alpha: 1 },
+    gelu: { a: function (z) { return z * Phi(z); }, d: function (z) { return Phi(z) + z * V.normalPdf(z, 0, 1); }, range: '[−0.17, ∞)', alpha: false }
+  };
+
+  var svg1 = V.$('#v1-svg');
+  var P1 = V.plot(svg1, { w: 640, h: 340, m: { t: 16, r: 16, b: 36, l: 44 }, x: [-6, 6], y: [-1.25, 2.5] });
+  V.axes(P1.layer('axes', true), P1.xs, P1.ys, { xTicks: 12, yTicks: 6, xLabel: 'input z', yLabel: 'a(z) and a′(z)', origin: true });
+  var dEl = V.svg('path', { 'class': 'curve s-violet dashed' }, P1.layer('d'));
+  var aEl = V.svg('path', { 'class': 'curve s-blue' }, P1.layer('a'));
+  var guide = V.svg('line', { 'class': 'leader' }, P1.layer('guide'));
+  var dDot = V.svg('circle', { r: 5, 'class': 'f-violet' }, P1.layer('ddot'));
+  var dLbl = V.svg('text', { 'class': 'lbl-mono' }, P1.layer('lbl', true));
+  var pt = V.svg('g', {}, P1.layer('pt', true));
+  V.svg('circle', { r: 16, 'class': 'ring' }, pt);
+  V.svg('circle', { r: 8, 'class': 'f-accent' }, pt);
+
+  function draw1() {
+    var f = F[s1.f], z = s1.z, xs = P1.xs, ys = P1.ys;
+    aEl.setAttribute('d', V.fnPath(f.a, xs, ys, -6, 6, 600));
+    dEl.setAttribute('d', V.fnPath(f.d, xs, ys, -6, 6, 600));
+    var a = f.a(z), d = f.d(z);
+    var ay = V.clamp(a, -1.25, 2.5);
+    pt.setAttribute('transform', 'translate(' + xs(z).toFixed(2) + ',' + ys(ay).toFixed(2) + ')');
+    V.attr(guide, { x1: xs(z), x2: xs(z), y1: P1.y1, y2: P1.y0 });
+    V.attr(dDot, { cx: xs(z), cy: ys(d) });
+    V.attr(dLbl, { x: xs(z) + (z > 3 ? -10 : 10), y: ys(d) - 8, 'text-anchor': z > 3 ? 'end' : 'start', text: 'slope ' + V.num(d, 3) });
+    V.text('#v1-a', V.fmt(a, 4));
+    V.text('#v1-d', d === 0 ? '0' : (Math.abs(d) < 1e-3 ? V.num(d, 3) : V.fmt(d, 4)));
+    var d10 = Math.pow(d, 10);
+    V.text('#v1-d10', d10 === 0 ? '0' : V.num(d10, 3));
+    V.text('#v1-range', s1.f === 'elu' ? '(−' + V.num(s1.alpha, 3) + ', ∞)' : f.range);
+    var el = V.$('#v1-verdict'), msg, cls = '';
+    if (d === 0) { msg = 'Slope exactly 0: no gradient passes back through this neuron. If its input is always negative, it is a dead ReLU.'; cls = 'bad'; }
+    else if (d >= 0.999 && d <= 1.001) { msg = 'Slope 1: the tap is fully open. The signal passes back unchanged, even through many layers.'; cls = 'good'; }
+    else if (Math.abs(d) < 0.02) { msg = 'Slope ' + V.num(d, 2) + ': nearly closed. ' + (s1.f === 'sigmoid' || s1.f === 'tanh' ? 'The function is saturated (flat), so this neuron barely learns.' : 'Only a trickle of gradient survives.'); cls = 'bad'; }
+    else if (d < 0) { msg = 'Slope ' + V.num(d, 2) + ': slightly negative. GELU dips a little below zero here, so a bigger input gives a slightly smaller output.'; }
+    else if (d < 0.3) { msg = 'Slope ' + V.num(d, 2) + ': partly closed. Ten such layers shrink the signal to ' + V.num(d10, 2) + '.'; }
+    else { msg = 'Slope ' + V.num(d, 2) + ': mostly open.'; cls = 'good'; }
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+
+  var zS = V.bindSlider('#v1-z', { out: '#v1-z-out', fmt: function (v) { return V.fmt(v, 1); }, onInput: function (v) { s1.z = v; draw1(); } });
+  var aS = V.bindSlider('#v1-alpha', { out: '#v1-alpha-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s1.alpha = v; draw1(); } });
+  function setF(name, alpha) {
+    s1.f = name;
+    var f = F[name], wrap = V.$('#v1-alpha-wrap'), inp = V.$('#v1-alpha');
+    if (f.alpha !== false) { inp.disabled = false; wrap.classList.remove('is-off'); var al = alpha === undefined ? f.alpha : alpha; aS.set(al, true); s1.alpha = al; }
+    else { inp.disabled = true; wrap.classList.add('is-off'); }
+    draw1();
+  }
+  var fR = V.bindRadios('v1-f', function (v) { setF(v); });
+  V.drag(pt, {
+    svg: svg1, keyStep: 5.25,
+    label: 'Input point z. Drag, or use left and right arrow keys.',
+    getPos: function () { return { x: P1.xs(s1.z), y: 0 }; },
+    onMove: function (p) { var z = V.clamp(Math.round(P1.xs.invert(p.x) * 10) / 10, -6, 6); zS.set(z); }
+  });
+  var TRY1 = {
+    sig0: { f: 'sigmoid', z: 0 }, sig5: { f: 'sigmoid', z: 5 }, tanh2: { f: 'tanh', z: 2 },
+    relu: { f: 'relu', z: 2 }, leaky: { f: 'leaky', z: -2, a: 0.01 }, elu: { f: 'elu', z: -2, a: 1 }
+  };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY1[b.getAttribute('data-try')];
+      fR.set(p.f, true);
+      zS.set(p.z, true); s1.z = p.z;
+      setF(p.f, p.a);
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  s1.z = zS.get();
+  setF('sigmoid');
+
+  /* ================= VIZ 2: softmax ================= */
+  var NAMES = ['cat', 'dog', 'bird'];
+  var s2 = { z: [2, 1, 0] };
+  var svg2 = V.$('#v2-svg');
+  V.attr(svg2, { viewBox: '0 0 640 320' });
+  var L = { x0: 60, x1: 300, y0: 280, y1: 30 }, R = { x0: 380, x1: 620 };
+  var zs = V.scale([-4, 8], [L.y0, L.y1]);
+  var ps = V.scale([0, 1], [L.y0, L.y1]);
+  var axG = V.svg('g', {}, svg2);
+  [-4, -2, 0, 2, 4, 6, 8].forEach(function (v) {
+    V.svg('line', { x1: L.x0, x2: L.x1, y1: zs(v), y2: zs(v), 'class': v === 0 ? 'ax' : 'grid' }, axG);
+    V.svg('text', { x: L.x0 - 8, y: zs(v) + 4, 'text-anchor': 'end', 'class': 'tick', text: V.num(v) }, axG);
+  });
+  [0, 0.25, 0.5, 0.75, 1].forEach(function (v) {
+    V.svg('line', { x1: R.x0, x2: R.x1, y1: ps(v), y2: ps(v), 'class': v === 0 ? 'ax' : 'grid' }, axG);
+    V.svg('text', { x: R.x0 - 8, y: ps(v) + 4, 'text-anchor': 'end', 'class': 'tick', text: V.num(v) }, axG);
+  });
+  V.svg('text', { x: L.x0, y: 16, 'class': 'lbl-muted', text: 'logits z (drag)' }, axG);
+  V.svg('text', { x: R.x0, y: 16, 'class': 'lbl-muted', text: 'softmax probabilities' }, axG);
+  V.svg('text', { x: 340, y: 160, 'text-anchor': 'middle', 'class': 'ann', text: '→' }, axG);
+  var bw = 56;
+  var bars = NAMES.map(function (n, i) {
+    var cxL = L.x0 + 40 + i * 80, cxR = R.x0 + 40 + i * 80;
+    var gL = V.svg('g', {}, svg2);
+    var rL = V.svg('rect', { x: cxL - bw / 2, width: bw, rx: 3, 'class': 'fs-blue s-blue' }, gL);
+    var hL = V.svg('g', {}, gL);
+    V.svg('rect', { x: cxL - bw / 2 - 4, y: -8, width: bw + 8, height: 16, 'class': 'ring', rx: 4 }, hL);
+    V.svg('line', { x1: cxL - bw / 2, x2: cxL + bw / 2, y1: 0, y2: 0, 'class': 'curve s-accent' }, hL);
+    var tL = V.svg('text', { x: cxL, 'text-anchor': 'middle', 'class': 'lbl-mono' }, gL);
+    V.svg('text', { x: cxL, y: 302, 'text-anchor': 'middle', 'class': 'lbl', text: n }, svg2);
+    var rR = V.svg('rect', { x: cxR - bw / 2, width: bw, rx: 3, 'class': i === 0 ? 'fs-accent s-accent' : 'fs-violet s-violet' }, svg2);
+    var tR = V.svg('text', { x: cxR, 'text-anchor': 'middle', 'class': 'lbl-mono' }, svg2);
+    V.svg('text', { x: cxR, y: 302, 'text-anchor': 'middle', 'class': 'lbl', text: n }, svg2);
+    V.drag(hL, {
+      svg: svg2, keyStep: zs(0) - zs(0.5),
+      label: 'Logit for ' + n + '. Drag up or down, or use the up and down arrow keys.',
+      getPos: function () { return { x: cxL, y: zs(s2.z[i]) }; },
+      onMove: function (p) { s2.z[i] = V.clamp(Math.round(zs.invert(p.y) * 10) / 10, -4, 8); draw2(); }
+    });
+    return { rL: rL, hL: hL, tL: tL, rR: rR, tR: tR };
+  });
+
+  function draw2() {
+    var p = V.softmax(s2.z), e = s2.z.map(Math.exp), S = V.sum(e);
+    var maxI = 0;
+    p.forEach(function (v, i) { if (v > p[maxI]) maxI = i; });
+    bars.forEach(function (b, i) {
+      var z = s2.z[i], y = zs(z), y0 = zs(0);
+      V.attr(b.rL, { y: Math.min(y, y0), height: Math.max(Math.abs(y - y0), 0.5) });
+      b.hL.setAttribute('transform', 'translate(0,' + y.toFixed(2) + ')');
+      V.attr(b.tL, { y: z >= 0 ? y - 10 : y + 20, text: V.fmt(z, 1) });
+      var yr = ps(p[i]);
+      V.attr(b.rR, { y: yr, height: Math.max(ps(0) - yr, 0.5), 'class': i === maxI ? 'fs-accent s-accent' : 'fs-violet s-violet' });
+      V.attr(b.tR, { y: yr - 8, text: V.fmt(p[i], 3) });
+    });
+    V.text('#v2-e', e.map(function (v) { return V.num(v, 4); }).join(', '));
+    V.text('#v2-s', V.num(S, 5));
+    V.text('#v2-p', p.map(function (v) { return v >= 0.001 ? V.fmt(v, 3) : V.num(v, 2); }).join(', '));
+    var el = V.$('#v2-verdict');
+    var tie = Math.abs(s2.z[0] - s2.z[1]) < 1e-9 && Math.abs(s2.z[1] - s2.z[2]) < 1e-9;
+    V.text(el, tie ? 'All logits equal, so each class gets exactly 1/3.'
+      : 'Differences between logits: cat − dog = ' + V.fmt(s2.z[0] - s2.z[1], 1) + ', dog − bird = ' + V.fmt(s2.z[1] - s2.z[2], 1) + '. Only these differences decide the probabilities. They always sum to 1.');
+  }
+  function shift(c) { s2.z = s2.z.map(function (v) { return V.clamp(+(v + c).toFixed(6), -4, 8); }); draw2(); }
+  V.$('#v2-up').addEventListener('click', function () { shift(1); });
+  V.$('#v2-down').addEventListener('click', function () { shift(-1); });
+  V.$('#v2-reset').addEventListener('click', function () { s2.z = [2, 1, 0]; draw2(); });
+  var TRY2 = { base: [2, 1, 0], shift: [2, 1, 0], big: [8, 1, 0], tie: [1, 1, 1] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      s2.z = TRY2[b.getAttribute('data-try2')].slice();
+      draw2();
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw2();
+})();
+/* ================= GO DEEPER: worked-example steppers and mistake pictures ================= */
+(function () {
+  'use strict';
+  var sig = function (z) { return 1 / (1 + Math.exp(-z)); };
+  var dsig = function (z) { var s = sig(z); return s * (1 - s); };
+  var dtanh = function (z) { var t = Math.tanh(z); return 1 - t * t; };
+  var drelu = function (z) { return z > 0 ? 1 : 0; };
+  var F = { sig: dsig, tanh: dtanh, relu: drelu };
+  var NAME = { sig: 'σ′', tanh: 'tanh′', relu: 'ReLU′' };
+
+  /* ---- Example 1: slopes of the activations ---- */
+  var svgA = V.$('#ws1-svg');
+  var PA = V.plot(svgA, { w: 320, h: 230, m: { t: 18, r: 12, b: 34, l: 36 }, x: [-6, 6], y: [-0.05, 1.15] });
+  V.axes(PA.layer('axes', true), PA.xs, PA.ys, { xTicks: 6, yTicks: 4, xLabel: 'z', yLabel: 'slope' });
+  var cv = PA.layer('curves');
+  V.svg('path', { 'class': 'curve thin s-violet', d: V.fnPath(dtanh, PA.xs, PA.ys, -6, 6, 200) }, cv);
+  V.svg('path', { 'class': 'curve thin dashed s-green', d: V.path([[PA.xs(-6), PA.ys(0)], [PA.xs(0), PA.ys(0)], [PA.xs(0), PA.ys(1)], [PA.xs(6), PA.ys(1)]]) }, cv);
+  V.svg('path', { 'class': 'curve s-blue', d: V.fnPath(dsig, PA.xs, PA.ys, -6, 6, 200) }, cv);
+  var lab = PA.layer('lab', true);
+  V.svg('text', { x: PA.xs(-5.8), y: PA.ys(0.36), 'class': 'lbl-sm', text: 'σ′ (blue)' }, lab);
+  V.svg('text', { x: PA.xs(-5.8), y: PA.ys(0.52), 'class': 'lbl-sm', text: 'tanh′ (violet)' }, lab);
+  V.svg('text', { x: PA.xs(1.6), y: PA.ys(1.06), 'class': 'lbl-sm', text: 'ReLU′ (green)' }, lab);
+  var dots = PA.layer('dots', true);
+  var STATE_A = [
+    [{ f: 'sig', z: 0 }], [{ f: 'sig', z: 0 }], [{ f: 'sig', z: 2 }], [{ f: 'sig', z: 5 }], [{ f: 'tanh', z: 2 }],
+    [{ f: 'relu', z: 2 }, { f: 'relu', z: -2 }], [{ f: 'sig', z: 0 }, { f: 'relu', z: 2 }]
+  ];
+  function drawA(i) {
+    V.clear(dots);
+    var txt = [];
+    STATE_A[i].forEach(function (p) {
+      var v = F[p.f](p.z);
+      V.svg('circle', { cx: PA.xs(p.z), cy: PA.ys(v), r: 6, 'class': 'f-accent' }, dots);
+      txt.push(NAME[p.f] + '(' + V.fmt(p.z, 0) + ') = ' + V.num(v, 2));
+    });
+    if (i === 6) txt = ['per layer 0.25 vs 1; × 10 layers: ' + V.num(Math.pow(0.25, 10), 2) + ' vs 1'];
+    V.text('#ws1-cap', txt.join(', '));
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Example 2: softmax bars ---- */
+  function softmax(z) { var e = z.map(Math.exp), s = V.sum(e); return { e: e, s: s, p: e.map(function (v) { return v / s; }) }; }
+  var A = softmax([2, 1, 0]), B = softmax([12, 11, 10]);
+  var STATE_B = [
+    { v: [2, 1, 0], what: 'logits', d: 0 },
+    { v: A.e, what: 'eᶻ', d: 3 },
+    { v: A.e, what: 'eᶻ, sum ' + V.fmt(A.s, 3), d: 3 },
+    { v: A.p, what: 'probabilities', d: 3 },
+    { v: A.p, what: 'probabilities, sum ' + V.fmt(V.sum(A.p), 3), d: 3 },
+    { v: B.p, what: 'probabilities from [12, 11, 10]', d: 3 }
+  ];
+  var svgB = V.$('#ws2-svg');
+  V.attr(svgB, { viewBox: '0 0 320 230' });
+  var base = 190, top = 40;
+  V.svg('line', { x1: 30, x2: 300, y1: base, y2: base, 'class': 'ax' }, svgB);
+  var barsG = V.svg('g', {}, svgB);
+  function drawB(i) {
+    var st = STATE_B[i], mx = Math.max.apply(null, st.v);
+    V.clear(barsG);
+    st.v.forEach(function (v, k) {
+      var h = (base - top) * v / mx, x = 50 + k * 85;
+      V.svg('rect', { x: x, y: base - h, width: 56, height: Math.max(h, 1), rx: 3, 'class': k === 0 ? 'f-accent' : 'fs-blue s-blue' }, barsG);
+      V.svg('text', { x: x + 28, y: base - h - 6, 'text-anchor': 'middle', 'class': 'lbl-sm', text: V.fmt(v, st.d) }, barsG);
+      V.svg('text', { x: x + 28, y: base + 16, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'class ' + (k + 1) }, barsG);
+    });
+    V.svg('text', { x: 160, y: 20, 'text-anchor': 'middle', 'class': 'lbl-sm', text: st.what }, barsG);
+    V.text('#ws2-cap', st.what + ': ' + st.v.map(function (v) { return V.fmt(v, st.d); }).join(', '));
+  }
+  V.stepper('#ws2', { onStep: drawB });
+
+  /* ---- Mistake picture 1: slope of sigmoid vs tanh ---- */
+  var svgM = V.$('#mk1-svg');
+  V.attr(svgM, { viewBox: '0 0 420 160' });
+  var xs = V.scale([-5, 5], [40, 400]), ys = V.scale([0, 1.05], [140, 12]);
+  V.svg('line', { x1: 40, x2: 400, y1: ys(0), y2: ys(0), 'class': 'ax' }, svgM);
+  [0.25, 1].forEach(function (v) {
+    V.svg('line', { x1: 40, x2: 400, y1: ys(v), y2: ys(v), 'class': 'grid' }, svgM);
+    V.svg('text', { x: 34, y: ys(v) + 4, 'text-anchor': 'end', 'class': 'tick', text: String(v) }, svgM);
+  });
+  V.svg('path', { 'class': 'curve s-violet', d: V.fnPath(dtanh, xs, ys, -5, 5, 160) }, svgM);
+  V.svg('path', { 'class': 'curve s-blue', d: V.fnPath(dsig, xs, ys, -5, 5, 160) }, svgM);
+  V.svg('text', { x: xs(0), y: 156, 'text-anchor': 'middle', 'class': 'tick', text: 'z = 0' }, svgM);
+})();
+</script>
+</body>
+</html>

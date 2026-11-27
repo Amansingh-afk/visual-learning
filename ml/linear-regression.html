@@ -1,0 +1,794 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Linear regression · Visual ML notes</title>
+<meta name="description" content="Linear regression and least squares: residuals, RSS, TSS, R², the normal equations, projection, standard errors, dummy variables and interactions, with a line you can drag.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+  .readouts.wide { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .readout.span2 { grid-column: span 2; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="index.html" aria-current="page">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Machine learning</a></li>
+    <li aria-current="page">Linear regression</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Machine learning · Topic 5 of 16 · Regression &amp; model selection</p>
+  <h1>Linear regression, least squares &amp; R²</h1>
+  <p class="big-idea">Lay a ruler through a cloud of dots so that <em>the squares of the misses add up to as little as possible</em>. That one rule fits the line, and the same geometry tells you how good it is.</p>
+  <div class="hero-meta"><span>About 30 minutes</span><span>Needs: vectors and projection (topic 1), MLE (topic 4)</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>A bakery tracks how many flyers it hands out (across) and how many cakes it sells (up). The dots roughly climb. Lay a ruler across them, through the middle of the cloud. Each dot sits a bit above or below the ruler. Least squares is a precise rule for placing the ruler: make the total of the squared gaps as small as you can.</p>
+  </div>
+  <p>The ruler is a prediction machine. Give it a number of flyers and it reads off the expected cakes.</p>
+  <ul>
+    <li>The <strong>flyers</strong> are the <span class="t">feature</span> <i>x</i> (input). The <strong>cakes</strong> are the <span class="t">response</span> <i>y</i> (the target to predict).</li>
+    <li>The <strong>ruler</strong> is the model <span class="m"><i>ŷ</i> = <i>β</i><sub>0</sub> + <i>β</i><sub>1</sub><i>x</i></span>. <i>β</i><sub>0</sub> is the <span class="t">intercept</span> (height at <i>x</i> = 0) and <i>β</i><sub>1</sub> is the <span class="t">slope</span>.</li>
+    <li>The <strong>gap</strong> from a dot to the ruler is its <span class="t">residual</span> <span class="m"><i>e</i> = <i>y</i> − <i>ŷ</i></span>.</li>
+    <li>The <strong>total of squared gaps</strong> is the <span class="t">residual sum of squares</span> (RSS). The line with the smallest RSS is the <span class="t">ordinary least squares</span> (OLS) fit.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Fit the line yourself, then let least squares do it</h3>
+    <p>Drag the two hollow handles to move the line. Drag any dot. Each red square is one residual squared: the total red area is the RSS. Press "Fit OLS" to jump to the smallest possible area.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="Scatter plot with a draggable line, the residual of each point drawn as a square, and an optional flat line at the mean."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">data</span></li>
+    <li class="c-accent"><span class="swatch"></span><span class="c-muted">your line</span></li>
+    <li class="c-red"><span class="swatch"></span><span class="c-muted">residual squares (RSS)</span></li>
+    <li class="c-muted"><span class="swatch dash"></span><span class="c-muted">mean line ȳ and its squares (TSS)</span></li>
+  </ul>
+  <div class="controls">
+    <label class="switch"><input type="checkbox" id="v1-sq" checked> Squares</label>
+    <label class="switch"><input type="checkbox" id="v1-tss"> Compare with the mean line</label>
+    <div class="btn-row">
+      <button class="btn primary" type="button" id="v1-fit">Fit OLS</button>
+      <button class="btn" type="button" id="v1-add">Add a point</button>
+      <button class="btn" type="button" id="v1-del">Remove a point</button>
+      <button class="btn" type="button" id="v1-reset">Reset</button>
+    </div>
+  </div>
+  <div class="readouts wide" aria-live="polite">
+    <div class="readout span2"><span class="k">your line</span><span class="v" id="v1-eq">0</span></div>
+    <div class="readout accent"><span class="k">RSS (red area)</span><span class="v" id="v1-rss">0</span></div>
+    <div class="readout"><span class="k">TSS (spread around ȳ)</span><span class="v" id="v1-tssv">0</span></div>
+    <div class="readout"><span class="k">R² = 1 − RSS/TSS</span><span class="v" id="v1-r2">0</span></div>
+    <div class="readout"><span class="k">sum of residuals Σe</span><span class="v" id="v1-se">0</span></div>
+    <div class="readout span2"><span class="k">best possible (OLS)</span><span class="v" id="v1-ols">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>A tempting line.</strong> Four dots (1, 2), (2, 4), (3, 5), (4, 7) and the line <span class="m"><i>ŷ</i> = 2<i>x</i></span>. It hits two dots exactly, yet RSS = 2.</span><button class="btn small" type="button" data-try="two">Set it up</button></li>
+    <li><span><strong>The best line.</strong> Press Fit OLS. You get <span class="m"><i>ŷ</i> = 0.5 + 1.6<i>x</i></span> with RSS = 0.2, ten times smaller, even though it hits no dot. R² ≈ 0.985.</span><button class="btn small" type="button" data-try="ols">Set it up</button></li>
+    <li><span><strong>The lazy model.</strong> A flat line at the average ȳ = 4.5. Its RSS is the TSS, 13, so R² = 0. Turn on "Compare with the mean line" to see both sets of squares.</span><button class="btn small" type="button" data-try="flat">Set it up</button></li>
+    <li><span><strong>One bad dot.</strong> The last dot drops to (4, 1). The old line now has RSS 35, worse than the flat mean line. Press Fit OLS: that one huge square drags the best line all the way to <span class="m"><i>ŷ</i> = 3.5 − 0.2<i>x</i></span>. Squaring makes big misses count a lot.</span><button class="btn small" type="button" data-try="outlier">Set it up</button></li>
+    <li><span><strong>Residuals balance.</strong> After any OLS fit, Σe = 0: dots above and below cancel. That always happens when the model has an intercept.</span><button class="btn small" type="button" data-try="balance">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Squares:</strong> each side is |<i>e</i><sub><i>i</i></sub>| in the vertical units, so every square's area is proportional to <i>e</i><sub><i>i</i></sub><sup>2</sup>. <strong>OLS</strong> is computed with <span class="m"><i>β̂</i> = (X<sup>T</sup>X)<sup>−1</sup>X<sup>T</sup>Y</span>. Dots and handles snap to tenths.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Score a line.</strong> For each dot, measure the vertical miss <i>e</i><sub><i>i</i></sub>. Square it so misses above and below both count, and big misses count more. Add them up: that's RSS.</li>
+    <li><strong>Find the lowest score.</strong> RSS is a smooth bowl in (<i>β</i><sub>0</sub>, <i>β</i><sub>1</sub>). Its bottom is where both slopes are zero. Solving gives the OLS line.</li>
+    <li><strong>The answer has a formula.</strong> Slope <span class="m"><i>β̂</i><sub>1</sub> = S<sub><i>xy</i></sub> / S<sub><i>xx</i></sub></span>, intercept <span class="m"><i>β̂</i><sub>0</sub> = <i>ȳ</i> − <i>β̂</i><sub>1</sub><i>x̄</i></span>. So the line always passes through the average point (<i>x̄</i>, <i>ȳ</i>).</li>
+    <li><strong>Judge it against laziness.</strong> The lazy model always predicts <i>ȳ</i>. Its error is the <span class="t">total sum of squares</span> TSS. <span class="t">R²</span> says what fraction of that error your line removed.</li>
+  </ol>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th class="num"><i>x</i><sub><i>i</i></sub></th><th class="num"><i>y</i><sub><i>i</i></sub></th><th class="num"><i>x</i><sub><i>i</i></sub> − <i>x̄</i></th><th class="num"><i>y</i><sub><i>i</i></sub> − <i>ȳ</i></th><th class="num">product</th><th class="num">(<i>x</i><sub><i>i</i></sub> − <i>x̄</i>)<sup>2</sup></th><th class="num"><i>ŷ</i><sub><i>i</i></sub></th><th class="num"><i>e</i><sub><i>i</i></sub></th></tr></thead>
+      <tbody>
+        <tr><td class="num">1</td><td class="num">2</td><td class="num">−1.5</td><td class="num">−2.5</td><td class="num">3.75</td><td class="num">2.25</td><td class="num">2.1</td><td class="num">−0.1</td></tr>
+        <tr><td class="num">2</td><td class="num">4</td><td class="num">−0.5</td><td class="num">−0.5</td><td class="num">0.25</td><td class="num">0.25</td><td class="num">3.7</td><td class="num">0.3</td></tr>
+        <tr><td class="num">3</td><td class="num">5</td><td class="num">0.5</td><td class="num">0.5</td><td class="num">0.25</td><td class="num">0.25</td><td class="num">5.3</td><td class="num">−0.3</td></tr>
+        <tr><td class="num">4</td><td class="num">7</td><td class="num">1.5</td><td class="num">2.5</td><td class="num">3.75</td><td class="num">2.25</td><td class="num">6.9</td><td class="num">0.1</td></tr>
+      </tbody>
+      <caption>x̄ = 2.5, ȳ = 4.5. S<sub>xy</sub> = 8, S<sub>xx</sub> = 5, so β̂₁ = 1.6 and β̂₀ = 4.5 − 1.6 × 2.5 = 0.5. RSS = 0.01 + 0.09 + 0.09 + 0.01 = 0.2. TSS = 13. R² = 1 − 0.2/13 ≈ 0.985.</caption>
+    </table>
+  </div>
+</section>
+
+<!-- ============ GEOMETRY ============ -->
+<section class="story" aria-labelledby="s-geo">
+  <h2 id="s-geo"><span class="num">03</span>The same fit, seen as a shadow</h2>
+  <p>Remember the shadow from topic 1? Here is what it means for our line. Stack all <i>n</i> answers into one long vector Y. Every possible set of predictions <span class="m">Xβ</span> is a mix of the columns of X (a column of 1s and the column of <i>x</i> values). So all possible predictions form a flat "floor": the <span class="t">column space</span> of X. Least squares picks the point on that floor closest to Y. That is Y's shadow, its <span class="t">orthogonal projection</span>.</p>
+  <figure class="fig">
+    <svg viewBox="0 0 640 320" role="img" aria-label="The data vector Y above a tilted plane, the column space of X. Its shadow Y-hat lies on the plane and the residual e stands at a right angle to the plane.">
+      <defs>
+        <marker id="lr-a-ink" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="11" markerHeight="11" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0,1 L9,5 L0,9 z" class="f-blue"/></marker>
+        <marker id="lr-a-acc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="11" markerHeight="11" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0,1 L9,5 L0,9 z" class="f-accent"/></marker>
+        <marker id="lr-a-mut" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0,1 L9,5 L0,9 z" class="f-ink2"/></marker>
+      </defs>
+      <path d="M60 250 L400 292 L580 200 L240 160 Z" class="fs-blue s-blue thin"/>
+      <text x="470" y="270" class="lbl-muted">column space of X: every Xβ</text>
+      <line x1="170" y1="232" x2="290" y2="220" class="curve thin s-ink2" marker-end="url(#lr-a-mut)"/>
+      <text x="292" y="236" class="lbl-sm">column 1 = (1, 1, 1)</text>
+      <line x1="170" y1="232" x2="232" y2="182" class="curve thin s-ink2" marker-end="url(#lr-a-mut)"/>
+      <text x="168" y="174" class="lbl-sm">column x = (1, 2, 3)</text>
+      <line x1="170" y1="232" x2="380" y2="60" class="curve s-blue" marker-end="url(#lr-a-ink)"/>
+      <line x1="170" y1="232" x2="380" y2="214" class="curve s-accent" marker-end="url(#lr-a-acc)"/>
+      <line x1="380" y1="214" x2="380" y2="68" class="curve thin dashed s-red"/>
+      <path d="M380 202 L392 202 L392 214" class="f-none s-ink2" stroke-width="1"/>
+      <circle cx="170" cy="232" r="3" class="f-ink2"/>
+      <text x="290" y="120" class="lbl-math">Y</text>
+      <text x="398" y="232" class="lbl-math">Ŷ = HY</text>
+      <text x="388" y="140" class="lbl-math">e = Y − Ŷ</text>
+      <text x="440" y="70" class="ann">e is perpendicular to every column</text>
+      <line x1="436" y1="74" x2="388" y2="110" class="leader"/>
+    </svg>
+    <figcaption>Three dots (1, 2), (2, 4), (3, 5): Y = (2, 4, 5). The shadow is Ŷ = (13/6, 11/3, 31/6) ≈ (2.17, 3.67, 5.17), from the line ŷ = 2/3 + 1.5x. The leftover e = (−1/6, 1/3, −1/6). Check: e · (1, 1, 1) = 0 and e · (1, 2, 3) = 0.</figcaption>
+  </figure>
+  <ul>
+    <li><strong>Normal equations, no calculus.</strong> "The leftover is perpendicular to every column" is <span class="m">X<sup>T</sup>(Y − Xβ̂) = 0</span>. These are the <span class="t">normal equations</span>.</li>
+    <li><strong>The hat matrix.</strong> The shadow is <span class="m">Ŷ = HY</span> with <span class="m">H = X(X<sup>T</sup>X)<sup>−1</sup>X<sup>T</sup></span>. H is symmetric and <span class="t">idempotent</span> (H<sup>2</sup> = H: a shadow's shadow is itself).</li>
+    <li><strong>Residuals sum to zero.</strong> The column of 1s is one of the columns, so <span class="m">1<sup>T</sup>e = Σ<i>e</i><sub><i>i</i></sub> = 0</span>.</li>
+    <li><strong>Pythagoras gives R².</strong> Y − Ȳ splits into the leftover (Y − Ŷ) and a piece on the floor (Ŷ − Ȳ). They are perpendicular, so <span class="m">TSS = RSS + MSS</span>. This needs the intercept. (MSS, the "model sum of squares", is also called ESS or SSR in other books.)</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 2: interaction ============ -->
+<section class="story" aria-labelledby="s-feat">
+  <h2 id="s-feat"><span class="num">04</span>Bending a "linear" model</h2>
+  <p>"Linear" means linear in the coefficients β, not in the inputs. You may add any new column you like, such as <i>x</i><sup>2</sup> or a product of two inputs, and OLS treats it as one more feature. A product term is an <span class="t">interaction</span>: it lets one input change the effect of another.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Radio spending changes how much TV spending helps</h3>
+    <p>A fitted advertising model with an interaction term. In words: each extra $1000 of radio makes every $1000 of TV bring about 1.1 more units of sales. Move the radio budget: the TV line gets steeper. Faint lines show radio = 0, 25 and 50 for comparison.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Predicted sales against TV budget for several radio budgets. Higher radio budgets give steeper lines."></svg>
+  </div>
+  <div class="controls">
+    <div class="control grow"><label for="v2-r">Radio budget ($1000s)</label><input type="range" id="v2-r" min="0" max="50" step="1" value="20"><output id="v2-r-out" for="v2-r"></output></div>
+  </div>
+  <div class="readouts wide" aria-live="polite">
+    <div class="readout accent"><span class="k">extra sales per extra $1000 of TV</span><span class="v" id="v2-slope">0</span></div>
+    <div class="readout"><span class="k">sales at TV = 100</span><span class="v" id="v2-at">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Radio = 20.</strong> Each extra $1000 on TV adds 19 + 1.1 × 20 = 41 units.</span><button class="btn small" type="button" data-try2="20">Set it up</button></li>
+    <li><span><strong>Radio = 40.</strong> Now each extra $1000 on TV adds 63 units. The two channels boost each other: a synergy.</span><button class="btn small" type="button" data-try2="40">Set it up</button></li>
+    <li><span><strong>No radio.</strong> TV alone adds only 19 units per $1000.</span><button class="btn small" type="button" data-try2="0">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Model:</strong> Sales = 6.7502 + 0.0191·TV + 0.0289·Radio + 0.0011·(TV × Radio), budgets in $1000s and sales in 1000s of units. Regrouping: the TV slope is 0.0191 + 0.0011·Radio.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-feat2">
+  <ol class="steps">
+    <li><strong>Polynomial features.</strong> A curve like mpg against horsepower fits better with columns 1, hp, hp<sup>2</sup>. Fitted: 56.9001 − 0.4662·hp + 0.00123·hp<sup>2</sup>. At hp = 100 that predicts about 22.6 mpg. It is still linear regression. Fixed functions of the inputs used as columns are called <span class="t">basis functions</span>.</li>
+    <li><strong>Hierarchy principle.</strong> If you keep TV × Radio, keep TV and Radio on their own too.</li>
+    <li><strong>Categories become 0/1 columns.</strong> A category like department becomes a <span class="t">dummy variable</span>: 1 if Tech, 0 if Sales. Its coefficient is the average difference from the <span class="t">baseline</span> group. A category with K levels needs K − 1 dummies; using all K with an intercept breaks full column rank (the <span class="t">dummy-variable trap</span>).</li>
+    <li><strong>Don't overdo it.</strong> More columns always lower training error. Past some point they fit noise. That is <span class="t">overfitting</span>, the subject of the next topic.</li>
+  </ol>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Coefficient</th><th class="num">Value</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>β<sub>0</sub></td><td class="num">$50,000</td><td>predicted Sales-department salary at 0 years</td></tr>
+        <tr><td>β<sub>1</sub> (experience)</td><td class="num">$2,500</td><td>per extra year, in either department</td></tr>
+        <tr><td>β<sub>2</sub> (D = 1 for Tech)</td><td class="num">$10,000</td><td>Tech pays this much more at equal experience</td></tr>
+      </tbody>
+      <caption>Salary = 50,000 + 2,500·Experience + 10,000·D fits the salary example exactly. Sales, 2 years: $55,000. Tech, 2 years: $65,000.</caption>
+    </table>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">05</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Linear regression</dt><dd>Predict a number as an intercept plus a weighted sum of features.</dd></div>
+    <div><dt>Simple vs multiple regression</dt><dd>Simple: one feature (one slope). Multiple: several features at once, each slope measured with the others held fixed.</dd></div>
+    <div><dt>Supervised learning</dt><dd>Learn from examples (x<sub><i>i</i></sub>, y<sub><i>i</i></sub>) that come with the right answer.</dd></div>
+    <div><dt>Feature, response</dt><dd>Input x (often p numbers); the output y to predict.</dd></div>
+    <div><dt>Intercept β<sub>0</sub>, slope β<sub>1</sub></dt><dd>Prediction at x = 0; change in prediction per unit of x.</dd></div>
+    <div><dt>Coefficient β<sub><i>j</i></sub></dt><dd>Change in prediction per unit of feature j, holding the other features fixed. Always state units.</dd></div>
+    <div><dt>Residual e<sub><i>i</i></sub></dt><dd>y<sub><i>i</i></sub> − ŷ<sub><i>i</i></sub>. Positive: the model under-predicted.</dd></div>
+    <div><dt>RSS</dt><dd>Residual sum of squares, Σ e<sub><i>i</i></sub><sup>2</sup> = ‖Y − Xβ‖<sup>2</sup>.</dd></div>
+    <div><dt>Ordinary least squares (OLS)</dt><dd>Choose β to make RSS as small as possible.</dd></div>
+    <div><dt>Design matrix X</dt><dd>n × (p + 1): one row per sample, a leading column of 1s for the intercept. Usually tall.</dd></div>
+    <div><dt>Normal equations</dt><dd>X<sup>T</sup>Xβ̂ = X<sup>T</sup>Y. Solution β̂ = (X<sup>T</sup>X)<sup>−1</sup>X<sup>T</sup>Y.</dd></div>
+    <div><dt>Full column rank</dt><dd>No column is a mix of the others. Needed for a unique OLS answer.</dd></div>
+    <div><dt>Column space</dt><dd>Every possible prediction vector Xβ.</dd></div>
+    <div><dt>Orthogonal projection</dt><dd>The closest point on a subspace. Ŷ is the projection of Y onto the column space.</dd></div>
+    <div><dt>Hat matrix H</dt><dd>X(X<sup>T</sup>X)<sup>−1</sup>X<sup>T</sup>: Ŷ = HY. Symmetric, idempotent, HX = X.</dd></div>
+    <div><dt>β* and noise ε</dt><dd>In the statistical view, y<sub><i>i</i></sub> = β*<sup>T</sup>x<sub><i>i</i></sub> + ε<sub><i>i</i></sub> with ε<sub><i>i</i></sub> i.i.d. 𝒩(0, σ<sup>2</sup>).</dd></div>
+    <div><dt>OLS = MLE</dt><dd>Under Gaussian noise, maximum likelihood gives exactly the OLS line.</dd></div>
+    <div><dt>Least absolute deviations</dt><dd>Minimise Σ|e<sub><i>i</i></sub>|; the MLE under Laplace noise. Less sensitive to outliers.</dd></div>
+    <div><dt>TSS, MSS</dt><dd>Total sum of squares Σ(y<sub><i>i</i></sub> − ȳ)<sup>2</sup>; model (explained) sum of squares Σ(ŷ<sub><i>i</i></sub> − ȳ)<sup>2</sup>, also called ESS or SSR.</dd></div>
+    <div><dt>R² (coefficient of determination)</dt><dd>1 − RSS/TSS: fraction of the variation in y that the model explains.</dd></div>
+    <div><dt>MSE, RMSE, MAE</dt><dd>RSS/n; its square root (in y's units); average absolute residual.</dd></div>
+    <div><dt>Residual plot</dt><dd>Residuals against fitted values. Random scatter is good; a curve or a funnel means trouble.</dd></div>
+    <div><dt>Dummy variable, baseline</dt><dd>A 0/1 column for a category; the coefficient compares with the reference level.</dd></div>
+    <div><dt>Dummy-variable trap</dt><dd>K dummies plus an intercept add up to the 1s column, so X<sup>T</sup>X has no inverse. Use K − 1.</dd></div>
+    <div><dt>Interaction</dt><dd>A product feature such as TV × Radio, so one input's slope depends on another.</dd></div>
+    <div><dt>Hierarchy principle</dt><dd>Keep the main effects when you include their interaction.</dd></div>
+    <div><dt>Polynomial features, basis functions</dt><dd>New columns like x<sup>2</sup> or log x; the model stays linear in β.</dd></div>
+  </dl>
+  <details class="more">
+  <summary>For the optional "how sure are we?" part: 8 more terms</summary>
+  <dl class="terms">
+    <div><dt>Unbiased estimator</dt><dd>Right on average: E[β̂] = β*.</dd></div>
+    <div><dt>Standard error (SE)</dt><dd>How much β̂<sub><i>j</i></sub> would wobble on fresh data: √(σ̂<sup>2</sup> c<sub><i>j</i></sub>).</dd></div>
+    <div><dt>Confidence interval</dt><dd>Roughly β̂<sub><i>j</i></sub> ± 2 SE: a range of believable values.</dd></div>
+    <div><dt>Null hypothesis H<sub>0</sub>, alternative H<sub>a</sub></dt><dd>"β<sub><i>j</i></sub> = 0, no effect" versus "β<sub><i>j</i></sub> ≠ 0".</dd></div>
+    <div><dt>t-statistic</dt><dd>β̂<sub><i>j</i></sub> / SE: how many standard errors the estimate is from 0.</dd></div>
+    <div><dt>p-value</dt><dd>If H<sub>0</sub> were true, the chance of a t at least this extreme. Not the chance H<sub>0</sub> is true.</dd></div>
+    <div><dt>Significance level α</dt><dd>The cut-off, often 0.05: p &lt; α means reject H<sub>0</sub>.</dd></div>
+    <div><dt>Degrees of freedom</dt><dd>n − (p + 1): data points left over after fitting p + 1 coefficients.</dd></div>
+  </dl>
+  </details>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">06</span>The maths, gently</h2>
+
+  <h3>One feature</h3>
+  <div class="math left">RSS(<i>β</i><sub>0</sub>, <i>β</i><sub>1</sub>) = Σ<sub><i>i</i>=1</sub><sup><i>n</i></sup> (<i>y</i><sub><i>i</i></sub> − <i>β</i><sub>0</sub> − <i>β</i><sub>1</sub><i>x</i><sub><i>i</i></sub>)<sup>2</sup><br><i>β̂</i><sub>1</sub> = S<sub><i>xy</i></sub> / S<sub><i>xx</i></sub>,&nbsp;&nbsp; <i>β̂</i><sub>0</sub> = <i>ȳ</i> − <i>β̂</i><sub>1</sub><i>x̄</i></div>
+  <dl class="where">
+    <div><dt><i>n</i></dt><dd>number of data points</dd></div>
+    <div><dt><i>x̄</i>, <i>ȳ</i></dt><dd>averages of the inputs and outputs</dd></div>
+    <div><dt>S<sub><i>xy</i></sub></dt><dd>Σ(<i>x</i><sub><i>i</i></sub> − <i>x̄</i>)(<i>y</i><sub><i>i</i></sub> − <i>ȳ</i>): do <i>x</i> and <i>y</i> move together? Like a covariance, but summed instead of averaged.</dd></div>
+    <div><dt>S<sub><i>xx</i></sub></dt><dd>Σ(<i>x</i><sub><i>i</i></sub> − <i>x̄</i>)<sup>2</sup>: how spread out <i>x</i> is</dd></div>
+    <div><dt>hat ( ^ )</dt><dd>"estimated from the data"</dd></div>
+  </dl>
+  <p>Where they come from: set <span class="m">∂RSS/∂<i>β</i><sub>0</sub> = 0</span> to get <span class="m"><i>β</i><sub>0</sub> = <i>ȳ</i> − <i>β</i><sub>1</sub><i>x̄</i></span>, then set <span class="m">∂RSS/∂<i>β</i><sub>1</sub> = 0</span> and substitute.</p>
+
+  <h3>Many features: the normal equations</h3>
+  <div class="math left">RSS(β) = ‖Y − Xβ‖<sup>2</sup> = Y<sup>T</sup>Y − 2β<sup>T</sup>X<sup>T</sup>Y + β<sup>T</sup>X<sup>T</sup>Xβ<br>∇RSS = −2X<sup>T</sup>(Y − Xβ) = 0&nbsp; ⇒&nbsp; X<sup>T</sup>Xβ̂ = X<sup>T</sup>Y&nbsp; ⇒&nbsp; β̂ = (X<sup>T</sup>X)<sup>−1</sup>X<sup>T</sup>Y</div>
+  <dl class="where">
+    <div><dt>X</dt><dd>the design matrix, n × (p + 1), with a column of 1s</dd></div>
+    <div><dt>Y</dt><dd>the column of outputs, n × 1</dd></div>
+    <div><dt>β</dt><dd>the p + 1 coefficients, intercept first</dd></div>
+    <div><dt>∇</dt><dd>the gradient: all partial derivatives with respect to β</dd></div>
+  </dl>
+  <p>Same four dots by matrix. X<sup>T</sup>X has rows (4, 10) and (10, 30), that is (n, Σx) and (Σx, Σx<sup>2</sup>). <span class="m">X<sup>T</sup>Y = (18, 53)</span> (Σy, Σxy). The determinant is 4 × 30 − 10 × 10 = 20, so (X<sup>T</sup>X)<sup>−1</sup> has rows (1.5, −0.5) and (−0.5, 0.2) and β̂ = (0.5, 1.6). The answer is unique only if X has full column rank.</p>
+
+  <h3>Measuring the fit</h3>
+  <div class="math left">TSS = Σ(<i>y</i><sub><i>i</i></sub> − <i>ȳ</i>)<sup>2</sup>,&nbsp; MSS = Σ(<i>ŷ</i><sub><i>i</i></sub> − <i>ȳ</i>)<sup>2</sup>,&nbsp; RSS = Σ(<i>y</i><sub><i>i</i></sub> − <i>ŷ</i><sub><i>i</i></sub>)<sup>2</sup><br>TSS = MSS + RSS,&nbsp;&nbsp; R<sup>2</sup> = MSS / TSS = 1 − RSS / TSS</div>
+  <dl class="where">
+    <div><dt>TSS</dt><dd>error of the lazy model "always predict <i>ȳ</i>"</dd></div>
+    <div><dt>MSS</dt><dd>the part of that variation the model explains</dd></div>
+    <div><dt>RSS</dt><dd>what is left unexplained</dd></div>
+  </dl>
+  <p>Four dots: TSS = 13, MSS = 12.8, RSS = 0.2, R<sup>2</sup> ≈ 0.985. MSE = 0.05, RMSE ≈ 0.224, MAE = 0.2.</p>
+
+  <h3>Why squares? The statistical view</h3>
+  <p>Assume <span class="m"><i>y</i><sub><i>i</i></sub> = β*<sup>T</sup>x<sub><i>i</i></sub> + <i>ε</i><sub><i>i</i></sub></span> with Gaussian noise <span class="m"><i>ε</i><sub><i>i</i></sub> ~ 𝒩(0, <i>σ</i><sup>2</sup>)</span>. The log-likelihood is <span class="m">−(<i>n</i>/2) log(2π<i>σ</i><sup>2</sup>) − RSS(β) / (2<i>σ</i><sup>2</sup>)</span>. Only the last term depends on β, so maximising likelihood means minimising RSS. Laplace noise would give absolute errors instead.</p>
+
+  <details class="more">
+  <summary>Optional: how sure are we? Standard errors and t-tests</summary>
+  <p>If we collected fresh data, the slope would wobble a little. The <strong>standard error</strong> (SE) says by how much. If the slope is more than about 2 SEs away from 0, we trust that it is really not 0.</p>
+  <div class="math left">Cov(β̂) = <i>σ</i><sup>2</sup>(X<sup>T</sup>X)<sup>−1</sup>,&nbsp;&nbsp; <i>σ̂</i><sup>2</sup> = RSS / (<i>n</i> − (<i>p</i> + 1))<br>SE(<i>β̂</i><sub><i>j</i></sub>) = √(<i>σ̂</i><sup>2</sup> <i>c</i><sub><i>j</i></sub>),&nbsp;&nbsp; <i>t</i> = <i>β̂</i><sub><i>j</i></sub> / SE(<i>β̂</i><sub><i>j</i></sub>)</div>
+  <dl class="where">
+    <div><dt>Cov(β̂)</dt><dd>how the estimated coefficients would vary over fresh noise</dd></div>
+    <div><dt><i>σ</i><sup>2</sup>, <i>σ̂</i><sup>2</sup></dt><dd>the noise variance and its estimate</dd></div>
+    <div><dt><i>p</i> + 1</dt><dd>number of fitted coefficients</dd></div>
+    <div><dt><i>c</i><sub><i>j</i></sub></dt><dd>entry <i>j</i> on the diagonal of (X<sup>T</sup>X)<sup>−1</sup></dd></div>
+    <div><dt><i>t</i></dt><dd>the test statistic for "β<sub><i>j</i></sub> = 0"</dd></div>
+  </dl>
+  <p>Four dots: <i>σ̂</i><sup>2</sup> = 0.2 / (4 − 2) = 0.1. Slope: SE = √(0.1 × 0.2) ≈ 0.141 and t = 1.6 / 0.141 ≈ 11.3, giving p ≈ 0.008 (t-distribution, 2 degrees of freedom). Intercept: SE = √(0.1 × 1.5) ≈ 0.387 and t ≈ 1.29, p ≈ 0.33. At α = 0.05 the slope is significant; the intercept is not.</p>
+  </details>
+
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>A p-value is not "the chance that H<sub>0</sub> is true", and "fail to reject" does not prove β<sub><i>j</i></sub> = 0. Training R² never goes down when you add a feature, even a useless one, so never pick features by R² alone. Use adjusted R², C<sub>p</sub>, BIC or cross-validation instead (topic 6). And a simple-regression slope can mislead when features are correlated: newspaper ads look useful alone, but in a multiple regression they add nothing once radio is in the model.</p>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">07</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>OLS minimises RSS = Σ(<i>y</i><sub><i>i</i></sub> − <i>ŷ</i><sub><i>i</i></sub>)<sup>2</sup>. One feature: <span class="m"><i>β̂</i><sub>1</sub> = S<sub><i>xy</i></sub>/S<sub><i>xx</i></sub></span>, <span class="m"><i>β̂</i><sub>0</sub> = <i>ȳ</i> − <i>β̂</i><sub>1</sub><i>x̄</i></span>.</li>
+      <li>Any number of features: <span class="m">β̂ = (X<sup>T</sup>X)<sup>−1</sup>X<sup>T</sup>Y</span>, unique only with full column rank.</li>
+      <li>Ŷ = HY is the projection of Y onto the column space; the residual is perpendicular to every column.</li>
+      <li>TSS = MSS + RSS (needs an intercept); R<sup>2</sup> = 1 − RSS/TSS.</li>
+      <li>OLS is the MLE under Gaussian noise. SE(<i>β̂</i><sub><i>j</i></sub>) = √(<i>σ̂</i><sup>2</sup><i>c</i><sub><i>j</i></sub>), t = <i>β̂</i><sub><i>j</i></sub>/SE.</li>
+      <li>"Linear" means linear in β: interactions, polynomials and dummies are all allowed.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">08</span>Go deeper</h2>
+  <p>A least-squares fit and its significance test, worked by hand one line at a time, then every formula in one place and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" role="group" id="ws1" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: the best line through four dots</h4>
+      <p>Dots (1, 2), (2, 4), (3, 5), (4, 7). Fit <span class="m"><i>ŷ</i> = <i>β</i><sub>0</sub> + <i>β</i><sub>1</sub><i>x</i></span> by least squares and score it with R<sup>2</sup>.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="Four data points. Later steps add the average point, the fitted line through it, and red residual bars from the line to each dot."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work"><i>x̄</i> = (1 + 2 + 3 + 4)/4 = 2.5, &nbsp;<i>ȳ</i> = (2 + 4 + 5 + 7)/4 = 4.5.</div>
+          <p class="step-why">We found the average point. The least-squares line always passes through it.</p></li>
+        <li><div class="step-work">S<sub><i>xy</i></sub> = (−1.5)(−2.5) + (−0.5)(−0.5) + (0.5)(0.5) + (1.5)(2.5) = 3.75 + 0.25 + 0.25 + 3.75 = 8.</div>
+          <p class="step-why">For each dot we multiplied its distance from <i>x̄</i> by its distance from <i>ȳ</i>. All four products are positive: <i>x</i> and <i>y</i> rise together.</p></li>
+        <li><div class="step-work">S<sub><i>xx</i></sub> = 2.25 + 0.25 + 0.25 + 2.25 = 5, &nbsp;so <i>β̂</i><sub>1</sub> = 8 / 5 = 1.6.</div>
+          <p class="step-why">The slope is "how much they move together" divided by "how much <i>x</i> moves". Each extra unit of <i>x</i> adds 1.6 to the prediction.</p></li>
+        <li><div class="step-work"><i>β̂</i><sub>0</sub> = <i>ȳ</i> − <i>β̂</i><sub>1</sub><i>x̄</i> = 4.5 − 1.6 × 2.5 = 0.5. &nbsp;Line: <i>ŷ</i> = 0.5 + 1.6<i>x</i>.</div>
+          <p class="step-why">We chose the intercept so the line goes through the average point.</p></li>
+        <li><div class="step-work"><i>ŷ</i> = (2.1, 3.7, 5.3, 6.9); &nbsp;<i>e</i> = <i>y</i> − <i>ŷ</i> = (−0.1, 0.3, −0.3, 0.1); &nbsp;Σ<i>e</i> = 0.</div>
+          <p class="step-why">The residuals are the vertical misses. Misses above and below cancel exactly, as they always do when the model has an intercept.</p></li>
+        <li><div class="step-work">RSS = (−0.1)<sup>2</sup> + 0.3<sup>2</sup> + (−0.3)<sup>2</sup> + 0.1<sup>2</sup> = 0.01 + 0.09 + 0.09 + 0.01 = 0.2.</div>
+          <p class="step-why">We squared each miss and added them up. This residual sum of squares is what least squares made as small as possible.</p></li>
+        <li><div class="step-work">TSS = (−2.5)<sup>2</sup> + (−0.5)<sup>2</sup> + 0.5<sup>2</sup> + 2.5<sup>2</sup> = 6.25 + 0.25 + 0.25 + 6.25 = 13.</div>
+          <p class="step-why">TSS is the error of the lazy flat line at <i>ȳ</i> = 4.5, which ignores <i>x</i>. Our line leaves only 0.2 of those 13 unexplained.</p></li>
+        <li><div class="step-work">R<sup>2</sup> = 1 − 0.2 / 13 ≈ 0.985.</div>
+          <p class="step-why">The line removes about 98.5% of the squared error of the lazy model.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" role="group" data-auto aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: is the slope really not zero?</h4>
+      <p>Same four dots and fit: RSS = 0.2, <i>n</i> = 4 dots, two coefficients (intercept and slope).</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work"><i>X</i> has rows (1, 1), (1, 2), (1, 3), (1, 4). <i>X</i><sup>T</sup><i>X</i> = [[4, 10], [10, 30]], det = 4 × 30 − 10 × 10 = 20, so (<i>X</i><sup>T</sup><i>X</i>)<sup>−1</sup> = (1/20)[[30, −10], [−10, 4]] = [[1.5, −0.5], [−0.5, 0.2]].</div>
+          <p class="step-why">Each row of <i>X</i> is "1 for the intercept, then <i>x</i>". <i>X</i><sup>T</sup><i>X</i> holds <i>n</i>, Σ<i>x</i> and Σ<i>x</i><sup>2</sup>. For a 2 × 2 inverse: swap the diagonal, flip the off-diagonal signs, divide by the determinant.</p></li>
+        <li><div class="step-work"><i>σ̂</i><sup>2</sup> = RSS / (<i>n</i> − 2) = 0.2 / 2 = 0.1.</div>
+          <p class="step-why">We estimated the noise variance. We divide by 4 − 2 because two numbers (slope and intercept) were already fitted from the same data.</p></li>
+        <li><div class="step-work">Diagonal of (X<sup>T</sup>X)<sup>−1</sup>: <i>c</i><sub>0</sub> = 1.5 (intercept), &nbsp;<i>c</i><sub>1</sub> = 0.2 (slope).</div>
+          <p class="step-why">These say how sensitive each coefficient is to noise for this particular spread of <i>x</i> values. For the slope, <i>c</i><sub>1</sub> = 1/S<sub><i>xx</i></sub> = 1/5: widely spread inputs pin the slope down well, so <i>c</i><sub>1</sub> is small.</p></li>
+        <li><div class="step-work">SE(<i>β̂</i><sub>1</sub>) = √(0.1 × 0.2) = √0.02 ≈ 0.141.</div>
+          <p class="step-why">With fresh noise, the slope would typically wobble by about 0.14.</p></li>
+        <li><div class="step-work"><i>t</i> = <i>β̂</i><sub>1</sub> / SE = 1.6 / 0.141 ≈ 11.3.</div>
+          <p class="step-why">The slope sits more than 11 standard errors away from 0. Now we ask how surprising that would be if the true slope were 0.</p></li>
+        <li><div class="step-work">Degrees of freedom = <i>n</i> − (number of fitted coefficients) = 4 − 2 = 2. &nbsp;p = area of the <i>t</i>-curve beyond ±11.3 ≈ 0.008.</div>
+          <p class="step-why">If the true slope were 0, <i>t</i> would follow a <strong><i>t</i>-curve</strong>: a bell with fatter tails, fatter still when the degrees of freedom are few. The <strong>p-value</strong> is the area of that curve beyond ±11.3. Software or a <i>t</i>-table gives it; for 2 degrees of freedom there is a shortcut, p = 1 − <i>t</i>/√(<i>t</i><sup>2</sup> + 2) = 0.008. So a slope this far out would happen less than 1% of the time by luck.</p></li>
+        <li><div class="step-work">SE(<i>β̂</i><sub>0</sub>) = √(0.1 × 1.5) ≈ 0.387; &nbsp;<i>t</i> = 0.5 / 0.387 ≈ 1.29; &nbsp;p = 1 − 1.29/√(1.29<sup>2</sup> + 2) ≈ 0.33.</div>
+          <p class="step-why">The intercept is only about 1.3 standard errors from 0. That is easily explained by noise.</p></li>
+        <li><div class="step-work">At <i>α</i> = 0.05: slope significant (0.008 &lt; 0.05), intercept not (0.33 &gt; 0.05).</div>
+          <p class="step-why">We trust that <i>x</i> really matters. We cannot tell whether the line truly passes through 0, which is not the same as proving it does.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Residual sum of squares</h4>
+      <div class="math">RSS = Σ<sub><i>i</i></sub> (<i>y</i><sub><i>i</i></sub> − <i>β</i><sub>0</sub> − <i>β</i><sub>1</sub><i>x</i><sub><i>i</i></sub>)<sup>2</sup> = Σ<sub><i>i</i></sub> <i>e</i><sub><i>i</i></sub><sup>2</sup></div>
+      <dl class="where">
+        <div><dt><i>e</i><sub><i>i</i></sub></dt><dd>residual: vertical miss of dot <i>i</i></dd></div>
+      </dl>
+      <p class="use-when">you score how badly a line fits.</p>
+    </li>
+    <li class="formula-card">
+      <h4>One-feature OLS</h4>
+      <div class="math left"><i>β̂</i><sub>1</sub> = S<sub><i>xy</i></sub> / S<sub><i>xx</i></sub>, &nbsp;<i>β̂</i><sub>0</sub> = <i>ȳ</i> − <i>β̂</i><sub>1</sub><i>x̄</i><br>S<sub><i>xy</i></sub> = Σ(<i>x</i><sub><i>i</i></sub> − <i>x̄</i>)(<i>y</i><sub><i>i</i></sub> − <i>ȳ</i>), &nbsp;S<sub><i>xx</i></sub> = Σ(<i>x</i><sub><i>i</i></sub> − <i>x̄</i>)<sup>2</sup></div>
+      <dl class="where">
+        <div><dt><i>x̄</i>, <i>ȳ</i></dt><dd>averages of inputs and outputs</dd></div>
+        <div><dt>hat, as in <i>β̂</i></dt><dd>estimated from data</dd></div>
+      </dl>
+      <p class="use-when">you fit a straight line by hand (Example 1).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Normal equations</h4>
+      <div class="math left">RSS(β) = ‖Y − Xβ‖<sup>2</sup><br>∇RSS = −2X<sup>T</sup>(Y − Xβ)<br>X<sup>T</sup>Xβ̂ = X<sup>T</sup>Y<br>β̂ = (X<sup>T</sup>X)<sup>−1</sup>X<sup>T</sup>Y</div>
+      <dl class="where">
+        <div><dt>X</dt><dd>design matrix, <i>n</i> × (<i>p</i> + 1), with a column of 1s</dd></div>
+        <div><dt>Y</dt><dd>column of outputs</dd></div>
+      </dl>
+      <p class="use-when">there are several features; it needs X to have full column rank.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Hat matrix</h4>
+      <div class="math">Ŷ = HY, &nbsp;H = X(X<sup>T</sup>X)<sup>−1</sup>X<sup>T</sup>, &nbsp;H<sup>2</sup> = H</div>
+      <dl class="where">
+        <div><dt>Ŷ</dt><dd>fitted values: the shadow of Y on the columns of X</dd></div>
+      </dl>
+      <p class="use-when">you think of the fit as a projection, or need fitted values in one step.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Sums of squares and R<sup>2</sup></h4>
+      <div class="math left">TSS = Σ(<i>y</i><sub><i>i</i></sub> − <i>ȳ</i>)<sup>2</sup>, &nbsp;MSS = Σ(<i>ŷ</i><sub><i>i</i></sub> − <i>ȳ</i>)<sup>2</sup><br>TSS = MSS + RSS, &nbsp;R<sup>2</sup> = 1 − RSS / TSS</div>
+      <dl class="where">
+        <div><dt>TSS</dt><dd>error of the flat line at <i>ȳ</i></dd></div>
+        <div><dt>MSS</dt><dd>the part the model explains</dd></div>
+      </dl>
+      <p class="use-when">you report how much of the variation a model explains (needs an intercept).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Error sizes</h4>
+      <div class="math left">MSE = RSS / <i>n</i>, &nbsp;RMSE = √MSE<br>MAE = (1/<i>n</i>) Σ|<i>e</i><sub><i>i</i></sub>|</div>
+      <dl class="where">
+        <div><dt><i>n</i></dt><dd>number of dots (four dots: 0.05, 0.224, 0.2)</dd></div>
+      </dl>
+      <p class="use-when">you want a typical error in the same units as <i>y</i>.</p>
+    </li>
+    <li class="formula-card">
+      <h4>OLS as maximum likelihood</h4>
+      <div class="math">ℓ(β) = −(<i>n</i>/2) log(2π<i>σ</i><sup>2</sup>) − RSS(β) / (2<i>σ</i><sup>2</sup>)</div>
+      <dl class="where">
+        <div><dt><i>σ</i><sup>2</sup></dt><dd>variance of the Gaussian noise <i>ε</i><sub><i>i</i></sub> ~ 𝒩(0, <i>σ</i><sup>2</sup>)</dd></div>
+      </dl>
+      <p class="use-when">you need to justify squared error: maximising ℓ is minimising RSS.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Standard errors and t</h4>
+      <div class="math left">Cov(β̂) = <i>σ</i><sup>2</sup>(X<sup>T</sup>X)<sup>−1</sup><br><i>σ̂</i><sup>2</sup> = RSS / (<i>n</i> − (<i>p</i> + 1))<br>SE(<i>β̂</i><sub><i>j</i></sub>) = √(<i>σ̂</i><sup>2</sup> <i>c</i><sub><i>j</i></sub>)<br><i>t</i> = <i>β̂</i><sub><i>j</i></sub> / SE(<i>β̂</i><sub><i>j</i></sub>)</div>
+      <dl class="where">
+        <div><dt><i>c</i><sub><i>j</i></sub></dt><dd>diagonal entry <i>j</i> of (X<sup>T</sup>X)<sup>−1</sup></dd></div>
+        <div><dt><i>p</i> + 1</dt><dd>number of fitted coefficients</dd></div>
+      </dl>
+      <p class="use-when">you test whether a coefficient could really be 0 (Example 2).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Interaction</h4>
+      <div class="math left"><i>y</i> = <i>β</i><sub>0</sub> + <i>β</i><sub>1</sub>TV + <i>β</i><sub>2</sub>Radio<br>&nbsp; &nbsp; + <i>β</i><sub>3</sub>(TV × Radio)<span class="eq-note">TV slope = <i>β</i><sub>1</sub> + <i>β</i><sub>3</sub>·Radio</span></div>
+      <dl class="where">
+        <div><dt><i>β</i><sub>3</sub></dt><dd>how much one input changes the other's effect</dd></div>
+      </dl>
+      <p class="use-when">two inputs boost (or dampen) each other.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Polynomial and dummy features</h4>
+      <div class="math left">mpg = <i>β</i><sub>0</sub> + <i>β</i><sub>1</sub>hp + <i>β</i><sub>2</sub>hp<sup>2</sup><br>salary = <i>β</i><sub>0</sub> + <i>β</i><sub>1</sub>·experience + <i>β</i><sub>2</sub>D</div>
+      <dl class="where">
+        <div><dt>hp<sup>2</sup></dt><dd>a new column made from an input: still linear in β</dd></div>
+        <div><dt>D</dt><dd>dummy: 1 for Tech, 0 for the baseline group (Sales)</dd></div>
+      </dl>
+      <p class="use-when">the relationship curves, or an input is a category (K levels need K − 1 dummies).</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"The best line hits the most dots"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p><i>ŷ</i> = 2<i>x</i> goes exactly through (1, 2) and (2, 4), so it must be the best.</p></div>
+        <div class="mistake-right"><p>Its RSS is 0 + 0 + 1 + 1 = 2. The OLS line hits no dot at all, yet its RSS is 0.2, ten times smaller.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Left: the line y equals 2x through two dots, with two big misses. Right: the least-squares line with four tiny misses."></svg>
+        <figcaption>Left <i>ŷ</i> = 2<i>x</i>: RSS 2. Right <i>ŷ</i> = 0.5 + 1.6<i>x</i>: RSS 0.2.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"Least squares measures the shortest distance to the line"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Each miss is the perpendicular distance from the dot to the line.</p></div>
+        <div class="mistake-right"><p>OLS uses vertical misses, <i>y</i><sub><i>i</i></sub> − <i>ŷ</i><sub><i>i</i></sub>: the error in what we predict, <i>y</i>. Perpendicular distances give a different method with a different line.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"One odd dot can't matter much"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Move the last dot from (4, 7) to (4, 1): the line barely changes.</p></div>
+        <div class="mistake-right"><p>Squaring makes big misses count hugely. The old line now has RSS 35, and the new best line flips to <i>ŷ</i> = 3.5 − 0.2<i>x</i>: a downward slope.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Higher training R² means a better model"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Keep adding features while R<sup>2</sup> goes up.</p></div>
+        <div class="mistake-right"><p>Training R<sup>2</sup> never goes down when you add a column, even pure noise. Judge with adjusted R<sup>2</sup>, C<sub>p</sub>, BIC or cross-validation.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"p = 0.33 proves the intercept is 0"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>A large p-value shows the null hypothesis is true, and a p-value is the chance it is true.</p></div>
+        <div class="mistake-right"><p>A p-value is the chance of data this extreme <em>if</em> the null were true. "Fail to reject" only means the data cannot tell; with 4 dots, that is no surprise.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="bias-variance.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Bias-variance, overfitting &amp; cross-validation</span><span class="lead-why">Why more features can fit the training data better and predict new data worse.</span></a></li>
+    <li><a class="lead-card" href="vectors-projections.html"><span class="lead-kicker">Look back</span><span class="lead-title">Vectors, dot product &amp; projection</span><span class="lead-why">The shadow picture behind the normal equations and the hat matrix.</span></a></li>
+    <li><a class="lead-card" href="gradient-descent.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Gradient descent, SGD &amp; momentum</span><span class="lead-why">The same RSS bowl, minimised step by step when the formula is too costly.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="mle-convexity.html"><small>← Previous</small><span class="title">Maximum likelihood &amp; convexity</span></a>
+  <a class="next" href="bias-variance.html"><small>Next →</small><span class="title">Bias-variance, overfitting &amp; cross-validation</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ================= VIZ 1: drag the line, see the squares ================= */
+  var svg1 = V.$('#v1-svg');
+  var P = V.plot(svg1, { w: 640, h: 400, m: { t: 16, r: 16, b: 36, l: 40 }, x: [0, 6], y: [0, 9] });
+  V.axes(P.layer('axes', true), P.xs, P.ys, { xTicks: 6, yTicks: 9, xLabel: 'x (flyers, hundreds)', yLabel: 'y (cakes, dozens)' });
+  var xs = P.xs, ys = P.ys;
+  var tssG = P.layer('tss'), sqG = P.layer('sq'), resG = P.layer('res');
+  var lineEl = V.svg('line', { 'class': 'curve s-accent' }, P.layer('line'));
+  var meanEl = V.svg('line', { 'class': 'curve thin dashed s-muted' }, P.layer('line'));
+  var ptsG = P.layer('pts', true), handG = P.layer('hand', true);
+  var XL = 0.5, XRt = 5.5;
+  var DATA0 = [[1, 2], [2, 4], [3, 5], [4, 7]];
+  var s1 = { pts: DATA0.map(function (p) { return p.slice(); }), b0: 0, b1: 2, sq: true, tss: false };
+  var rngAdd = V.rng(21);
+
+  function ols() {
+    var n = s1.pts.length, X = s1.pts.map(function (p) { return [1, p[0]]; }), y = s1.pts.map(function (p) { return p[1]; });
+    var b = n >= 2 ? V.mat.lstsq(X, y) : null;
+    return b;
+  }
+  function rssOf(b0, b1) { return V.sum(s1.pts.map(function (p) { var e = p[1] - b0 - b1 * p[0]; return e * e; })); }
+
+  var handles = [];
+  function mkHandle(xv) {
+    var g = V.svg('g', {}, handG);
+    V.svg('circle', { r: 16, 'class': 'ring' }, g);
+    V.svg('circle', { r: 7, 'class': 'f-surface s-accent', 'stroke-width': 2.5 }, g);
+    V.drag(g, {
+      svg: svg1, label: 'Line handle at x = ' + xv + '. Drag up or down, or use arrow keys.', keyStep: ys(0) - ys(0.1),
+      getPos: function () { return { x: xs(xv), y: ys(s1.b0 + s1.b1 * xv) }; },
+      onMove: function (p) {
+        stopAnim();
+        var yv = V.clamp(Math.round(ys.invert(p.y) * 10) / 10, -2, 11);
+        var other = xv === XL ? XRt : XL, yo = s1.b0 + s1.b1 * other;
+        s1.b1 = (yv - yo) / (xv - other);
+        s1.b0 = yv - s1.b1 * xv;
+        draw1();
+      }
+    });
+    return g;
+  }
+  handles = [mkHandle(XL), mkHandle(XRt)];
+
+  function rebuildPts() {
+    V.clear(ptsG);
+    s1.pts.forEach(function (pt, i) {
+      var g = V.svg('g', {}, ptsG);
+      V.svg('circle', { r: 14, 'class': 'ring' }, g);
+      V.svg('circle', { r: 6, 'class': 'f-blue' }, g);
+      g.setAttribute('data-i', i);
+      V.drag(g, {
+        svg: svg1, label: 'Data point ' + (i + 1) + '. Drag, or use arrow keys.', keyStep: xs(0.1) - xs(0),
+        getPos: function () { return { x: xs(s1.pts[i][0]), y: ys(s1.pts[i][1]) }; },
+        onMove: function (p) { stopAnim(); s1.pts[i] = [V.clamp(Math.round(xs.invert(p.x) * 10) / 10, 0.1, 5.9), V.clamp(Math.round(ys.invert(p.y) * 10) / 10, 0.1, 8.9)]; draw1(); }
+      });
+    });
+  }
+
+  function draw1() {
+    var b0 = s1.b0, b1 = s1.b1, n = s1.pts.length;
+    V.attr(lineEl, { x1: xs(-1), y1: ys(b0 - b1), x2: xs(7), y2: ys(b0 + 7 * b1) });
+    handles[0].setAttribute('transform', 'translate(' + xs(XL) + ',' + ys(b0 + b1 * XL) + ')');
+    handles[1].setAttribute('transform', 'translate(' + xs(XRt) + ',' + ys(b0 + b1 * XRt) + ')');
+    var ybar = V.mean(s1.pts.map(function (p) { return p[1]; }));
+    var ky = ys(0) - ys(1);
+    V.clear(sqG); V.clear(resG); V.clear(tssG);
+    var rss = 0, tss = 0, se = 0;
+    s1.pts.forEach(function (p, i) {
+      var yh = b0 + b1 * p[0], e = p[1] - yh, side = Math.abs(e) * ky;
+      rss += e * e; se += e; tss += (p[1] - ybar) * (p[1] - ybar);
+      var top = Math.min(ys(p[1]), ys(yh));
+      if (s1.tss) {
+        var st = Math.abs(p[1] - ybar) * ky, tt = Math.min(ys(p[1]), ys(ybar));
+        V.svg('rect', { x: xs(p[0]) - st, y: tt, width: st, height: st, 'class': 'f-none s-muted', 'stroke-dasharray': '4 3' }, tssG);
+      }
+      if (s1.sq) V.svg('rect', { x: xs(p[0]), y: top, width: side, height: side, 'class': 'fs-red s-red', 'stroke-width': 1, 'fill-opacity': 0.75 }, sqG);
+      V.svg('line', { x1: xs(p[0]), x2: xs(p[0]), y1: ys(p[1]), y2: ys(yh), 'class': 'curve thin s-red' }, resG);
+      ptsG.childNodes[i].setAttribute('transform', 'translate(' + xs(p[0]) + ',' + ys(p[1]) + ')');
+    });
+    meanEl.style.display = s1.tss ? '' : 'none';
+    V.attr(meanEl, { x1: xs(0), x2: xs(6), y1: ys(ybar), y2: ys(ybar) });
+    var b = ols(), rssMin = b ? rssOf(b[0], b[1]) : NaN;
+    V.text('#v1-eq', 'ŷ = ' + V.num(+b0.toFixed(3), 4) + (b1 < 0 ? ' − ' : ' + ') + V.num(+Math.abs(b1).toFixed(3), 4) + 'x');
+    V.text('#v1-rss', V.fmt(rss, 3));
+    V.text('#v1-tssv', V.fmt(tss, 3));
+    V.text('#v1-r2', tss > 0 ? V.fmt(1 - rss / tss, 3) : '—');
+    V.text('#v1-se', V.fmt(se, 3));
+    V.text('#v1-ols', b ? 'ŷ = ' + V.num(+b[0].toFixed(3), 4) + (b[1] < 0 ? ' − ' : ' + ') + V.num(+Math.abs(b[1]).toFixed(3), 4) + 'x, RSS ' + V.num(+rssMin.toFixed(3), 4) : 'needs 2 different x');
+    var el = V.$('#v1-verdict'), msg, cls = '';
+    if (!b) msg = 'OLS needs at least two dots with different x values.';
+    else if (rss - rssMin < 1e-6) {
+      msg = 'This is the least-squares line: no other line has a smaller red area. R² = ' + (tss > 0 ? V.fmt(1 - rss / tss, 3) : '—') + ' and the residuals sum to ' + V.fmt(se, 3) + '.';
+      cls = 'good';
+    } else {
+      msg = 'Your RSS is ' + V.fmt(rss, 3) + ', which is ' + V.num(rss / rssMin, 3) + ' times the best possible ' + V.fmt(rssMin, 3) + '.';
+      if (tss > 0 && rss > tss) { msg += ' It is even worse than the flat mean line (R² < 0).'; cls = 'bad'; }
+    }
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+
+  var tween = null, safetyT = null;
+  function stopAnim() { if (tween) tween.stop(); if (safetyT) { clearTimeout(safetyT); safetyT = null; } }
+  function animateTo(b0, b1) {
+    stopAnim();
+    if (V.reducedMotion()) { s1.b0 = b0; s1.b1 = b1; draw1(); return; }
+    var a0 = s1.b0, a1 = s1.b1, T = 0.6;
+    // tween the two handle heights so the motion looks natural
+    var yA0 = a0 + a1 * XL, yB0 = a0 + a1 * XRt, yA1 = b0 + b1 * XL, yB1 = b0 + b1 * XRt;
+    tween = V.loop(function (dt, t) {
+      var u = Math.min(t / T, 1), e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+      var yA = V.lerp(yA0, yA1, e), yB = V.lerp(yB0, yB1, e);
+      s1.b1 = (yB - yA) / (XRt - XL); s1.b0 = yA - s1.b1 * XL;
+      if (u >= 1) { s1.b0 = b0; s1.b1 = b1; }
+      draw1();
+      return u < 1;
+    }).start();
+    // safety net: if animation frames are paused (background tab), still land on the answer
+    safetyT = setTimeout(function () { safetyT = null; if (s1.b0 !== b0 || s1.b1 !== b1) { if (tween) tween.stop(); s1.b0 = b0; s1.b1 = b1; draw1(); } }, (T + 0.4) * 1000);
+  }
+  V.$('#v1-fit').addEventListener('click', function () { var b = ols(); if (b) animateTo(b[0], b[1]); });
+  V.$('#v1-add').addEventListener('click', function () {
+    if (s1.pts.length >= 12) return;
+    stopAnim();
+    var b = ols() || [1, 1.5], x = Math.round((0.5 + rngAdd() * 5) * 10) / 10;
+    var y = V.clamp(Math.round((b[0] + b[1] * x + V.gauss(rngAdd, 0, 0.8)) * 10) / 10, 0.2, 8.8);
+    s1.pts.push([x, y]); rebuildPts(); draw1();
+  });
+  V.$('#v1-del').addEventListener('click', function () { if (s1.pts.length > 2) { stopAnim(); s1.pts.pop(); rebuildPts(); draw1(); } });
+  function reset1(b0, b1, pts) {
+    stopAnim();
+    s1.pts = (pts || DATA0).map(function (p) { return p.slice(); });
+    s1.b0 = b0; s1.b1 = b1; rebuildPts(); draw1();
+  }
+  V.$('#v1-reset').addEventListener('click', function () { reset1(0, 2); });
+  V.bindCheck('#v1-sq', function (on) { s1.sq = on; draw1(); });
+  var TSSC = V.bindCheck('#v1-tss', function (on) { s1.tss = on; draw1(); });
+  var TRY1 = {
+    two: function () { TSSC.set(false); reset1(0, 2); },
+    ols: function () { TSSC.set(false); reset1(0, 2); var b = ols(); animateTo(b[0], b[1]); },
+    flat: function () { reset1(4.5, 0); TSSC.set(true); },
+    outlier: function () { TSSC.set(false); reset1(0.5, 1.6, [[1, 2], [2, 4], [3, 5], [4, 1]]); },
+    balance: function () { TSSC.set(false); reset1(1, 1, [[0.8, 3.1], [1.9, 2.6], [2.7, 5.2], [3.6, 4.4], [4.8, 7.6], [5.4, 6.3]]); var b = ols(); animateTo(b[0], b[1]); }
+  };
+  V.$$('[data-try]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      TRY1[btn.getAttribute('data-try')]();
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  rebuildPts(); draw1();
+
+  /* ================= VIZ 2: interaction ================= */
+  var svg2 = V.$('#v2-svg');
+  var P2 = V.plot(svg2, { w: 640, h: 300, m: { t: 16, r: 70, b: 40, l: 44 }, x: [0, 300], y: [0, 40] });
+  V.axes(P2.layer('axes', true), P2.xs, P2.ys, { xTicks: 6, yTicks: 4, xLabel: 'TV budget ($1000s)', yLabel: 'predicted sales (1000s of units)' });
+  var ghostG = P2.layer('ghost'), curG = P2.layer('cur', true);
+  function sales(tv, r) { return 6.7502 + 0.0191 * tv + 0.0289 * r + 0.0011 * tv * r; }
+  [0, 25, 50].forEach(function (r) {
+    V.svg('line', { x1: P2.xs(0), y1: P2.ys(sales(0, r)), x2: P2.xs(300), y2: P2.ys(sales(300, r)), 'class': 'curve thin dashed s-muted' }, ghostG);
+    V.svg('text', { x: P2.xs(300) + 6, y: P2.ys(sales(300, r)) + 4, 'class': 'lbl-sm', text: 'radio ' + r }, ghostG);
+  });
+  var curLine = V.svg('line', { 'class': 'curve s-accent' }, curG);
+  var curDot = V.svg('circle', { r: 6, 'class': 'f-accent' }, curG);
+  function draw2(r) {
+    V.attr(curLine, { x1: P2.xs(0), y1: P2.ys(sales(0, r)), x2: P2.xs(300), y2: P2.ys(sales(300, r)) });
+    V.attr(curDot, { cx: P2.xs(100), cy: P2.ys(sales(100, r)) });
+    var slopeUnits = (0.0191 + 0.0011 * r) * 1000;
+    V.text('#v2-slope', V.num(+slopeUnits.toFixed(1), 4) + ' units');
+    V.text('#v2-at', V.fmt(sales(100, r), 2) + ' thousand');
+    var el = V.$('#v2-verdict');
+    V.text(el, 'With radio = ' + r + ', the TV slope is 0.0191 + 0.0011 × ' + r + ' = ' + V.fmt(0.0191 + 0.0011 * r, 4) + ' thousand units per $1000, that is ' + V.num(+slopeUnits.toFixed(1), 4) + ' units. Without the interaction term, every line would be parallel.');
+  }
+  var SR = V.bindSlider('#v2-r', { out: '#v2-r-out', fmt: function (v) { return String(v); }, onInput: draw2 });
+  V.$$('[data-try2]').forEach(function (btn) {
+    btn.addEventListener('click', function () { SR.set(+btn.getAttribute('data-try2')); V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' }); });
+  });
+  draw2(SR.get());
+})();
+/* ================= GO DEEPER: worked-example stepper and mistake picture ================= */
+(function () {
+  'use strict';
+  var DX = [1, 2, 3, 4], DY = [2, 4, 5, 7], n = DX.length;
+  var mx = V.mean(DX), my = V.mean(DY);
+  var sxy = V.sum(DX.map(function (x, i) { return (x - mx) * (DY[i] - my); }));
+  var sxx = V.sum(DX.map(function (x) { return (x - mx) * (x - mx); }));
+  var b1 = sxy / sxx, b0 = my - b1 * mx;
+  var yh = DX.map(function (x) { return b0 + b1 * x; });
+  var rss = V.sum(DY.map(function (y, i) { return (y - yh[i]) * (y - yh[i]); }));
+  var tss = V.sum(DY.map(function (y) { return (y - my) * (y - my); }));
+
+  var svgA = V.$('#ws1-svg');
+  var PA = V.plot(svgA, { w: 320, h: 230, m: { t: 18, r: 12, b: 34, l: 36 }, x: [0, 5], y: [0, 8] });
+  V.axes(PA.layer('axes', true), PA.xs, PA.ys, { xTicks: 5, yTicks: 4, xLabel: 'x', yLabel: 'y' });
+  var guide = PA.layer('guide'), resG = PA.layer('res');
+  V.svg('line', { x1: PA.xs(mx), x2: PA.xs(mx), y1: PA.ys(0), y2: PA.ys(8), 'class': 'curve thin dashed s-muted' }, guide);
+  V.svg('line', { x1: PA.xs(0), x2: PA.xs(5), y1: PA.ys(my), y2: PA.ys(my), 'class': 'curve thin dashed s-muted' }, guide);
+  var line = V.svg('line', { x1: PA.xs(0), y1: PA.ys(b0), x2: PA.xs(5), y2: PA.ys(b0 + 5 * b1), 'class': 'curve s-accent' }, PA.layer('line'));
+  DX.forEach(function (x, i) {
+    V.svg('line', { x1: PA.xs(x), x2: PA.xs(x), y1: PA.ys(yh[i]), y2: PA.ys(DY[i]), 'class': 'curve s-red' }, resG);
+  });
+  var dots = PA.layer('dots');
+  DX.forEach(function (x, i) { V.svg('circle', { cx: PA.xs(x), cy: PA.ys(DY[i]), r: 5, 'class': 'f-blue' }, dots); });
+  var mean = V.svg('circle', { cx: PA.xs(mx), cy: PA.ys(my), r: 5, 'class': 'f-surface s-ink2' }, dots);
+  function vis(el, on) { V.attr(el, { visibility: on ? null : 'hidden' }); }
+  function drawA(i) {
+    vis(guide, true); vis(mean, true); vis(line, i >= 3); vis(resG, i >= 4 && i !== 6);
+    var cap = 'average point (' + V.num(mx, 3) + ', ' + V.num(my, 3) + ')';
+    if (i === 1) cap = 'Sxy = ' + V.num(sxy, 3);
+    if (i === 2) cap = 'Sxx = ' + V.num(sxx, 3) + ', slope = ' + V.num(b1, 3);
+    if (i === 3) cap = 'ŷ = ' + V.num(b0, 3) + ' + ' + V.num(b1, 3) + 'x';
+    if (i === 4) cap = 'residuals ' + DY.map(function (y, k) { return V.fmt(y - yh[k], 1); }).join(', ');
+    if (i === 5) cap = 'RSS = ' + V.num(rss, 3);
+    if (i === 6) cap = 'TSS = ' + V.num(tss, 3) + ' (flat line at ' + V.num(my, 3) + ')';
+    if (i === 7) cap = 'R² = ' + V.fmt(1 - rss / tss, 3);
+    V.text('#ws1-cap', cap);
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Mistake picture: y = 2x vs OLS ---- */
+  var svgM = V.$('#mk1-svg');
+  V.attr(svgM, { viewBox: '0 0 420 170' });
+  [{ a: 0, b: 2, ox: 20 }, { a: b0, b: b1, ox: 225 }].forEach(function (c) {
+    var xs = V.scale([0, 4.6], [c.ox, c.ox + 175]), ys = V.scale([0, 8.5], [160, 22]);
+    var g = V.svg('g', {}, svgM);
+    V.svg('line', { x1: xs(0), x2: xs(4.6), y1: ys(0), y2: ys(0), 'class': 'ax' }, g);
+    V.svg('line', { x1: xs(0), x2: xs(4.6), y1: ys(c.a), y2: ys(c.a + 4.6 * c.b), 'class': 'curve s-accent' }, g);
+    var r = 0;
+    DX.forEach(function (x, i) {
+      var p = c.a + c.b * x; r += (DY[i] - p) * (DY[i] - p);
+      V.svg('line', { x1: xs(x), x2: xs(x), y1: ys(p), y2: ys(DY[i]), 'class': 'curve s-red' }, g);
+      V.svg('circle', { cx: xs(x), cy: ys(DY[i]), r: 4, 'class': 'f-blue' }, g);
+    });
+    V.svg('text', { x: xs(2.3), y: 14, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'RSS = ' + V.num(r, 3) }, g);
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,701 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Expense-sharing app · System design</title>
+<meta name="description" content="How to answer the expense-sharing (Splitwise-style) LLD question out loud: split strategies with exact cent rounding, a net-balance ledger, debt simplification with a greedy heap and an exact bitmask DP, thread safety and idempotency, with a complete Python program and tests.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Expense-sharing app</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD question 4 of 14</p>
+  <h1>Design an expense-sharing app</h1>
+  <p class="big-idea">Three things decide this answer: <em>money in integer cents with shares that always add up, a ledger of net balances, and an honest answer to "minimise the number of payments"</em>, which is NP-hard.</p>
+  <div class="hero-meta"><span>60-minute LLD round</span><span>Level: mid to senior</span><span>Uses: <a href="behavioral.html">strategy</a>, <a href="concurrency.html">locks</a>, <a href="distributed-transactions.html">idempotency keys</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design an app like Splitwise. Friends in a group add expenses, split equally, by exact amounts or by percentage. Show who owes whom, and suggest the fewest payments to settle up.</p>
+    <p class="sd-q-meta">Popular because it mixes modelling, a real algorithm and money handling in one hour.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do split rules sit behind one interface, and do the shares add up to the total to the cent?</li>
+      <li>Do you know that greedy simplification gives at most n − 1 payments, and that the true minimum is NP-hard?</li>
+      <li>Do you protect the ledger: atomic updates, retries that don't double-count, no floats?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 60-minute LLD round">
+  <span class="sd-label"><span>Time budget</span><span>60 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:10"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">10-20</span></a></li>
+    <li style="--m:5"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">20-25</span></a></li>
+    <li style="--m:20"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">25-45</span></a></li>
+    <li style="--m:7"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Concurrency</span><span class="tb-min">45-52</span></a></li>
+    <li style="--m:5"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">52-57</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">57-60</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Scope and money rules</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Before I model anything, let me agree the use cases and two money rules, because the rounding rule changes the code.</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> Create a group of members.</li>
+        <li><b>F2</b> Add an expense: who paid, the total, and a split: equal, exact amounts, or percentages, among all or some members.</li>
+        <li><b>F3</b> Show each member's net balance: positive means the group owes them.</li>
+        <li><b>F4</b> Suggest a short list of payments that settles everyone, and record a payment when it happens.</li>
+        <li><b>N1</b> Money is <strong>integer cents</strong>, and every expense's shares add up to its total exactly.</li>
+        <li><b>N2</b> Several phones add expenses to the same group at once; a retried request must not be counted twice.</li>
+        <li class="out"><b>—</b> Out of scope: multiple currencies, recurring expenses, notifications, comments, real payments.</li>
+      </ul>
+      <p>Questions: "When 10.00 is split three ways, who pays the extra cent? I'll give it deterministically, by largest remainder then by name." "Fewest payments: exact minimum or good enough? I'll do the standard greedy and explain the exact one." "Do we keep pairwise debts or only net balances? Net is enough for settling; I'll say what pairwise adds."</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>The extra-cent question shows you've thought about money before writing a float.</li>
+        <li><b>Draw now</b>F1-F4, N1-N2, and "10.00 ÷ 3 = 3.34 + 3.33 + 3.33" in a corner.</li>
+        <li><b>Seniority signal</b>Raising retries and idempotency in an LLD round: phones on bad networks resend.</li>
+        <li><b>Common mistake</b>Dividing a float and rounding each share, so the shares add up to 9.99 or 10.01.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">Entities and the ledger</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Noun</th><th scope="col">Kind</th><th scope="col">Why</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Expense</th><td>Value object</td><td>Immutable once recorded: payer, total, and the computed shares</td></tr>
+            <tr><th scope="row">Transfer</th><td>Value object</td><td>"Debtor pays creditor n cents": a suggestion or a recorded settlement</td></tr>
+            <tr><th scope="row">SplitStrategy</th><td>Interface</td><td>Equal, exact, percent; turns a total into shares</td></tr>
+            <tr><th scope="row">Group</th><td>Aggregate root</td><td>Members, expenses and the net ledger; every change goes through it</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The ledger is one number per member: <strong>net = paid − owed</strong>. Adding an expense adds the total to the payer and subtracts each share from its owner, so the nets always sum to zero. That invariant is my main assert, so <code>add_expense</code> also refuses a share, or a settlement, that names someone outside the group.</p>
+      <ul class="script">
+        <li>I store shares on the expense, computed once, not the split rule. If the rounding rule changes next year, old expenses don't silently move by a cent.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>"Nets always sum to zero" gives you a one-line correctness check you can run after every operation.</li>
+        <li><b>Draw now</b>Four boxes and the formula net = paid − owed.</li>
+        <li><b>Seniority signal</b>"Group is the aggregate root": one lock, one consistency boundary.</li>
+        <li><b>Term</b><i>Aggregate root</i>: the one object every change must go through, so it can guard the invariant with one lock.</li>
+        <li><b>Common mistake</b>A User class holding balances with every other user, updated from both sides: twice the writes, twice the bugs.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Class diagram, built up in four steps</h2><span class="phase-time">min 10-20</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>Values, the group, the split strategies, then the two simplification functions.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">Expense sharing: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 500" role="img" aria-label="Class diagram. Group composes many Expenses and uses a SplitStrategy interface, implemented by EqualSplit, ExactSplit and PercentSplit. Group uses the simplify_greedy function, which returns Transfers, and the min_transfers function, which computes the exact minimum."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Values"><b>Values.</b> Expense stores the computed shares, not the rule. Transfer is one suggested or recorded payment.</li>
+      <li data-title="Group"><b>Group.</b> The aggregate root: members, the expense list, the net ledger, the idempotency keys seen, and one lock.</li>
+      <li data-title="Split strategies"><b>Split strategies.</b> One method, total and members in, shares out. Every strategy goes through the same exact rounding helper.</li>
+      <li data-title="Simplify"><b>Simplify.</b> Greedy with two max-heaps for the app; an exact bitmask DP to explain, and to check greedy on small groups.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>◆ composition</li><li>△ implements</li><li>→ uses</li><li>⇢ depends on</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Why simplification works: only net balances matter. If A owes B 40, B owes C 40 and C owes A 10, then B is square, A is down 30 and C is up 30. One payment, A to C, settles all three debts.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-20</span></p>
+      <ul>
+        <li><b>Why say this</b>The three-person cycle makes "net balances" obvious in ten seconds.</li>
+        <li><b>Draw now</b>The before-and-after picture below.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="graph-title">
+    <p class="sd-fig-title" id="graph-title">Simplifying debts: three IOUs become one payment</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Debt graph, scrollable">
+      <svg class="sd-diagram" viewBox="0 0 880 280" role="img" aria-label="Left: A owes B 40, B owes C 40, C owes A 10, three payments. Net balances: A minus 30, B 0, C plus 30. Right: after simplification, A pays C 30, one payment.">
+        <g class="sd-zone" transform="translate(16 12)"><rect width="400" height="256" rx="8"/><text x="10" y="18">Before: pairwise IOUs (3 payments)</text></g>
+        <g class="sd-zone" transform="translate(464 12)"><rect width="400" height="256" rx="8"/><text x="10" y="18">After: from net balances (1 payment)</text></g>
+        <g class="sd-client" transform="translate(56 196)"><rect width="88" height="48" rx="6"/><text class="sd-t" x="44" y="22">A</text><text class="sd-ts" x="44" y="38">net −30</text></g>
+        <g class="sd-client" transform="translate(172 52)"><rect width="88" height="48" rx="6"/><text class="sd-t" x="44" y="22">B</text><text class="sd-ts" x="44" y="38">net 0</text></g>
+        <g class="sd-client" transform="translate(288 196)"><rect width="88" height="48" rx="6"/><text class="sd-t" x="44" y="22">C</text><text class="sd-ts" x="44" y="38">net +30</text></g>
+        <path class="sd-arrow" d="M100 196 V76 H172"/><text class="sd-elabel mid" x="100" y="136">40</text>
+        <path class="sd-arrow" d="M260 76 H332 V196"/><text class="sd-elabel mid" x="332" y="136">40</text>
+        <path class="sd-arrow" d="M288 228 H144"/><text class="sd-elabel mid" x="216" y="222">10</text>
+        <g class="sd-client" transform="translate(504 196)"><rect width="88" height="48" rx="6"/><text class="sd-t" x="44" y="22">A</text><text class="sd-ts" x="44" y="38">pays 30</text></g>
+        <g class="sd-client dim" transform="translate(620 52)"><rect width="88" height="48" rx="6"/><text class="sd-t" x="44" y="22">B</text><text class="sd-ts" x="44" y="38">square</text></g>
+        <g class="sd-client" transform="translate(736 196)"><rect width="88" height="48" rx="6"/><text class="sd-t" x="44" y="22">C</text><text class="sd-ts" x="44" y="38">gets 30</text></g>
+        <path class="sd-arrow focal" d="M592 220 H736"/><text class="sd-elabel mid" x="664" y="214">30</text>
+      </svg>
+    </div>
+    <figcaption>Greedy settles n people with at most n − 1 payments: each step zeroes at least one person.</figcaption>
+  </figure>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">Strategy, exact rounding and the simplification algorithm</h2><span class="phase-time">min 20-25</span></div>
+  <div class="beat">
+    <div class="say">
+      <p><strong>Strategy</strong> for splits: EqualSplit, ExactSplit and PercentSplit implement <code>shares(total, members)</code>. "By shares" (2 : 1 : 1) or "by adjustment" are new classes. All of them call one helper, <code>spread(total, weights)</code>, the <strong>largest-remainder method</strong>: floor every share, then give the leftover cents to the largest remainders, ties by name. 1,000 cents three ways is 334 + 333 + 333, always, on every device.</p>
+      <p>Percentages become basis points (33.33% → 3,333) so the check "adds up to 100%" is an integer comparison, not a float one.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Simplification</th><th scope="col">How</th><th scope="col">Cost</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">None</th><td>Pay back every pairwise IOU</td><td>O(1)</td><td>Up to n(n − 1)/2 payments</td></tr>
+            <tr class="pick"><th scope="row">Greedy on nets</th><td>Largest debtor pays largest creditor, repeat (two max-heaps)</td><td>O(n log n)</td><td><span class="mark good">≤ n − 1</span> payments; not always minimal</td></tr>
+            <tr><th scope="row">Exact minimum</th><td>n − (most disjoint zero-sum subgroups), bitmask DP</td><td>O(2<sup>n</sup> · n)</td><td><span class="mark meh">optimal</span>; NP-hard, about a second for 15 people in Python</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Why the exact version is hard: if a subgroup's nets sum to zero, it can settle among itself with one fewer payment than its size. Maximising the number of such disjoint subgroups is a partition problem, which contains subset-sum. The demo has a case where greedy uses 5 payments and the optimum is 4.</p>
+      <ul class="script">
+        <li>Each zero-sum subgroup settles in its size minus one payments. So the minimum is n minus the most disjoint zero-sum subgroups.</li>
+        <li>Finding those is a partition problem, so I ship greedy: at most n − 1 payments. The exact DP is optional, for small groups.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 20-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Most candidates claim greedy is optimal. Saying "NP-hard, here's why, here's the bound" is the strongest moment of the round.</li>
+        <li><b>Seniority signal</b>Largest-remainder rounding by name: deterministic across devices.</li>
+        <li><b>Terms</b><i>Largest-remainder method</i>: floor each share, hand leftover cents to the biggest remainders. <i>Basis point</i>: 1/100 of a percent, so 100% = 10,000. Mark the DP code optional: type greedy first.</li>
+        <li><b>Common mistake</b>Strategy classes that each round differently, so equal and percent splits disagree by a cent.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code</h2><span class="phase-time">min 25-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Order: values, <code>spread</code>, the strategies, the two simplification functions, the Group, then a demo with a four-person trip.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="60">
+        <figcaption>splitwise.py · complete and runnable: <code>python3 splitwise.py</code></figcaption>
+        <pre><code>"""Expense sharing (balances and simplify debts): a complete LLD answer in one file.
+
+Money is integer cents everywhere: never floats. Run:  python3 splitwise.py
+"""
+from __future__ import annotations
+
+import heapq
+import itertools
+import threading
+from abc import ABC, abstractmethod
+from collections import defaultdict
+from dataclasses import dataclass, field
+from functools import lru_cache
+
+
+# ---------- errors and value objects ----------
+class SplitError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Transfer:
+    """`debtor` pays `creditor` this many cents."""
+    debtor: str
+    creditor: str
+    cents: int
+
+
+@dataclass(frozen=True)
+class Expense:
+    expense_id: int
+    description: str
+    paid_by: str
+    total_cents: int
+    shares: dict[str, int]            # who owes how much of the total; sums to total_cents
+
+
+# ---------- split strategies ----------
+def spread(total: int, weights: dict[str, int]) -&gt; dict[str, int]:
+    """Split `total` cents in proportion to `weights`, exactly.
+
+    Largest-remainder method: floor every share, then hand the leftover cents to the
+    biggest remainders (ties by name), so shares always add up to the total.
+    """
+    wsum = sum(weights.values())
+    base = {u: total * w // wsum for u, w in weights.items()}
+    left = total - sum(base.values())
+    by_rem = sorted(weights, key=lambda u: (-(total * weights[u] % wsum), u))
+    for u in by_rem[:left]:
+        base[u] += 1
+    return base
+
+
+class SplitStrategy(ABC):
+    @abstractmethod
+    def shares(self, total: int, members: list[str]) -&gt; dict[str, int]: ...
+
+
+class EqualSplit(SplitStrategy):
+    def shares(self, total: int, members: list[str]) -&gt; dict[str, int]:
+        return spread(total, {u: 1 for u in members})
+
+
+@dataclass
+class ExactSplit(SplitStrategy):
+    amounts: dict[str, int]
+
+    def shares(self, total: int, members: list[str]) -&gt; dict[str, int]:
+        if sum(self.amounts.values()) != total:
+            raise SplitError("exact amounts must add up to the total")
+        return dict(self.amounts)
+
+
+@dataclass
+class PercentSplit(SplitStrategy):
+    percents: dict[str, float]
+
+    def shares(self, total: int, members: list[str]) -&gt; dict[str, int]:
+        basis = {u: round(p * 100) for u, p in self.percents.items()}   # basis points
+        if sum(basis.values()) != 10_000:
+            raise SplitError("percentages must add up to 100")
+        return spread(total, basis)
+
+
+# ---------- debt simplification ----------
+def simplify_greedy(net: dict[str, int]) -&gt; list[Transfer]:
+    """Largest debtor pays largest creditor until all are settled.
+
+    O(n log n), at most n - 1 transfers, and nobody pays someone they were not owed by in net terms.
+    """
+    cred = [(-c, u) for u, c in net.items() if c &gt; 0]      # max-heaps via negation
+    debt = [(c, u) for u, c in net.items() if c &lt; 0]
+    heapq.heapify(cred)
+    heapq.heapify(debt)
+    out: list[Transfer] = []
+    while cred and debt:
+        c_amt, c_user = heapq.heappop(cred)
+        d_amt, d_user = heapq.heappop(debt)
+        pay = min(-c_amt, -d_amt)
+        out.append(Transfer(d_user, c_user, pay))
+        if -c_amt &gt; pay:
+            heapq.heappush(cred, (c_amt + pay, c_user))
+        if -d_amt &gt; pay:
+            heapq.heappush(debt, (d_amt + pay, d_user))
+    return out
+
+
+def min_transfers(net: dict[str, int]) -&gt; int:
+    """Exact minimum number of transfers: n - (most disjoint zero-sum groups).
+
+    NP-hard in general (it contains subset-sum), so this bitmask DP is O(2^n * n): fine in
+    Python up to about 15 people. The greedy above is what production code uses.
+    """
+    vals = [v for v in net.values() if v != 0]
+    n = len(vals)
+
+    @lru_cache(maxsize=None)
+    def best(mask: int) -&gt; int:           # max zero-sum groups among users in `mask`
+        if mask == 0:
+            return 0
+        total = sum(vals[i] for i in range(n) if mask &gt;&gt; i &amp; 1)
+        top = max(best(mask &amp; ~(1 &lt;&lt; i)) for i in range(n) if mask &gt;&gt; i &amp; 1)
+        return top + (1 if total == 0 else 0)
+
+    return n - best((1 &lt;&lt; n) - 1)
+
+
+# ---------- the group (aggregate root) ----------
+class Group:
+    def __init__(self, name: str, members: list[str]) -&gt; None:
+        self.name = name
+        self.members = list(members)
+        self._net: dict[str, int] = defaultdict(int)   # + is owed money, - owes money
+        self._expenses: list[Expense] = []
+        self._seen_keys: dict[str, Expense] = {}       # idempotency keys from clients
+        self._ids = itertools.count(1)
+        self._lock = threading.Lock()
+
+    def add_expense(self, description: str, paid_by: str, total_cents: int,
+                    split: SplitStrategy, among: list[str] | None = None,
+                    idempotency_key: str | None = None) -&gt; Expense:
+        among = among or self.members
+        if total_cents &lt;= 0:
+            raise SplitError("amount must be positive")
+        if paid_by not in self.members or not set(among) &lt;= set(self.members):
+            raise SplitError("everyone must be in the group")
+        shares = split.shares(total_cents, among)       # pure: compute outside the lock
+        if not set(shares) &lt;= set(among):                # Exact/Percent name people themselves
+            raise SplitError("a share names someone outside this split")
+        if sum(shares.values()) != total_cents or any(v &lt; 0 for v in shares.values()):
+            raise SplitError("bad shares")
+        with self._lock:
+            if idempotency_key and idempotency_key in self._seen_keys:
+                return self._seen_keys[idempotency_key]     # a retried request: no double count
+            exp = Expense(next(self._ids), description, paid_by, total_cents, shares)
+            self._net[paid_by] += total_cents
+            for user, owed in shares.items():
+                self._net[user] -= owed
+            self._expenses.append(exp)
+            if idempotency_key:
+                self._seen_keys[idempotency_key] = exp
+            return exp
+
+    def settle(self, debtor: str, creditor: str, cents: int) -&gt; None:
+        """Record a real payment between two members."""
+        if cents &lt;= 0 or debtor == creditor:
+            raise SplitError("bad settlement")
+        if debtor not in self.members or creditor not in self.members:
+            raise SplitError("both sides must be in the group")
+        with self._lock:
+            self._net[debtor] += cents
+            self._net[creditor] -= cents
+
+    def balances(self) -&gt; dict[str, int]:
+        with self._lock:
+            return {u: self._net[u] for u in self.members}
+
+    def expenses(self) -&gt; list[Expense]:
+        with self._lock:
+            return list(self._expenses)
+
+    def suggested_transfers(self) -&gt; list[Transfer]:
+        return simplify_greedy(self.balances())
+
+
+if __name__ == "__main__":
+    g = Group("trip", ["asha", "ben", "chen", "dev"])
+    g.add_expense("hotel", "asha", 40_000, EqualSplit())                     # 400.00 four ways
+    g.add_expense("taxi", "ben", 1_000, EqualSplit(), among=["ben", "chen", "dev"])
+    g.add_expense("dinner", "chen", 9_000, ExactSplit({"asha": 3_000, "ben": 2_000,
+                                                        "chen": 2_000, "dev": 2_000}))
+    g.add_expense("fuel", "dev", 5_000, PercentSplit({"asha": 50, "dev": 50}))
+    bal = g.balances()
+    assert sum(bal.values()) == 0
+    assert bal == {"asha": 24_500, "ben": -11_334, "chen": -3_333, "dev": -9_833}, bal
+
+    # A split that names a non-member is refused, so nets still sum to zero.
+    for bad in (ExactSplit({"zed": 900}), PercentSplit({"zed": 100})):
+        try:
+            g.add_expense("x", "asha", 900, bad)
+            raise AssertionError("non-member share accepted")
+        except SplitError:
+            pass
+    assert sum(g.balances().values()) == 0
+
+    # 1000 cents three ways is 334 + 333 + 333: shares always add up.
+    assert sorted(EqualSplit().shares(1_000, ["x", "y", "z"]).values()) == [333, 333, 334]
+
+    plan = g.suggested_transfers()
+    for t in plan:
+        print(f"{t.debtor} pays {t.creditor} {t.cents / 100:.2f}")
+    assert len(plan) &lt;= len(g.members) - 1
+    for t in plan:
+        g.settle(t.debtor, t.creditor, t.cents)
+    assert all(v == 0 for v in g.balances().values())
+
+    # Greedy is not always minimal: {e, f} settle each other, {a, b, c, d} settle in 3.
+    tricky = {"a": 5, "b": 5, "c": -3, "d": -7, "e": 4, "f": -4}
+    assert len(simplify_greedy(tricky)) == 5 and min_transfers(tricky) == 4
+
+    # A retried request with the same idempotency key is counted once.
+    e1 = g.add_expense("snacks", "ben", 400, EqualSplit(), idempotency_key="req-42")
+    e2 = g.add_expense("snacks", "ben", 400, EqualSplit(), idempotency_key="req-42")
+    assert e1 is e2 and g.balances()["ben"] == 300
+
+    # 16 threads add 50 expenses each: the books still balance to zero.
+    def spam(i: int) -&gt; None:
+        for k in range(50):
+            g.add_expense(f"t{i}-{k}", g.members[(i + k) % 4], 101 + k, EqualSplit())
+
+    threads = [threading.Thread(target=spam, args=(i,)) for i in range(16)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sum(g.balances().values()) == 0 and len(g.expenses()) == 4 + 1 + 16 * 50
+    print("all checks passed")</code></pre>
+      </figure>
+      <p>Checking the demo by hand: after the hotel (400.00 four ways) asha is +300.00 and the rest −100.00 each; the taxi, dinner and fuel move them to +245.00, −113.34, −33.33 and −98.33. They sum to zero, and greedy settles them in three payments, all to asha.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-45</span></p>
+      <ul>
+        <li><b>Why say this</b>Compute shares before taking the lock: strategies are pure functions, so the critical section is a few dictionary updates.</li>
+        <li><b>Seniority signal</b>Validation that shares are non-negative and sum to the total, whatever the strategy returns.</li>
+        <li><b>If short on time</b>EqualSplit and greedy first; ExactSplit is five lines; PercentSplit reuses <code>spread</code>.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. CONCURRENCY ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">Atomic ledger updates and retries</h2><span class="phase-time">min 45-52</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul>
+        <li><strong>One lock per group.</strong> An expense updates several balances, and they must change together or the "sum to zero" invariant breaks for a reader in between. Groups are independent, so different groups never contend.</li>
+        <li><strong>Pure work outside the lock</strong>: shares are computed first; the lock covers only the idempotency check, the ledger update and the append.</li>
+        <li><strong>Idempotency keys</strong>: the client sends a key per "add expense" tap. A retry after a timeout finds the key and gets the original expense back, so nothing is counted twice.</li>
+        <li><code>balances()</code> copies under the lock, so a reader never sees half an expense.</li>
+      </ul>
+      <p>The demo runs 16 threads adding 50 expenses each to one group; the books still sum to zero and exactly 805 expenses exist.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">New requirement</th><th scope="col">What changes</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Split by shares (2 : 1 : 1)</th><td>A SharesSplit strategy calling <code>spread</code> with those weights</td></tr>
+            <tr><th scope="row">Show "you owe Ben" without simplifying</th><td>Keep a pairwise map <code>(debtor, creditor) → cents</code> next to the nets, updated in the same critical section</td></tr>
+            <tr><th scope="row">Edit or delete an expense</th><td>Append a reversing entry, then the new one. Never mutate history; the ledger stays auditable</td></tr>
+            <tr><th scope="row">Multiple currencies</th><td>Balances per (member, currency); settle per currency, or convert at a recorded rate at settlement time</td></tr>
+            <tr><th scope="row">Persist it</th><td>An append-only <code>ledger_entry</code> table (expense_id, user, delta_cents) in one DB transaction per expense; balances are <code>SUM(delta) GROUP BY user</code>, cached</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 45-52</span></p>
+      <ul>
+        <li><b>Why say this</b>An LLD answer that mentions idempotency keys and append-only ledgers sounds like someone who has handled money in production.</li>
+        <li><b>Seniority signal</b>"Never update an expense in place: reverse and re-add."</li>
+        <li><b>Common mistake</b>A lock per user. An expense touches several users, so you'd need several locks in a fixed order, for no gain.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 52-57</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Edge cases: totals that don't divide (1 cent among three); percentages like 33.33 / 33.33 / 33.34; exact amounts that don't add up; a payer outside the group; zero or negative totals; settling the suggestion leaves everyone at zero; and the retry.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_splitwise.py · <code>python3 -m unittest test_splitwise</code></figcaption>
+        <pre><code>import unittest
+
+from splitwise import (EqualSplit, ExactSplit, Group, PercentSplit, SplitError, min_transfers,
+                       simplify_greedy, spread)
+
+
+class SplitwiseTest(unittest.TestCase):
+    def setUp(self) -&gt; None:
+        self.g = Group("flat", ["a", "b", "c"])
+
+    def test_shares_always_add_up_to_the_total(self) -&gt; None:
+        for total in (1, 2, 100, 999, 10_001):
+            self.assertEqual(sum(spread(total, {"a": 1, "b": 1, "c": 1}).values()), total)
+
+    def test_percent_split_uses_largest_remainder(self) -&gt; None:
+        shares = PercentSplit({"a": 33.33, "b": 33.33, "c": 33.34}).shares(100, ["a", "b", "c"])
+        self.assertEqual(shares, {"a": 33, "b": 33, "c": 34})
+
+    def test_bad_splits_are_rejected(self) -&gt; None:
+        with self.assertRaises(SplitError):
+            self.g.add_expense("x", "a", 100, ExactSplit({"a": 50, "b": 40}))
+        with self.assertRaises(SplitError):
+            self.g.add_expense("x", "a", 100, PercentSplit({"a": 60, "b": 60}))
+        with self.assertRaises(SplitError):
+            self.g.add_expense("x", "zed", 100, EqualSplit())
+        with self.assertRaises(SplitError):
+            self.g.add_expense("x", "a", 0, EqualSplit())
+        with self.assertRaises(SplitError):            # a share for a non-member
+            self.g.add_expense("x", "a", 900, ExactSplit({"zed": 900}))
+        with self.assertRaises(SplitError):
+            self.g.settle("zed", "a", 100)
+        self.assertEqual(sum(self.g.balances().values()), 0)
+
+    def test_settling_the_suggested_plan_clears_everyone(self) -&gt; None:
+        self.g.add_expense("rent", "a", 90_000, EqualSplit())
+        self.g.add_expense("food", "b", 3_000, EqualSplit(), among=["b", "c"])
+        for t in self.g.suggested_transfers():
+            self.g.settle(t.debtor, t.creditor, t.cents)
+        self.assertEqual(set(self.g.balances().values()), {0})
+
+    def test_greedy_never_exceeds_n_minus_one(self) -&gt; None:
+        net = {"a": 10, "b": 20, "c": -5, "d": -25}
+        self.assertLessEqual(len(simplify_greedy(net)), 3)
+        self.assertEqual(min_transfers(net), 3)
+
+    def test_idempotency_key_dedupes_retries(self) -&gt; None:
+        self.g.add_expense("x", "a", 300, EqualSplit(), idempotency_key="k1")
+        self.g.add_expense("x", "a", 300, EqualSplit(), idempotency_key="k1")
+        self.assertEqual(self.g.balances()["a"], 200)
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 52-57</span></p>
+      <ul>
+        <li><b>Why say this</b>"Shares sum to the total for any total" is a property; loop over awkward totals instead of one example.</li>
+        <li><b>Common mistake</b>Only testing 100.00 split two ways, which never exercises rounding.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up</h2><span class="phase-time">min 57-60</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Groups, three split types, balances, suggested payments and settlement all run, in integer cents with shares that always add up. Greedy gives at most n − 1 payments in O(n log n); the true minimum is NP-hard, and I showed the DP for small groups. One lock per group and idempotency keys keep the ledger correct. Next: an append-only ledger in a database and edits as reversals.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 57-60</span></p>
+      <ul>
+        <li><b>Why say this</b>End on the NP-hard point; it's the line they'll remember.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Is your greedy simplification optimal?</summary><div class="ans"><p>No. It guarantees at most n − 1 payments, because each step settles at least one person. The true minimum is n minus the largest number of disjoint subgroups whose nets sum to zero, which is NP-hard. My demo has six people where greedy needs 5 payments and the optimum is 4.</p></div></details>
+    <details><summary>Why not floats, or Decimal?</summary><div class="ans"><p>Floats can't represent 0.1 exactly, so sums drift. Decimal is exact but still needs a rounding rule when you divide. Integer cents make the rule explicit: I split with largest remainder, and the shares add up by construction. For currencies with three decimals I'd store the minor unit per currency.</p></div></details>
+    <details><summary>Can simplification make someone pay a person they never had an expense with?</summary><div class="ans"><p>Yes, that's what lets it reduce payments, and some users dislike it. So it's a group setting: when it's off, I settle from the pairwise map instead. That's why I'd keep pairwise debts next to the nets.</p></div></details>
+    <details><summary>How would this look across many servers?</summary><div class="ans"><p>The group stays the consistency boundary. Each expense is one database transaction inserting the expense and its ledger rows; the idempotency key is a unique constraint. Balances are a materialised sum per user, updated in the same transaction or rebuilt from the ledger. Groups shard by group id, since nothing spans groups.</p></div></details>
+    <details><summary>What if two people edit the same expense at once?</summary><div class="ans"><p>Optimistic concurrency: the expense carries a version, and an edit says "I'm changing version 3". If it's already 4, the edit is rejected and the app reloads. Edits apply as a reversal plus a new entry, so the history shows both.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"Each person owes total divided by n."</p><p class="yes">"Shares are integer cents by largest remainder, so 10.00 three ways is 3.34, 3.33, 3.33 and always adds up."</p></li>
+    <li><p class="no">"My algorithm finds the minimum number of transactions."</p><p class="yes">"Greedy on net balances gives at most n − 1 payments; the exact minimum is NP-hard, so I'd only run the DP for small groups."</p></li>
+    <li><p class="no">"Each user keeps a map of what they owe everyone."</p><p class="yes">"The group keeps one net balance per member, and the nets always sum to zero: that's my invariant."</p></li>
+    <li><p class="no">"If the request fails the user can just add it again."</p><p class="yes">"Each add carries an idempotency key, so a retry returns the original expense instead of double-counting."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Group is the aggregate root with one net balance per member, and the nets always sum to zero.</li>
+      <li>Equal, exact and percent splits are strategies sharing one largest-remainder helper, so shares are integer cents that add up exactly.</li>
+      <li>Expenses store their computed shares, are never edited in place, and carry idempotency keys so retries count once.</li>
+      <li>Greedy on nets with two max-heaps gives at most n − 1 payments in O(n log n); the exact minimum is NP-hard, a bitmask DP for small groups.</li>
+      <li>One lock per group, pure share computation outside it, and a 16-thread test that still balances to zero.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="vending-machine.html"><small>← Previous</small><span class="title">Design a vending machine</span></a>
+  <a class="next" href="movie-booking-lld.html"><small>Next →</small><span class="title">Design movie ticket booking (LLD)</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: values
+  var exp = box({ x: 20, y: 20, w: 210, name: 'Expense', stereo: '«value object»', fields: ['expense_id: int', 'description: str', 'paid_by: str', 'total_cents: int', 'shares: dict[str, int]'], step: 1 });
+  var tr = box({ x: 20, y: 230, w: 210, name: 'Transfer', stereo: '«value object»', fields: ['debtor: str', 'creditor: str', 'cents: int'], step: 1 });
+  // Step 2: group
+  var grp = box({ x: 290, y: 20, w: 300, name: 'Group', focal: true, fields: ['members: list[str]', '-net: dict[str, int]', '-expenses: list[Expense]', '-seen_keys: dict[str, Expense]'], methods: ['+add_expense(..., split, key) Expense', '+settle(debtor, creditor, cents)', '+balances() dict[str, int]', '+suggested_transfers() list[Transfer]'], step: 2 });
+  SD.relate(svg, grp, exp, { kind: 'compose', from: 'left', ft: 50 / grp.h, to: 'right', tt: 50 / exp.h, m2: '*', step: 2 });
+  // Step 3: strategies
+  var strat = box({ x: 650, y: 20, w: 210, name: 'SplitStrategy', kind: 'interface', methods: ['+shares(total, members) dict'], step: 3 });
+  SD.relate(svg, grp, strat, { kind: 'assoc', from: 'right', ft: 38 / grp.h, to: 'left', tt: 38 / strat.h, label: 'uses', step: 3 });
+  [
+    { y: 140, name: 'EqualSplit', fields: [] },
+    { y: 230, name: 'ExactSplit', fields: ['amounts: dict[str, int]'] },
+    { y: 340, name: 'PercentSplit', fields: ['percents: dict[str, float]'] }
+  ].forEach(function (s) {
+    var b = box({ x: 680, y: s.y, w: 180, name: s.name, fields: s.fields, methods: ['+shares(...)'], step: 3 });
+    SD.relate(svg, b, strat, { kind: 'implement', from: 'left', ft: 13 / b.h, via: [[664, s.y + 13]], to: 'bottom', tt: 14 / 210, step: 3 });
+  });
+  // Step 4: simplification
+  var greedy = box({ x: 290, y: 260, w: 300, name: 'simplify_greedy()', stereo: '«function»', fields: ['two max-heaps: creditors, debtors'], methods: ['(net) list[Transfer] · O(n log n)'], step: 4 });
+  var exact = box({ x: 290, y: 390, w: 300, name: 'min_transfers()', stereo: '«function»', fields: ['bitmask DP over zero-sum subsets'], methods: ['(net) int · O(2^n · n)'], step: 4 });
+  SD.relate(svg, grp, greedy, { kind: 'depend', from: 'bottom', to: 'top', label: 'uses', step: 4 });
+  SD.relate(svg, greedy, tr, { kind: 'depend', from: 'left', ft: 20 / greedy.h, to: 'right', tt: (280 - 230) / tr.h, label: 'returns', step: 4 });
+})();
+</script>
+</body>
+</html>

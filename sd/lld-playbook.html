@@ -1,0 +1,843 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLD playbook · System design</title>
+<meta name="description" content="How to run a low-level design or machine coding round: requirements, entities, class diagram, patterns, code structure, concurrency, tests, time plans and the most common reasons for rejection. Worked example in Python.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">LLD playbook</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · Start here 2 of 2</p>
+  <h1>How to run an LLD / machine coding round</h1>
+  <p class="big-idea">LLD is graded on <em>whether your model survives the next requirement</em>: clear entities, small classes with one job, extension points where change is likely, and code that runs.</p>
+  <div class="hero-meta"><span>45-60 min LLD and 90-120 min machine coding</span><span>Worked example: a meeting-room booking system</span><span>Code: Python 3.11+</span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question you are really asking</span>
+    <p class="sd-q-text">The interviewer says "design a meeting-room booking system; you'll write the code". How do I use the time so I finish with a clean design and working code?</p>
+    <p class="sd-q-meta">Below, each phase is in my own words, applied to that prompt, with coach notes on the side.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What every LLD round is really testing</span>
+    <ul>
+      <li><strong>Modelling</strong>: do the right nouns become classes, and do responsibilities sit in the right place?</li>
+      <li><strong>Extensibility</strong>: when they add a requirement at minute 40, is it a new class or a rewrite?</li>
+      <li><strong>Working code</strong>: readable, typed, runs, handles bad input and concurrent callers.</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 60-minute LLD round">
+  <span class="sd-label"><span>Time budget</span><span>60 min (other plans below)</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:10"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">10-20</span></a></li>
+    <li style="--m:5"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">20-25</span></a></li>
+    <li style="--m:20"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">25-45</span></a></li>
+    <li style="--m:7"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Concurrency</span><span class="tb-min">45-52</span></a></li>
+    <li style="--m:5"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">52-57</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">57-60</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Scope: what's in, what's out, what's graded</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Before I model anything, let me agree the scope, because LLD prompts can grow forever. I'll list the use cases I'd build, and you tell me what to add or drop.</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> Book a room for a time slot and a number of attendees; the system picks a suitable free room.</li>
+        <li><b>F2</b> Cancel a booking.</li>
+        <li><b>F3</b> See a room's schedule for the day.</li>
+        <li><b>F4</b> Notify the organiser when a booking is made or cancelled.</li>
+        <li class="out"><b>—</b> Out of scope for now: recurring meetings, equipment, approvals, a UI, persistence beyond memory.</li>
+      </ul>
+      <p>Then four questions that change the code, not the story:</p>
+      <ol>
+        <li><strong>Concurrency</strong>: "Can two people book at the same moment? I'll assume yes, so the service must be thread-safe."</li>
+        <li><strong>Interface</strong>: "A Python API with a small runnable demo, or a CLI or REST layer?"</li>
+        <li><strong>Persistence</strong>: "In-memory is fine, behind an interface so a database can replace it?"</li>
+        <li><strong>What's graded</strong>: "Do you want the code to run, and tests?"</li>
+      </ol>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Agreeing scope protects you from building a calendar product in 60 minutes.</li>
+        <li><b>Draw now</b>The numbered use-case list. You will tick it off at the end.</li>
+        <li><b>Seniority signal</b>Asking about concurrency and evaluation up front: they change the code.</li>
+        <li><b>Common mistake</b>Asking about scale in QPS. That is HLD; here, "how many threads call this?" is the question.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">Entities and use cases</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I pull the nouns and verbs out of the use cases. Nouns are candidate classes, verbs are candidate methods, and I ask of each noun: does it have an identity that persists (an <strong>entity</strong>), or is it just a value (a <strong>value object</strong>)?</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Noun</th><th scope="col">Kind</th><th scope="col">Why</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Room</th><td>Entity</td><td>Has an id, capacity and floor; immutable for our purposes</td></tr>
+            <tr><th scope="row">Booking</th><td>Entity</td><td>Has an id and a lifecycle: confirmed, then maybe cancelled</td></tr>
+            <tr><th scope="row">Interval</th><td>Value object</td><td>Two times; equal if the times are equal; owns the overlap rule</td></tr>
+            <tr><th scope="row">BookingStatus</th><td>Enum</td><td>A fixed set of states</td></tr>
+            <tr><th scope="row">BookingService</th><td>Service</td><td>Runs the use cases; holds no business data of its own</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Then I look for the three things that drive patterns: <strong>what varies</strong> (how to choose a room, so a strategy), <strong>who needs to know</strong> (notifications, so observers), and <strong>what has states</strong> (the booking's status, small enough for an enum here).</p>
+      <ul class="script">
+        <li>The overlap rule belongs to Interval, not to the service. Then "is this room free?" is one line, and nobody can get the boundary wrong twice.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>Putting behaviour on the object that owns the data (Interval.overlaps) is the core OO signal.</li>
+        <li><b>Draw now</b>A list of nouns with E / V / enum next to each, and the verbs under the service.</li>
+        <li><b>Seniority signal</b>Naming what varies before drawing classes.</li>
+        <li><b>Common mistake</b>A class per noun, including "User", "Calendar", "Manager", "Helper": only what a use case needs.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Class diagram, built up in four steps</h2><span class="phase-time">min 10-20</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>I draw the diagram in the order I'd explain it: data first, then the service that uses it, then the two extension points. Fields and the public methods only; private helpers don't belong on the board.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">Meeting-room booking: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 520" role="img" aria-label="Class diagram. BookingService composes many RoomCalendars, each composing many Bookings. A Booking refers to a Room, an Interval and a BookingStatus enum. BookingService uses a RoomSelectionStrategy interface, implemented by SmallestFitStrategy and SameFloorStrategy, and notifies BookingListener observers, implemented by PrintListener."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Data"><b>Data.</b> Room, Booking, the Interval value object and the BookingStatus enum. A booking points at one room and one interval.</li>
+      <li data-title="Service and calendars"><b>Service and calendars.</b> BookingService owns one RoomCalendar per room (composition, filled diamond). Each calendar owns its bookings and its own lock.</li>
+      <li data-title="Strategy"><b>Strategy.</b> Choosing a room is an interface with two implementations. A new rule ("nearest to my desk") is a new class; the service does not change.</li>
+      <li data-title="Observer"><b>Observer.</b> Listeners subscribe to booking events. E-mail, calendar sync and audit log plug in without touching the service.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>◆ composition (owns, same lifetime)</li><li>△ implements / extends</li><li>→ uses / refers to</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Relations I'm careful to say correctly: <strong>composition</strong> when the part cannot live without the whole (a calendar's bookings), <strong>association</strong> when one object only refers to another (a booking's room), <strong>implementation</strong> for interfaces. And multiplicities: one service, many calendars; one calendar, many bookings.</p>
+      <ul class="script">
+        <li>Notice the service talks to two interfaces, never to concrete strategies or listeners. That's dependency inversion: high-level policy depends on abstractions, and the concrete classes are passed in.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-20</span></p>
+      <ul>
+        <li><b>Why say this</b>Naming SOLID principles where they actually appear beats reciting the list.</li>
+        <li><b>Draw now</b>Exactly this, in this order. This diagram has 11 boxes, the upper end for 60 minutes. On a whiteboard draw the six core boxes first (BookingService, RoomCalendar, Booking, Room, Interval, the strategy interface) and add the implementations and the listener only if time allows.</li>
+        <li><b>Seniority signal</b>Getting composition vs association right, and keeping the diagram small.</li>
+        <li><b>Common mistake</b>20 boxes with every getter. Or no diagram at all, straight into code.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">Patterns, each tied to a requirement</h2><span class="phase-time">min 20-25</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I use a pattern only when a requirement asks for it, and I say which requirement. Here is the map I keep in my head:</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Pattern</th><th scope="col">Signal in the prompt</th><th scope="col">In this design</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">Strategy</th><td>"Different ways to...", rules that change: pricing, allocation, matching</td><td>RoomSelectionStrategy</td></tr>
+            <tr class="pick"><th scope="row">Observer</th><td>"Notify", "when X happens, also do Y"</td><td>BookingListener</td></tr>
+            <tr><th scope="row">State</th><td>An object whose allowed actions depend on its status: vending machine, order, ATM, trip</td><td>Not needed: two statuses, one transition</td></tr>
+            <tr><th scope="row">Factory</th><td>Create one of several types from input: vehicle types, payment methods</td><td>Not needed yet</td></tr>
+            <tr><th scope="row">Repository</th><td>"In memory for now, a database later"</td><td>The calendars map would move behind one if we add persistence</td></tr>
+            <tr><th scope="row">Chain of Responsibility</th><td>A request passes through handlers in order: log levels, approvals, cash dispensing</td><td>Not needed</td></tr>
+            <tr><th scope="row">Singleton</th><td>Truly one per process: a config or a connection pool</td><td>Avoid: pass the service in, so tests can make their own</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul class="script">
+        <li>I'm using two patterns, and I'll say no to State here: with two statuses and one transition, an enum is clearer. If approvals get added, with pending, approved and rejected, I'd switch to State.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 20-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Saying "no" to a pattern, with the trigger that would change your mind, is as strong as using one.</li>
+        <li><b>Seniority signal</b>Avoiding Singleton for services and explaining why: testability, hidden global state.</li>
+        <li><b>Common mistake</b>Pattern bingo: Factory, Builder, Singleton and Visitor in a 200-line program.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code: in dependency order, runnable early</h2><span class="phase-time">min 25-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I write the code in the order things depend on each other, so it can run at every stage: <strong>errors and enums → value objects → entities → interfaces → implementations → the service → a demo in <code>__main__</code></strong>. I get the happy path running first, then add validation and edge cases.</p>
+      <ul class="script">
+        <li>I'll start with Interval, because the overlap rule is the one thing that must be exactly right. Half-open intervals: a 10-to-11 meeting doesn't clash with 11-to-12.</li>
+      </ul>
+      <p class="core-lead"><strong>Type this first</strong> (73 lines, about 15 minutes). Interval, Room, Booking, one ranking rule, a calendar per room, <code>book</code> and <code>cancel</code>. Get this running end to end, then add the strategy interface, listeners and validation at the <code>later:</code> comments. Full reference version below.</p>
+      <figure class="sd-code core" data-lang="python">
+        <figcaption>room_booking_core.py · the minute-25-to-40 core · runnable: <code>python3 room_booking_core.py</code></figcaption>
+        <pre><code>"""Minute 25-40 core: Interval, Room, Booking, one strategy, a calendar per room, book, cancel."""
+import itertools
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+
+@dataclass(frozen=True)
+class Interval:
+    start: datetime
+    end: datetime
+
+    def overlaps(self, other: "Interval") -&gt; bool:   # half-open: 10-11 and 11-12 don't clash
+        return self.start &lt; other.end and other.start &lt; self.end
+
+
+@dataclass(frozen=True)
+class Room:
+    room_id: str
+    capacity: int
+
+
+@dataclass
+class Booking:
+    booking_id: int
+    room: Room
+    slot: Interval
+    cancelled: bool = False
+
+
+@dataclass
+class RoomCalendar:
+    room: Room
+    bookings: list[Booking] = field(default_factory=list)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def is_free(self, slot: Interval) -&gt; bool:
+        return not any(not b.cancelled and b.slot.overlaps(slot) for b in self.bookings)
+
+
+class BookingService:
+    def __init__(self, rooms: list[Room]) -&gt; None:
+        self.calendars = {r.room_id: RoomCalendar(r) for r in rooms}
+        self.by_id: dict[int, Booking] = {}
+        self.ids = itertools.count(1)
+
+    def book(self, slot: Interval, people: int) -&gt; Booking:
+        fitting = [c for c in self.calendars.values() if c.room.capacity &gt;= people]
+        for cal in sorted(fitting, key=lambda c: c.room.capacity):   # later: Strategy.rank
+            with cal.lock:                                           # check + take, atomic
+                if cal.is_free(slot):
+                    b = Booking(next(self.ids), cal.room, slot)
+                    cal.bookings.append(b)
+                    self.by_id[b.booking_id] = b                 # full version: index lock
+                    return b                                         # later: notify listeners
+        raise LookupError("no room available")
+
+    def cancel(self, booking_id: int) -&gt; None:
+        b = self.by_id[booking_id]
+        with self.calendars[b.room.room_id].lock:
+            b.cancelled = True
+
+
+if __name__ == "__main__":
+    t = lambda h: datetime(2026, 1, 5) + timedelta(hours=h)  # noqa: E731
+    svc = BookingService([Room("A", 4), Room("B", 8)])
+    b1 = svc.book(Interval(t(10), t(11)), 3)
+    assert b1.room.room_id == "A"                                    # smallest fit
+    assert svc.book(Interval(t(10), t(11)), 3).room.room_id == "B"   # A is taken
+    assert svc.book(Interval(t(11), t(12)), 3).room.room_id == "A"   # back to back is fine
+    svc.cancel(b1.booking_id)
+    assert svc.book(Interval(t(10), t(11)), 2).room.room_id == "A"   # freed
+    print("core ok")</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="60">
+        <figcaption>room_booking.py · full reference · complete and runnable: <code>python3 room_booking.py</code></figcaption>
+        <pre><code>"""Meeting-room booking: a complete small LLD answer in one file.
+
+Run:  python3 room_booking.py
+"""
+from __future__ import annotations
+
+import itertools
+import threading
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from enum import Enum
+
+
+# ---------- errors ----------
+class BookingError(Exception):
+    """Base class, so callers can catch every booking problem in one place."""
+
+
+class NoRoomAvailable(BookingError):
+    pass
+
+
+class BookingNotFound(BookingError):
+    pass
+
+
+# ---------- value objects and entities ----------
+@dataclass(frozen=True, order=True)
+class Interval:
+    """Half-open [start, end): a 10:00-11:00 meeting does not clash with 11:00-12:00."""
+    start: datetime
+    end: datetime
+
+    def __post_init__(self) -&gt; None:
+        if self.end &lt;= self.start:
+            raise ValueError("end must be after start")
+
+    def overlaps(self, other: Interval) -&gt; bool:
+        return self.start &lt; other.end and other.start &lt; self.end
+
+
+class BookingStatus(Enum):
+    CONFIRMED = "confirmed"
+    CANCELLED = "cancelled"
+
+
+@dataclass(frozen=True)
+class Room:
+    room_id: str
+    capacity: int
+    floor: int
+
+
+@dataclass
+class Booking:
+    booking_id: int
+    room: Room
+    organiser: str
+    slot: Interval
+    attendees: int
+    _status: BookingStatus = BookingStatus.CONFIRMED
+
+    @property
+    def status(self) -&gt; BookingStatus:     # read-only for callers: only the service changes it,
+        return self._status                # under the room lock, and only it emits "cancelled"
+
+
+# ---------- extension points ----------
+class RoomSelectionStrategy(ABC):
+    """Strategy: the order in which to try the rooms that fit."""
+
+    @abstractmethod
+    def rank(self, candidates: list[Room], attendees: int) -&gt; list[Room]: ...
+
+
+class SmallestFitStrategy(RoomSelectionStrategy):
+    def rank(self, candidates: list[Room], attendees: int) -&gt; list[Room]:
+        return sorted(candidates, key=lambda r: (r.capacity, r.room_id))
+
+
+class SameFloorStrategy(RoomSelectionStrategy):
+    def __init__(self, floor: int, fallback: RoomSelectionStrategy | None = None) -&gt; None:
+        self.floor, self.fallback = floor, fallback or SmallestFitStrategy()
+
+    def rank(self, candidates: list[Room], attendees: int) -&gt; list[Room]:
+        ordered = self.fallback.rank(candidates, attendees)
+        return sorted(ordered, key=lambda r: r.floor != self.floor)   # stable: same floor first
+
+
+class BookingListener(ABC):
+    """Observer: e-mail, calendar sync, audit log... none of them live in the service."""
+
+    @abstractmethod
+    def on_event(self, kind: str, booking: Booking) -&gt; None: ...
+
+
+class PrintListener(BookingListener):
+    def on_event(self, kind: str, booking: Booking) -&gt; None:
+        print(f"[{kind}] #{booking.booking_id} {booking.room.room_id} "
+              f"{booking.slot.start:%H:%M}-{booking.slot.end:%H:%M} by {booking.organiser}")
+
+
+# ---------- the service ----------
+@dataclass
+class _RoomCalendar:
+    room: Room
+    bookings: list[Booking] = field(default_factory=list)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def is_free(self, slot: Interval) -&gt; bool:
+        return not any(b.status is BookingStatus.CONFIRMED and b.slot.overlaps(slot)
+                       for b in self.bookings)
+
+
+class BookingService:
+    def __init__(self, rooms: list[Room], strategy: RoomSelectionStrategy | None = None) -&gt; None:
+        self._calendars = {r.room_id: _RoomCalendar(r) for r in rooms}
+        self._by_id: dict[int, Booking] = {}
+        self._ids = itertools.count(1)
+        self._index_lock = threading.Lock()
+        self._strategy = strategy or SmallestFitStrategy()
+        self._listeners: tuple[BookingListener, ...] = ()
+
+    def subscribe(self, listener: BookingListener) -&gt; None:
+        with self._index_lock:                       # copy-on-write: _emit reads a snapshot
+            self._listeners = self._listeners + (listener,)
+
+    def book(self, organiser: str, slot: Interval, attendees: int,
+             strategy: RoomSelectionStrategy | None = None) -&gt; Booking:
+        if attendees &lt;= 0:
+            raise ValueError("attendees must be positive")
+        strategy = strategy or self._strategy
+        fitting = [c.room for c in self._calendars.values() if c.room.capacity &gt;= attendees]
+        # Try rooms in preference order; the check and the take sit under that room's lock.
+        for room in strategy.rank(fitting, attendees):
+            cal = self._calendars[room.room_id]
+            with cal.lock:
+                if cal.is_free(slot):
+                    booking = self._create(cal, organiser, slot, attendees)
+                    break
+        else:
+            raise NoRoomAvailable(f"no room for {attendees} at {slot.start:%H:%M}")
+        self._emit("booked", booking)                # after the room lock is released
+        return booking
+
+    def cancel(self, booking_id: int) -&gt; Booking:
+        with self._index_lock:
+            booking = self._by_id.get(booking_id)
+        if booking is None:
+            raise BookingNotFound(booking_id)
+        with self._calendars[booking.room.room_id].lock:
+            if booking.status is BookingStatus.CANCELLED:
+                return booking                       # idempotent
+            booking._status = BookingStatus.CANCELLED
+        self._emit("cancelled", booking)
+        return booking
+
+    def schedule(self, room_id: str) -&gt; list[Booking]:
+        cal = self._calendars[room_id]
+        with cal.lock:
+            return sorted((b for b in cal.bookings if b.status is BookingStatus.CONFIRMED),
+                          key=lambda b: b.slot)
+
+    # -- helpers (caller holds the room lock) --
+    def _create(self, cal: _RoomCalendar, organiser: str, slot: Interval, attendees: int) -&gt; Booking:
+        with self._index_lock:
+            booking = Booking(next(self._ids), cal.room, organiser, slot, attendees)
+            self._by_id[booking.booking_id] = booking
+        cal.bookings.append(booking)
+        return booking
+
+    def _emit(self, kind: str, booking: Booking) -&gt; None:
+        # Runs on the caller's thread with no lock held. A slow listener (e-mail)
+        # would delay book(), so a real one only enqueues work for a worker.
+        for listener in self._listeners:             # a snapshot tuple: safe to iterate
+            listener.on_event(kind, booking)
+
+
+if __name__ == "__main__":
+    day = datetime(2026, 1, 5)
+    at = lambda h, m=0: day + timedelta(hours=h, minutes=m)  # noqa: E731
+
+    svc = BookingService([Room("Ada", 4, 1), Room("Turing", 8, 1), Room("Hopper", 12, 2)])
+    svc.subscribe(PrintListener())
+
+    b1 = svc.book("asha", Interval(at(10), at(11)), attendees=3)      # smallest fit: Ada
+    b2 = svc.book("ben", Interval(at(10, 30), at(11)), attendees=3)   # Ada busy: Turing
+    b3 = svc.book("chen", Interval(at(11), at(12)), attendees=4)      # back-to-back is fine: Ada
+    svc.book("dev", Interval(at(10), at(11)), attendees=6, strategy=SameFloorStrategy(2))
+    try:
+        svc.book("eve", Interval(at(10, 15), at(10, 45)), attendees=10)
+    except NoRoomAvailable as e:
+        print("refused:", e)
+    svc.cancel(b2.booking_id)
+    svc.cancel(b2.booking_id)                                         # idempotent, no second event
+    assert [b.booking_id for b in svc.schedule("Ada")] == [b1.booking_id, b3.booking_id]
+    try:
+        b1.status = BookingStatus.CANCELLED                           # callers can't bypass cancel()
+        raise AssertionError("status should be read-only")
+    except AttributeError:
+        pass
+
+    # 20 threads race for one 9:00 slot in a 3-room building: exactly 3 must win.
+    wins: list[Booking] = []
+
+    def race(i: int) -&gt; None:
+        try:
+            wins.append(svc.book(f"user{i}", Interval(at(9), at(9, 30)), attendees=2))
+        except NoRoomAvailable:
+            pass
+
+    threads = [threading.Thread(target=race, args=(i,)) for i in range(20)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(b.room.room_id for b in wins) == ["Ada", "Hopper", "Turing"], wins
+    print("all checks passed")</code></pre>
+      </figure>
+      <p>In a 90-minute machine-coding round with several files, I use the same order as packages:</p>
+      <figure class="sd-code" data-lang="text">
+        <figcaption>Layout for a larger round</figcaption>
+        <pre><code>booking/
+  models.py          # Interval, Room, Booking, BookingStatus, errors
+  strategies.py      # RoomSelectionStrategy + implementations
+  listeners.py       # BookingListener + implementations
+  repository.py      # RoomRepository (in-memory now, DB later)
+  service.py         # BookingService: use cases only
+main.py              # wiring + demo
+tests/test_service.py</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-45</span></p>
+      <ul>
+        <li><b>Why say this</b>Narrate while typing: "this is the strategy hook", "this check is the race guard". Silence while coding hides your reasoning.</li>
+        <li><b>Seniority signal</b>Type hints, dataclasses (frozen for values), enums, custom exceptions, small methods. It reads like production code.</li>
+        <li><b>Common mistake</b>Everything in <code>main()</code>, or 40 minutes of design and no code. Code must start by minute 25.</li>
+        <li><b>If short on time</b>Stub the second strategy and listener with one line each; finish the core path.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. CONCURRENCY ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">Concurrency and the next requirement</h2><span class="phase-time">min 45-52</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The bug every booking system has is <strong>check-then-act</strong>: two threads both see the room free, both book it. I fix it with a <strong>lock per room</strong>, and I re-check inside the lock:</p>
+      <ul>
+        <li>Per-room locks, not one global lock, so bookings in different rooms don't wait for each other.</li>
+        <li>The strategy returns rooms in preference order. I try each one, and the free check and the take both sit under that room's lock. A thread that loses the race simply moves on to the next room.</li>
+        <li>I never hold two room locks at once, so there's no lock ordering to get wrong and no deadlock.</li>
+        <li>Cancel is idempotent: cancelling twice returns the same booking and fires one event. <code>status</code> is a read-only property, so a caller can't set CANCELLED directly and bypass the lock and the event.</li>
+        <li>Listeners are a tuple replaced on <code>subscribe</code> (copy-on-write), and <code>_emit</code> runs after the room lock is released.</li>
+      </ul>
+      <ul class="script">
+        <li>Listeners run after the room lock is released. A slow one, like e-mail, would still delay <code>book()</code>, so a real listener only enqueues work.</li>
+      </ul>
+      <p>The demo proves it: 20 threads race for one slot in a three-room building, and exactly three win.</p>
+      <p>Then I show the design absorbs change. I ask myself the obvious next requirements and answer each with "which class changes":</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">New requirement</th><th scope="col">What changes</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">"Prefer rooms near me"</th><td>A new strategy class. Nothing else.</td></tr>
+            <tr><th scope="row">"Send a calendar invite"</th><td>A new listener. Nothing else.</td></tr>
+            <tr><th scope="row">"Recurring weekly meetings"</th><td>A RecurringBooking that expands to intervals; book all in one room under its lock, or none</td></tr>
+            <tr><th scope="row">"Store in Postgres"</th><td>A repository interface; the overlap check becomes an exclusion constraint on a time range</td></tr>
+            <tr><th scope="row">"Needs a projector"</th><td>Room gains a set of features; the fit filter checks it</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 45-52</span></p>
+      <ul>
+        <li><b>Why say this</b>Interviewers almost always add a requirement here. Getting there first, with "one new class", is the strongest LLD signal.</li>
+        <li><b>Seniority signal</b>Naming the race (check-then-act), the lock granularity, and deadlock freedom in three sentences.</li>
+        <li><b>Common mistake</b>A <code>threading.Lock</code> around the whole service "for safety". It works, and it tells them you didn't think about contention.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 52-57</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I list edge cases out loud, then show a few as tests: <strong>boundaries</strong> (back-to-back meetings, a one-minute overlap), <strong>invalid input</strong> (end before start, zero attendees), <strong>empty results</strong> (no room fits), <strong>repeated calls</strong> (double cancel), and <strong>concurrency</strong> (the race above).</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_room_booking.py · <code>python3 -m unittest test_room_booking</code></figcaption>
+        <pre><code>import unittest
+from datetime import datetime, timedelta
+
+from room_booking import BookingService, Interval, NoRoomAvailable, Room
+
+T0 = datetime(2026, 1, 5, 9)
+
+
+def slot(start_min: int, end_min: int) -&gt; Interval:
+    return Interval(T0 + timedelta(minutes=start_min), T0 + timedelta(minutes=end_min))
+
+
+class BookingServiceTest(unittest.TestCase):
+    def setUp(self) -&gt; None:
+        self.svc = BookingService([Room("A", 4, 1), Room("B", 8, 1)])
+
+    def test_picks_smallest_room_that_fits(self) -&gt; None:
+        self.assertEqual(self.svc.book("u", slot(0, 30), 3).room.room_id, "A")
+
+    def test_back_to_back_meetings_do_not_clash(self) -&gt; None:
+        self.svc.book("u", slot(0, 30), 3)
+        self.assertEqual(self.svc.book("v", slot(30, 60), 3).room.room_id, "A")
+
+    def test_overlap_moves_to_next_room_then_fails(self) -&gt; None:
+        self.svc.book("u", slot(0, 60), 3)
+        self.assertEqual(self.svc.book("v", slot(59, 90), 3).room.room_id, "B")
+        with self.assertRaises(NoRoomAvailable):
+            self.svc.book("w", slot(45, 75), 2)
+
+    def test_cancel_frees_the_slot_and_is_idempotent(self) -&gt; None:
+        b = self.svc.book("u", slot(0, 30), 3)
+        self.svc.cancel(b.booking_id)
+        self.svc.cancel(b.booking_id)
+        self.assertEqual(self.svc.book("v", slot(0, 30), 3).room.room_id, "A")
+
+    def test_rejects_bad_input(self) -&gt; None:
+        with self.assertRaises(ValueError):
+            slot(30, 30)
+        with self.assertRaises(ValueError):
+            self.svc.book("u", slot(0, 30), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 52-57</span></p>
+      <ul>
+        <li><b>Why say this</b>Tests named as sentences double as a spec the interviewer can read.</li>
+        <li><b>If no time</b>Say the edge cases and show the asserts in the demo. Listing them still scores.</li>
+        <li><b>Common mistake</b>Testing only the happy path you already ran.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up</h2><span class="phase-time">min 57-60</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>All four use cases work and run. The overlap rule lives in Interval; room choice and notifications are extension points; bookings are safe under concurrency with per-room locks. Next I'd add a repository for persistence and recurring bookings.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 57-60</span></p>
+      <ul>
+        <li><b>Why say this</b>Tick off the use-case list from minute 2. It shows you delivered what you agreed.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== TIME PLANS ===================== -->
+<section class="sd-sec" id="plans" aria-labelledby="h-plans">
+  <div class="sd-sec-head"><span class="sd-label">Formats</span><h2 id="h-plans">Time plans for each format</h2><p>The phases stay the same; the share of time for code changes.</p></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <thead><tr><th scope="col">Phase</th><th scope="col">45-min LLD (discussion)</th><th scope="col">60-min LLD</th><th scope="col">90-min machine coding</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Clarify</th><td>0-4</td><td>0-5</td><td>0-5</td></tr>
+        <tr><th scope="row">Entities + use cases</th><td>4-8</td><td>5-10</td><td>5-10</td></tr>
+        <tr><th scope="row">Class diagram + patterns</th><td>8-22</td><td>10-25</td><td>10-20</td></tr>
+        <tr><th scope="row">Code</th><td>22-38 (core classes and one flow)</td><td>25-45</td><td>20-70 (everything runs)</td></tr>
+        <tr><th scope="row">Concurrency + extension</th><td>38-42</td><td>45-52</td><td>70-80</td></tr>
+        <tr><th scope="row">Tests + wrap-up</th><td>42-45</td><td>52-60</td><td>80-90 (demo it live)</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>In machine coding the code is judged by running it. Commit to a working vertical slice by the halfway mark, then widen. A finished, simple program beats an unfinished elegant one every time.</p>
+</section>
+
+<!-- ===================== RECOVERY ===================== -->
+<section class="sd-sec" id="recovery" aria-labelledby="h-recover">
+  <div class="sd-sec-head"><span class="sd-label">When it goes wrong</span><h2 id="h-recover">Recovery scripts</h2><p>Every round has a bad moment. Say one of these lines out loud, then do what it says.</p></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <thead><tr><th scope="col">Moment</th><th scope="col">Say this</th><th scope="col">Then do</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Stuck on a design choice</th><td>"Two options here. I'll take the simpler one now and leave a hook for the other."</td><td>Pick, write a <code># later:</code> comment, move on. Silence is worse than a stub.</td></tr>
+        <tr><th scope="row">An assert fails live</th><td>"That assert failed. Let me read the trace out loud… the boundary is half-open, so the fix is <code>&lt;</code>, not <code>&lt;=</code>."</td><td>Read the error first, guess one cause, fix it, re-run. A calm debug is a positive signal.</td></tr>
+        <tr><th scope="row">Minute 35, nothing runs</th><td>"I'm behind, so I'll cut the second strategy to a stub and get book and cancel running end to end first."</td><td>Type the core slice only (the "Type this first" block on each page). Run it. Then widen.</td></tr>
+        <tr><th scope="row">They reject your assumption</th><td>"Good, that changes one thing: the overlap check moves into the repository. Everything else stays."</td><td>Name the one class that changes. Don't redraw the whole diagram.</td></tr>
+        <tr><th scope="row">A question you can't answer</th><td>"I haven't used that directly. My reasoning is… and I'd check it by…"</td><td>Reason from first principles in two sentences. Never bluff a number or a product detail.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>The numbers and product names on these pages (measured bytes per entry, microsecond timings, Caffeine, W-TinyLFU, LongAdder) are <strong>flex facts</strong>: optional. Say one only if you can explain it when they probe. The core lines never need them.</p>
+</section>
+
+<!-- ===================== CONCURRENCY TOOLS ===================== -->
+<section class="sd-sec" id="concurrency-tools" aria-labelledby="h-ctools">
+  <div class="sd-sec-head"><span class="sd-label">Across the problems</span><h2 id="h-ctools">Which concurrency tool, when</h2><p>Each LLD page uses a different tool. The choice follows from the shape of the shared state.</p></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <thead><tr><th scope="col">Shared state</th><th scope="col">Race</th><th scope="col">Tool</th><th scope="col">Why this one</th><th scope="col">Page</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">One calendar per room</th><td>Two threads book the same slot</td><td>Lock per entity</td><td>Independent entities: different rooms never wait for each other</td><td><a href="#p-concurrency">this page</a>, <a href="movie-booking-lld.html">movie booking</a></td></tr>
+        <tr><th scope="row">A pool of identical resources</th><td>Two gates take the same spot</td><td>Heap pop under a per-size lock</td><td>The take is one atomic pop; any free item will do</td><td><a href="parking-lot.html">parking lot</a></td></tr>
+        <tr><th scope="row">State many threads poke, one loop owns</th><td>Button press while a car moves</td><td>Single-writer queue</td><td>Only one thread mutates; others only enqueue commands. No locks on the state at all</td><td><a href="elevator.html">elevator</a></td></tr>
+        <tr><th scope="row">A status flag that must flip once</th><td>Two riders reserve one driver</td><td>Compare-and-set (a short lock in Python)</td><td>"If AVAILABLE, set RESERVED" in one step; the loser tries the next driver</td><td><a href="cab-booking-lld.html">cab booking</a></td></tr>
+        <tr><th scope="row">Many keys, read-mostly, multi-key writes</th><td>Two transactions write what the other read</td><td>Optimistic versions, checked at commit</td><td>No lock while working; conflicts are rare, so retry is cheaper than blocking</td><td><a href="kv-store-lld.html">KV store</a></td></tr>
+        <tr><th scope="row">A queue some threads wait on</th><td>Sleeping past new work (lost wake-up)</td><td>Condition variable</td><td>Wait in a while loop, notify on every push</td><td><a href="task-scheduler.html">scheduler</a>, <a href="pub-sub.html">pub-sub</a></td></tr>
+        <tr><th scope="row">Ordered data where every read writes</th><td>Two gets reorder the list</td><td>One plain lock (or stripes)</td><td>A get moves the node, so a read-write lock buys nothing</td><td><a href="lru-cache.html">LRU cache</a></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>Rules that hold for all of them: never hold a lock across I/O or a callback; if you need two locks, always take them in one fixed order; and keep the critical section to the check and the change.</p>
+</section>
+
+<!-- ===================== REJECTIONS ===================== -->
+<section class="sd-sec" id="rejections" aria-labelledby="h-reject">
+  <div class="sd-sec-head"><span class="sd-label">Learn from others</span><h2 id="h-reject">The most common reasons for rejection</h2><p>Each one is a pattern interviewers write in feedback, and the fix.</p></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <thead><tr><th scope="col">Feedback</th><th scope="col">What it looked like</th><th scope="col">The fix</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">"Code doesn't run"</th><td>Design was good; ran out of time; syntax errors at the end</td><td>Runnable skeleton by minute 30; run after every class</td></tr>
+        <tr><th scope="row">"God class"</th><td>One <code>Manager</code> with 600 lines doing booking, pricing and e-mail</td><td>One responsibility per class; behaviour on the data's owner</td></tr>
+        <tr><th scope="row">"Not extensible"</th><td>if/elif chains on a type string; new rule means editing the service</td><td>Strategy or polymorphism at the point of variation</td></tr>
+        <tr><th scope="row">"Over-engineered"</th><td>Six patterns, abstract factories for one type</td><td>Use a pattern only for a named requirement</td></tr>
+        <tr><th scope="row">"Ignored concurrency"</th><td>Check-then-act with no lock, after saying "multi-threaded"</td><td>Find the shared mutable state; lock it at the right grain</td></tr>
+        <tr><th scope="row">"No edge cases"</th><td>Negative amounts accepted; double cancel crashes</td><td>Validate in constructors; make repeat calls idempotent</td></tr>
+        <tr><th scope="row">"Didn't communicate"</th><td>25 minutes of silent typing</td><td>Narrate decisions; check in after the class diagram</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">Common worries</span><h2 id="h-follow">Follow-ups people ask about the round</h2><p>Short answers, in the same spoken voice.</p></div>
+  <div class="sd-follows">
+    <details><summary>Python or Java for LLD?</summary><div class="ans"><p>Whatever you write fastest and cleanest. In Python, show the same discipline Java forces: <code>abc.ABC</code> for interfaces, <code>@dataclass</code> for entities, <code>Enum</code> for states, type hints everywhere, and <code>threading</code> locks when shared state exists.</p></div></details>
+    <details><summary>How much UML notation do they expect?</summary><div class="ans"><p>Boxes with fields and public methods, plus four arrows: inheritance or implementation (hollow triangle), composition (filled diamond), aggregation (hollow diamond) and association (plain arrow), with multiplicities. Nobody grades the exact notation; they grade the relationships.</p></div></details>
+    <details><summary>Should I use interfaces in Python?</summary><div class="ans"><p>Yes, at the points of variation. An abstract base class documents the contract and fails fast if a method is missing. <code>typing.Protocol</code> is fine too if you prefer structural typing; say why you chose it.</p></div></details>
+    <details><summary>What if they change the requirements halfway through?</summary><div class="ans"><p>That's the test. I say which class changes, change only that, and rerun the demo. If the change does not fit my model, I say so and adjust the model, rather than bolting on a special case.</p></div></details>
+    <details><summary>Do I need to write a database schema in LLD?</summary><div class="ans"><p>Rarely. Keep storage behind a repository interface with an in-memory implementation. If asked, sketch the tables and say which constraint enforces the core rule, such as a unique key or an exclusion constraint.</p></div></details>
+    <details><summary>How do I show thread safety without writing a lot of code?</summary><div class="ans"><p>Name the shared state, put one lock around the smallest critical section, re-check conditions inside the lock, and add one race test like the 20-thread demo above. Then mention what you'd use at scale: a database row lock or an optimistic version check.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"I'll make a BookingManager class that handles everything."</p><p class="yes">"The service runs the use cases; the overlap rule lives in Interval; room choice is a strategy."</p></li>
+    <li><p class="no">"I'll use the Singleton pattern for the service."</p><p class="yes">"I'll create one service in main and pass it in, so tests can build their own."</p></li>
+    <li><p class="no">"It's thread-safe because Python has a GIL."</p><p class="yes">"The GIL doesn't make check-then-act atomic, so I lock per room and re-check inside the lock."</p></li>
+    <li><p class="no">"I'll add the other strategies later if needed."</p><p class="yes">"A new rule is a new strategy class; the service doesn't change. Here's a second one to prove it."</p></li>
+    <li><p class="no">"Let me just write all the code and explain at the end."</p><p class="yes">"Interval first, since the overlap boundary must be exact; then entities; then the service."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Agree a numbered use-case list and ask about concurrency, interface, persistence and what's graded.</li>
+      <li>Nouns to entities and value objects; put behaviour on the data's owner; find what varies, who needs to know, what has states.</li>
+      <li>A small class diagram, data first, with composition vs association right and patterns only where a requirement asks.</li>
+      <li>Code in dependency order, runnable by minute 30, typed and tidy; then lock the shared state at the right grain.</li>
+      <li>Edge cases as tests, answer the next requirement with "one new class", and tick off the list at the end.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="hld-playbook.html"><small>← Previous</small><span class="title">How to run a system design (HLD) interview</span></a>
+  <a class="next" href="scaling-basics.html"><small>Next →</small><span class="title">Scaling basics</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: data
+  var room = box({ x: 20, y: 20, w: 220, name: 'Room', fields: ['room_id: str', 'capacity: int', 'floor: int'], step: 1 });
+  var booking = box({ x: 20, y: 230, w: 220, name: 'Booking', fields: ['booking_id: int', 'room: Room', 'organiser: str', 'slot: Interval', 'attendees: int', 'status: BookingStatus'], step: 1 });
+  var status = box({ x: 20, y: 400, w: 220, name: 'BookingStatus', kind: 'enum', fields: ['CONFIRMED', 'CANCELLED'], step: 1 });
+  var interval = box({ x: 300, y: 396, w: 260, name: 'Interval', stereo: '«value object»', fields: ['start: datetime', 'end: datetime'], methods: ['+overlaps(other) bool'], step: 1 });
+  SD.relate(svg, booking, room, { kind: 'assoc', from: 'top', to: 'bottom', step: 1 });
+  SD.relate(svg, booking, status, { kind: 'assoc', from: 'bottom', to: 'top', step: 1 });
+  SD.relate(svg, booking, interval, { kind: 'assoc', from: 'right', ft: 0.86, to: 'left', tt: 0.3, elbow: 'h', step: 1 });
+  // Step 2: service + calendars
+  var svc = box({ x: 300, y: 20, w: 260, name: 'BookingService', focal: true, fields: ['-calendars: dict[str, RoomCalendar]', '-strategy: RoomSelectionStrategy', '-listeners: list[BookingListener]'], methods: ['+book(who, slot, n) Booking', '+cancel(booking_id) Booking', '+schedule(room_id) list[Booking]', '+subscribe(listener)'], step: 2 });
+  var cal = box({ x: 300, y: 230, w: 260, name: 'RoomCalendar', fields: ['room: Room', 'bookings: list[Booking]', 'lock: threading.Lock'], methods: ['+is_free(slot) bool'], step: 2 });
+  SD.relate(svg, svc, cal, { kind: 'compose', from: 'bottom', to: 'top', m2: '*', step: 2 });
+  SD.relate(svg, cal, booking, { kind: 'compose', from: 'left', ft: 46 / cal.h, to: 'right', tt: 46 / booking.h, m2: '*', step: 2 });
+  // Step 3: strategy
+  var strat = box({ x: 620, y: 20, w: 240, name: 'RoomSelectionStrategy', kind: 'interface', methods: ['+rank(rooms, n) list[Room]'], step: 3 });
+  var small = box({ x: 600, y: 160, w: 130, name: 'SmallestFit', methods: ['+rank(...)'], step: 3 });
+  var floor = box({ x: 740, y: 160, w: 130, name: 'SameFloor', methods: ['+rank(...)'], step: 3 });
+  SD.relate(svg, svc, strat, { kind: 'assoc', from: 'right', ft: 0.3, to: 'left', tt: 0.64, step: 3 });
+  SD.relate(svg, small, strat, { kind: 'implement', from: 'top', to: 'bottom', tt: (665 - 620) / 240, step: 3 });
+  SD.relate(svg, floor, strat, { kind: 'implement', from: 'top', to: 'bottom', tt: (805 - 620) / 240, step: 3 });
+  // Step 4: observer
+  var lis = box({ x: 620, y: 290, w: 240, name: 'BookingListener', kind: 'interface', methods: ['+on_event(kind, booking)'], step: 4 });
+  var prn = box({ x: 700, y: 410, w: 160, name: 'PrintListener', methods: ['+on_event(...)'], step: 4 });
+  SD.relate(svg, svc, lis, { kind: 'assoc', from: 'right', ft: 0.85, via: [[590, 158], [590, 328]], to: 'left', tt: 0.5, label: 'notifies', step: 4 });
+  SD.relate(svg, prn, lis, { kind: 'implement', from: 'top', to: 'bottom', tt: (780 - 620) / 240, step: 4 });
+})();
+</script>
+</body>
+</html>

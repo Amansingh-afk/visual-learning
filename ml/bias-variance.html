@@ -1,0 +1,815 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bias-variance &amp; cross-validation · Visual ML notes</title>
+<meta name="description" content="Underfitting, overfitting, the bias-variance tradeoff, validation sets, K-fold cross-validation and Cp, AIC, BIC and adjusted R², with polynomials you can bend.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+  .readouts.wide { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="index.html" aria-current="page">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Machine learning</a></li>
+    <li aria-current="page">Bias-variance &amp; cross-validation</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Machine learning · Topic 6 of 16 · Regression &amp; model selection</p>
+  <h1>Bias-variance, overfitting &amp; cross-validation</h1>
+  <p class="big-idea">A model is only as good as its score on <em>data it has never seen</em>. Too stiff and it misses the pattern; too bendy and it memorises the noise.</p>
+  <div class="hero-meta"><span>About 25 minutes</span><span>Needs: linear regression and MSE (topic 5)</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Two archers. The first always hits the same spot, but it is off-centre: consistently wrong. The second's arrows are centred on the bullseye on average, but scattered everywhere: inconsistent. And both face gusts of wind they can't control. A rigid model is the first archer; a hyper-flexible model is the second.</p>
+  </div>
+  <p>The model here is a polynomial curve. Its <strong>degree</strong> sets how bendy it is: degree 1 is a straight line, degree 2 can bend once, degree 3 can bend twice, and so on.</p>
+  <p>A forecaster who has memorised last year's weather "predicts" last year perfectly, and may be useless for next week. Models do the same. So we always judge them on held-back data.</p>
+  <ul>
+    <li><strong>Consistently off-centre</strong> is <span class="t">bias</span>: error from assumptions that are too simple. High bias means <span class="t">underfitting</span>.</li>
+    <li><strong>Scattered</strong> is <span class="t">variance</span>: how much the fitted model changes with a different training sample. High variance means <span class="t">overfitting</span>.</li>
+    <li><strong>The wind</strong> is the <span class="t">irreducible noise</span> σ<sup>2</sup>: randomness in the data that no model can remove.</li>
+    <li><strong>How well last year is "predicted"</strong> is the <span class="t">training error</span>; <strong>how well next week is predicted</strong> is the <span class="t">test error</span>. Only the second one matters.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Bend the curve and watch two errors split apart</h3>
+    <p>60 noisy points from a wave. Half train the polynomial (filled), half test it (hollow). Raise the degree. Switch on "refits" to see 20 fits trained on fresh data: their spread is the variance.</p>
+  </div>
+  <div class="viz-grid">
+    <div class="viz-stage">
+      <svg id="v1-svg" role="img" aria-label="Noisy data from a sine wave, the true curve, and a fitted polynomial of the chosen degree."></svg>
+    </div>
+    <div class="viz-stage">
+      <svg id="v1-err" role="img" aria-label="Error against polynomial degree on a log scale, with the current degree marked."></svg>
+    </div>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">training points</span></li>
+    <li class="c-muted"><span class="swatch dot"></span><span class="c-muted">test points (hollow)</span></li>
+    <li class="c-green"><span class="swatch dash"></span><span class="c-muted">true curve sin(2πx)</span></li>
+    <li class="c-accent"><span class="swatch"></span><span class="c-muted">fitted polynomial</span></li>
+    <li class="c-red"><span class="swatch"></span><span class="c-muted">test error / variance</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control grow"><label for="v1-d">Degree <span class="m"><i>d</i></span></label><input type="range" id="v1-d" min="1" max="15" step="1" value="1"><output id="v1-d-out" for="v1-d"></output></div>
+    <label class="switch"><input type="checkbox" id="v1-ghost"> Show 20 refits on fresh data</label>
+    <div class="control">
+      <span class="label" id="v1-view-label">Error chart</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-view-label">
+        <input type="radio" name="v1-view" id="v1-view-tt" value="tt" checked><label for="v1-view-tt">Train vs test</label>
+        <input type="radio" name="v1-view" id="v1-view-bv" value="bv"><label for="v1-view-bv">Bias² vs variance</label>
+      </div>
+    </div>
+  </div>
+  <div class="readouts wide" aria-live="polite">
+    <div class="readout"><span class="k">training MSE</span><span class="v" id="v1-tr">0</span></div>
+    <div class="readout accent"><span class="k">test MSE</span><span class="v" id="v1-te">0</span></div>
+    <div class="readout"><span class="k">bias² (avg of 50 fits)</span><span class="v" id="v1-b2">0</span></div>
+    <div class="readout"><span class="k">variance (avg of 50 fits)</span><span class="v" id="v1-var">0</span></div>
+    <div class="readout"><span class="k">expected test MSE = bias² + variance + σ²</span><span class="v" id="v1-exp">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Too stiff.</strong> Degree 1, refits on. A straight line can't follow a wave. The 20 refits barely move (low variance) but all miss the same way (high bias).</span><button class="btn small" type="button" data-try="d1">Set it up</button></li>
+    <li><span><strong>About right.</strong> Degree 3. The fit follows the wave, and test error drops to its lowest value here.</span><button class="btn small" type="button" data-try="d3">Set it up</button></li>
+    <li><span><strong>Too bendy.</strong> Degree 15. Training error keeps falling, but the curve swings wildly between points and test error shoots up. The refits disagree wildly: high variance.</span><button class="btn small" type="button" data-try="d15">Set it up</button></li>
+    <li><span><strong>The trade.</strong> Switch the chart to "Bias² vs variance" and slide the degree from 1 to 15. Bias² falls, variance rises, and their sum (plus the noise floor) makes a U.</span><button class="btn small" type="button" data-try="bv">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> <span class="m"><i>y</i> = sin(2π<i>x</i>) + <i>ε</i></span>, <i>ε</i> ~ 𝒩(0, 0.25<sup>2</sup>), so the noise floor is σ<sup>2</sup> = 0.0625. 60 points with <i>x</i> spread over [0, 1], split 30/30 at random (seeded). Bias² and variance come from 50 fresh training sets drawn the same way (60 new points, keep a random 30), averaged over <i>x</i> in [0.02, 0.98]. The test MSE is for one split, so it can sit above or below the expected value. The error chart uses a log scale.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Training error only falls.</strong> A degree-5 polynomial can do anything a degree-4 one can, plus more. So it fits the training points at least as well.</li>
+    <li><strong>Test error is U-shaped.</strong> At first, extra flexibility captures real shape and test error drops. Later it captures noise, and test error rises.</li>
+    <li><strong>Bias falls with flexibility.</strong> A line is systematically wrong for a wave, however much data it sees. Degree 3 or more can follow the wave.</li>
+    <li><strong>Variance rises with flexibility.</strong> A very bendy model changes a lot whenever the training sample changes. Its predictions jump around.</li>
+    <li><strong>The noise floor never moves.</strong> Even the perfect curve misses each point by the noise. Expected test error can't go below σ<sup>2</sup>.</li>
+  </ol>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Degree</th><th>Bias</th><th>Variance</th><th>Train error</th><th>Test error</th></tr></thead>
+      <tbody>
+        <tr><td>1 (a line)</td><td>high</td><td>low</td><td>high</td><td>high: underfitting</td></tr>
+        <tr><td>about 3–5</td><td>low</td><td>low</td><td>low</td><td>lowest</td></tr>
+        <tr><td>15</td><td>low</td><td>high</td><td>lowest</td><td>very high: overfitting</td></tr>
+      </tbody>
+      <caption>The classic picture, matching the chart above.</caption>
+    </table>
+  </div>
+</section>
+
+<!-- ============ VIZ 2: K-fold ============ -->
+<section class="story" aria-labelledby="s-cv">
+  <h2 id="s-cv"><span class="num">03</span>Choosing the degree fairly: cross-validation</h2>
+  <p>We can't use the test set to choose the degree: then it stops being unseen. Instead, hide part of the training data, fit on the rest, and score on the hidden part. A single split, the <span class="t">validation set</span> approach, is noisy: the score depends on which points landed where. <span class="t">K-fold cross-validation</span> rotates the hidden part so every point is hidden exactly once.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Rotate the held-out fold</h3>
+    <p>The 30 training points are dealt into K folds (the strip, sorted by x). Each step hides one fold (orange), fits on the rest, and scores the hidden points. The CV error is the average of the fold scores.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Strip of training points coloured by fold, and a scatter plot with the fit trained without the current fold."></svg>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-bars" role="img" aria-label="Bar chart of each fold's validation error, and a line chart of cross-validation error against degree."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">held-out fold</span></li>
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">training folds</span></li>
+    <li class="c-red"><span class="swatch"></span><span class="c-muted">fold MSE</span></li>
+    <li class="c-green"><span class="swatch dot"></span><span class="c-muted">degree with the lowest CV error</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-k-label">Folds K</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-k-label">
+        <input type="radio" name="v2-k" id="v2-k2" value="2"><label for="v2-k2">2</label>
+        <input type="radio" name="v2-k" id="v2-k3" value="3"><label for="v2-k3">3</label>
+        <input type="radio" name="v2-k" id="v2-k5" value="5" checked><label for="v2-k5">5</label>
+        <input type="radio" name="v2-k" id="v2-k10" value="10"><label for="v2-k10">10</label>
+        <input type="radio" name="v2-k" id="v2-k30" value="30"><label for="v2-k30">30 (LOOCV)</label>
+      </div>
+    </div>
+    <div class="control grow"><label for="v2-d">Degree</label><input type="range" id="v2-d" min="1" max="10" step="1" value="3"><output id="v2-d-out" for="v2-d"></output></div>
+    <div class="btn-row">
+      <button class="btn" type="button" id="v2-step">Step</button>
+      <button class="btn primary" type="button" id="v2-run">Run</button>
+      <button class="btn" type="button" id="v2-reset">Reset</button>
+    </div>
+  </div>
+  <div class="readouts wide" aria-live="polite">
+    <div class="readout"><span class="k">fold</span><span class="v" id="v2-fold">0</span></div>
+    <div class="readout"><span class="k">this fold's MSE</span><span class="v" id="v2-fm">0</span></div>
+    <div class="readout accent"><span class="k">CV error so far</span><span class="v" id="v2-cv">0</span></div>
+    <div class="readout"><span class="k">best degree by CV</span><span class="v" id="v2-best">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>One round.</strong> K = 5, degree 3. Press Run. Each point is hidden once. The fold scores differ, and the average is about 0.088.</span><button class="btn small" type="button" data-try2="k5">Set it up</button></li>
+    <li><span><strong>Pick the degree.</strong> Look at the right chart: CV error for every degree. It bottoms out at degree 3, the same as the hidden test set suggested.</span><button class="btn small" type="button" data-try2="pick">Set it up</button></li>
+    <li><span><strong>Two folds.</strong> K = 2 trains each model on only 15 points. High degrees fall apart and CV error explodes. Small K is pessimistic.</span><button class="btn small" type="button" data-try2="k2">Set it up</button></li>
+    <li><span><strong>Leave one out.</strong> K = 30: 30 fits, each hiding a single point. Most of the data trains every fit.</span><button class="btn small" type="button" data-try2="loo">Set it up</button></li>
+  </ul>
+  <figcaption><strong>CV error</strong> = Σ<sub><i>k</i></sub> (<i>n</i><sub><i>k</i></sub>/<i>n</i>) MSE<sub><i>k</i></sub>, a weighted average when folds differ in size. Folds are dealt from a fixed shuffle (seeded). The right chart uses a log scale.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-cv2">
+  <h3 id="s-cv2">Using CV well</h3>
+  <ol class="steps">
+    <li><strong>Every point validates once.</strong> And trains K − 1 times. So CV is less noisy than one split, and less pessimistic.</li>
+    <li><strong>K = n is leave-one-out</strong> (LOOCV): n fits, each without one point. K = 5 or 10 are the usual choices.</li>
+    <li><strong>Choose, then refit.</strong> Pick the degree (or λ, or feature set) with the lowest CV error. Then refit that model on all the training data.</li>
+    <li><strong>Keep a test set apart.</strong> A separate, untouched <span class="t">test set</span> gives an honest final score.</li>
+  </ol>
+</section>
+
+<section class="story" aria-labelledby="s-short">
+  <h3 id="s-short">Shortcuts instead of CV</h3>
+  <p>Cross-validation costs K fits. A cheaper trick: take the training error and add a penalty for every extra feature. Mallows' <span class="t">C<sub>p</sub></span>, <span class="t">AIC</span> and <span class="t">BIC</span> are three such penalised scores; smaller is better. <span class="t">Adjusted R²</span> does the same job from the other side; larger is better. When there are many features, <span class="t">best subset selection</span> or the greedy <span class="t">stepwise</span> searches produce candidate models, and one of these scores (or CV) picks among them. The formulas are in the maths section below.</p>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">04</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Training error</dt><dd>Error on the data used to fit. Always falls as flexibility grows.</dd></div>
+    <div><dt>Test error</dt><dd>Error on new data. U-shaped in model complexity.</dd></div>
+    <div><dt>Underfitting</dt><dd>Too simple: misses real structure. High bias.</dd></div>
+    <div><dt>Overfitting</dt><dd>Too flexible: fits the noise. High variance.</dd></div>
+    <div><dt>Bias</dt><dd>E[f̂(x<sub>0</sub>)] − f(x<sub>0</sub>): how far the average fit is from the truth. Here f̂ is the model we fitted, f is the true curve, and E[…] means "average over many imagined training sets", like the 50 refits in the picture.</dd></div>
+    <div><dt>Variance</dt><dd>How much f̂(x<sub>0</sub>) changes across different training sets.</dd></div>
+    <div><dt>Irreducible noise σ<sup>2</sup></dt><dd>The noise variance in y. No model can remove it.</dd></div>
+    <div><dt>Bias–variance tradeoff</dt><dd>More flexibility: lower bias, higher variance. The best test error balances them.</dd></div>
+    <div><dt>Model selection</dt><dd>Choosing features, degree or λ to get the lowest test error.</dd></div>
+    <div><dt>Hyperparameter</dt><dd>A setting chosen before fitting, such as the degree or λ. Chosen by validation.</dd></div>
+    <div><dt>Validation (hold-out) set</dt><dd>Data held back from fitting, used to compare models. One split is noisy and slightly pessimistic.</dd></div>
+    <div><dt>Test set</dt><dd>Data never used for any choice, kept for the final honest score.</dd></div>
+    <div><dt>K-fold cross-validation</dt><dd>Split into K folds; fit K times, each time validating on one fold; average the errors.</dd></div>
+    <div><dt>Fold</dt><dd>One of the K roughly equal parts.</dd></div>
+    <div><dt>LOOCV</dt><dd>Leave-one-out CV: K = n.</dd></div>
+    <div><dt>Mallows' C<sub>p</sub></dt><dd>(RSS + 2dσ̂<sup>2</sup>)/n: training error plus a size penalty. Smaller is better.</dd></div>
+    <div><dt>AIC</dt><dd>−2 log L + 2d. Smaller is better. Ranks linear models like C<sub>p</sub>.</dd></div>
+    <div><dt>BIC</dt><dd>(RSS + log(n)·dσ̂<sup>2</sup>)/n. Bigger penalty, so it picks smaller models.</dd></div>
+    <div><dt>Adjusted R²</dt><dd>1 − [RSS/(n − d − 1)] / [TSS/(n − 1)]. Larger is better; can fall when a useless feature is added.</dd></div>
+    <div><dt>Best subset selection</dt><dd>Fit every subset of the p features (2<sup>p</sup> of them); compare the best of each size with C<sub>p</sub>, BIC, adjusted R² or CV.</dd></div>
+    <div><dt>Forward / backward stepwise</dt><dd>Greedy versions: add or remove one feature at a time.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">05</span>The maths, gently</h2>
+
+  <h3>The bias–variance decomposition</h3>
+  <div class="math">E[(<i>y</i><sub>0</sub> − <i>f̂</i>(<i>x</i><sub>0</sub>))<sup>2</sup>] = Var(<i>f̂</i>(<i>x</i><sub>0</sub>)) + [Bias(<i>f̂</i>(<i>x</i><sub>0</sub>))]<sup>2</sup> + <i>σ</i><sup>2</sup></div>
+  <dl class="where">
+    <div><dt><i>x</i><sub>0</sub>, <i>y</i><sub>0</sub></dt><dd>a new input and its true (noisy) output</dd></div>
+    <div><dt><i>f</i>, <i>f̂</i></dt><dd>the true function and the fitted model</dd></div>
+    <div><dt>E[·]</dt><dd>average over random training sets and the noise in <i>y</i><sub>0</sub></dd></div>
+    <div><dt>Bias(<i>f̂</i>(<i>x</i><sub>0</sub>))</dt><dd>E[<i>f̂</i>(<i>x</i><sub>0</sub>)] − <i>f</i>(<i>x</i><sub>0</sub>)</dd></div>
+    <div><dt><i>σ</i><sup>2</sup></dt><dd>the irreducible noise variance</dd></div>
+  </dl>
+  <p>Numbers: Var = 0.30, Bias = 0.45 (so Bias<sup>2</sup> ≈ 0.20), σ<sup>2</sup> = 0.25. Expected test MSE ≈ 0.30 + 0.20 + 0.25 = 0.75. Even a perfect model could not beat 0.25.</p>
+
+  <h3>K-fold cross-validation</h3>
+  <div class="math">CV<sub>(<i>K</i>)</sub> = Σ<sub><i>k</i>=1</sub><sup><i>K</i></sup> (<i>n</i><sub><i>k</i></sub> / <i>n</i>) · MSE<sub><i>k</i></sub>,&nbsp;&nbsp; MSE<sub><i>k</i></sub> = Σ<sub><i>i</i>∈C<sub><i>k</i></sub></sub> (<i>y</i><sub><i>i</i></sub> − <i>ŷ</i><sub><i>i</i></sub>)<sup>2</sup> / <i>n</i><sub><i>k</i></sub></div>
+  <dl class="where">
+    <div><dt><i>K</i></dt><dd>number of folds</dd></div>
+    <div><dt>C<sub><i>k</i></sub>, <i>n</i><sub><i>k</i></sub></dt><dd>fold <i>k</i> and how many points it has</dd></div>
+    <div><dt><i>ŷ</i><sub><i>i</i></sub></dt><dd>prediction for point <i>i</i> from the model fitted <em>without</em> fold <i>k</i></dd></div>
+  </dl>
+  <p>Example: 10 points in folds of 4, 4 and 2 with MSEs 2.0, 3.0 and 4.0. CV = 0.4 × 2 + 0.4 × 3 + 0.2 × 4 = 2.8. The plain average, 3.0, would over-weight the small fold.</p>
+
+  <h3>Penalties for size</h3>
+  <div class="math left">C<sub><i>p</i></sub> = (1/<i>n</i>)(RSS + 2<i>d</i><i>σ̂</i><sup>2</sup>)&nbsp;&nbsp;&nbsp; AIC = −2 log L + 2<i>d</i><br>BIC = (1/<i>n</i>)(RSS + log(<i>n</i>)·<i>d</i><i>σ̂</i><sup>2</sup>)&nbsp;&nbsp;&nbsp; adjusted R<sup>2</sup> = 1 − [RSS/(<i>n</i> − <i>d</i> − 1)] / [TSS/(<i>n</i> − 1)]</div>
+  <dl class="where">
+    <div><dt><i>d</i></dt><dd>number of predictors (not counting the intercept)</dd></div>
+    <div><dt><i>σ̂</i><sup>2</sup></dt><dd>estimated noise variance, usually from the largest model</dd></div>
+    <div><dt>L</dt><dd>the maximised likelihood</dd></div>
+    <div><dt>log</dt><dd>natural log; log <i>n</i> &gt; 2 once <i>n</i> ≥ 8, so BIC punishes size harder</dd></div>
+  </dl>
+  <p>Worked: <i>n</i> = 100, <i>d</i> = 4, TSS = 200, RSS = 40, so R<sup>2</sup> = 0.80. Adjusted R<sup>2</sup> = 1 − (40/95)/(200/99) ≈ 0.792. With <i>σ̂</i><sup>2</sup> = 40/95 ≈ 0.421: C<sub><i>p</i></sub> ≈ (40 + 3.37)/100 ≈ 0.434 and BIC ≈ (40 + 7.76)/100 ≈ 0.478.</p>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>Never choose a model by training error or plain R²: both always favour the biggest model. C<sub><i>p</i></sub>, AIC, BIC: smaller is better. Adjusted R²: larger is better.</p>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">06</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>Expected test error = variance + bias<sup>2</sup> + irreducible noise σ<sup>2</sup>.</li>
+      <li>More flexibility: lower bias, higher variance. Training error always falls; test error is U-shaped.</li>
+      <li>K-fold CV: fit K times, validate each fold once, average (weighted by fold size). K = n is LOOCV.</li>
+      <li>Pick the model with the lowest CV error, then refit it on all the training data.</li>
+      <li>C<sub><i>p</i></sub>/AIC/BIC: smaller is better; BIC prefers smaller models. Adjusted R²: larger is better.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">07</span>Go deeper</h2>
+  <p>The error split and fair model scoring, worked by hand one line at a time, then every formula in one place and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" role="group" id="ws1" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: splitting test error into variance, bias<sup>2</sup> and noise</h4>
+      <p>At one input <i>x</i><sub>0</sub> the true value is <span class="m"><i>f</i>(<i>x</i><sub>0</sub>) = 2</span>. The same model, trained on four different training sets, predicts 2.1, 2.9, 2.3 and 2.7. The noise in new outputs has <span class="m"><i>σ</i><sup>2</sup> = 0.25</span>.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="A number line with the true value 2 in green, the four predictions as blue dots, their average as an orange dot, a bracket for the bias and a band for the spread."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Truth <i>f</i>(<i>x</i><sub>0</sub>) = 2; &nbsp;predictions <i>f̂</i>(<i>x</i><sub>0</sub>) = 2.1, 2.9, 2.3, 2.7.</div>
+          <p class="step-why">Each prediction comes from a different random training set. Like arrows from the same archer, they land in different places.</p></li>
+        <li><div class="step-work">E[<i>f̂</i>(<i>x</i><sub>0</sub>)] = (2.1 + 2.9 + 2.3 + 2.7) / 4 = 10 / 4 = 2.5.</div>
+          <p class="step-why">The average prediction: where the archer aims on average. E[·] here means "average over many possible training sets". Four sets stand in for infinitely many.</p></li>
+        <li><div class="step-work">Bias = 2.5 − 2 = 0.5, &nbsp;so Bias<sup>2</sup> = 0.25.</div>
+          <p class="step-why">On average the model lands 0.5 too high. That is a systematic error: more training sets would not fix it.</p></li>
+        <li><div class="step-work">Var = ((−0.4)<sup>2</sup> + 0.4<sup>2</sup> + (−0.2)<sup>2</sup> + 0.2<sup>2</sup>) / 4 = (0.16 + 0.16 + 0.04 + 0.04) / 4 = 0.1.</div>
+          <p class="step-why">We measured how much the predictions scatter around their own average. This is the variance: the price of depending on which training set you got.</p></li>
+        <li><div class="step-work">Expected test MSE = Var + Bias<sup>2</sup> + <i>σ</i><sup>2</sup> = 0.1 + 0.25 + 0.25 = 0.6.</div>
+          <p class="step-why">Three separate sources of error add up. Even a perfect model would still pay the noise, 0.25.</p></li>
+        <li><div class="step-work">Check: (2.1 − 2)<sup>2</sup>, (2.9 − 2)<sup>2</sup>, (2.3 − 2)<sup>2</sup>, (2.7 − 2)<sup>2</sup> = 0.01, 0.81, 0.09, 0.49; average 0.35 = 0.25 + 0.1.</div>
+          <p class="step-why">Measured straight from the truth, the average squared miss is exactly Bias<sup>2</sup> + Var. Adding the noise gives the same 0.6.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" role="group" data-auto aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: averaging cross-validation folds fairly</h4>
+      <p>10 training points split into folds of 4, 4 and 2 points, with fold MSEs 2.0, 3.0 and 4.0.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">Fold weights <i>n</i><sub><i>k</i></sub> / <i>n</i>: 4/10 = 0.4, &nbsp;4/10 = 0.4, &nbsp;2/10 = 0.2.</div>
+          <p class="step-why">Bigger folds hold more points, so their score should count more.</p></li>
+        <li><div class="step-work">CV = 0.4 × 2.0 + 0.4 × 3.0 + 0.2 × 4.0 = 0.8 + 1.2 + 0.8 = 2.8.</div>
+          <p class="step-why">The weighted average is the average error over all 10 points. A plain average of the three scores, 3.0, would over-weight the small fold.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" role="group" data-auto aria-labelledby="ws3-title">
+    <div class="stepper-head">
+      <h4 id="ws3-title">Example 3: adjusted R<sup>2</sup>, C<sub><i>p</i></sub> and BIC for one model</h4>
+      <p>A model with <span class="m"><i>n</i> = 100</span> points, <span class="m"><i>d</i> = 4</span> predictors, TSS = 200 and RSS = 40.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">R<sup>2</sup> = 1 − 40 / 200 = 0.80.</div>
+          <p class="step-why">The plain R<sup>2</sup> looks good, but it can only go up as predictors are added, so it cannot pick between model sizes.</p></li>
+        <li><div class="step-work">Adjusted R<sup>2</sup> = 1 − (40 / 95) / (200 / 99) ≈ 1 − 0.421 / 2.020 ≈ 0.792.</div>
+          <p class="step-why">Dividing RSS by <i>n</i> − <i>d</i> − 1 = 95 charges a little for each predictor. Larger is better.</p></li>
+        <li><div class="step-work"><i>σ̂</i><sup>2</sup> = 40 / 95 ≈ 0.421; &nbsp;C<sub><i>p</i></sub> = (40 + 2 × 4 × 0.421) / 100 ≈ (40 + 3.37) / 100 ≈ 0.434.</div>
+          <p class="step-why">C<sub><i>p</i></sub> adds 2<i>σ̂</i><sup>2</sup> for every predictor: an estimate of how optimistic the training error is. Smaller is better. (To keep this example short, <i>σ̂</i><sup>2</sup> comes from this model itself. Normally <i>σ̂</i><sup>2</sup> is estimated once, from the largest model, and reused for every candidate.)</p></li>
+        <li><div class="step-work">BIC = (40 + log(100) × 4 × 0.421) / 100 ≈ (40 + 7.76) / 100 ≈ 0.478.</div>
+          <p class="step-why">BIC charges log <i>n</i> × <i>σ̂</i><sup>2</sup> ≈ 1.94 per predictor instead of 2<i>σ̂</i><sup>2</sup> ≈ 0.84, so it leans towards smaller models.</p></li>
+        <li><div class="step-work">Direction check: adjusted R<sup>2</sup> 0.792 (higher wins); C<sub><i>p</i></sub> 0.434 and BIC 0.478 (lower wins).</div>
+          <p class="step-why">These numbers mean nothing on their own. Compute the same score for another model and compare like with like: never compare a C<sub><i>p</i></sub> with a BIC.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Bias–variance decomposition</h4>
+      <div class="math left">E[(<i>y</i><sub>0</sub> − <i>f̂</i>(<i>x</i><sub>0</sub>))<sup>2</sup>]<br>= Var(<i>f̂</i>(<i>x</i><sub>0</sub>)) + [Bias(<i>f̂</i>(<i>x</i><sub>0</sub>))]<sup>2</sup> + <i>σ</i><sup>2</sup></div>
+      <dl class="where">
+        <div><dt><i>x</i><sub>0</sub>, <i>y</i><sub>0</sub></dt><dd>a new input and its noisy true output</dd></div>
+        <div><dt>E[·]</dt><dd>average over training sets and noise</dd></div>
+        <div><dt><i>σ</i><sup>2</sup></dt><dd>irreducible noise variance</dd></div>
+      </dl>
+      <p class="use-when">you want to know why a model's test error is high and which part to attack.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Bias and variance at a point</h4>
+      <div class="math left">Bias = E[<i>f̂</i>(<i>x</i><sub>0</sub>)] − <i>f</i>(<i>x</i><sub>0</sub>)<br>Var = E[(<i>f̂</i>(<i>x</i><sub>0</sub>) − E[<i>f̂</i>(<i>x</i><sub>0</sub>)])<sup>2</sup>]</div>
+      <dl class="where">
+        <div><dt><i>f</i></dt><dd>the true function</dd></div>
+        <div><dt><i>f̂</i></dt><dd>the fitted model, which changes with the training set</dd></div>
+      </dl>
+      <p class="use-when">you compute each part separately (Example 1).</p>
+    </li>
+    <li class="formula-card">
+      <h4>K-fold cross-validation</h4>
+      <div class="math left">CV<sub>(<i>K</i>)</sub> = Σ<sub><i>k</i></sub> (<i>n</i><sub><i>k</i></sub> / <i>n</i>) MSE<sub><i>k</i></sub><br>MSE<sub><i>k</i></sub> = Σ<sub><i>i</i> ∈ C<sub><i>k</i></sub></sub> (<i>y</i><sub><i>i</i></sub> − <i>ŷ</i><sub><i>i</i></sub>)<sup>2</sup> / <i>n</i><sub><i>k</i></sub></div>
+      <dl class="where">
+        <div><dt>C<sub><i>k</i></sub>, <i>n</i><sub><i>k</i></sub></dt><dd>fold <i>k</i> and its size</dd></div>
+        <div><dt><i>ŷ</i><sub><i>i</i></sub></dt><dd>prediction from the model fitted without fold <i>k</i></dd></div>
+      </dl>
+      <p class="use-when">you choose a degree, λ or feature set without touching the test set (K = 5 or 10; K = <i>n</i> is LOOCV).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Mallows' C<sub><i>p</i></sub> and AIC</h4>
+      <div class="math left">C<sub><i>p</i></sub> = (1/<i>n</i>)(RSS + 2<i>d</i><i>σ̂</i><sup>2</sup>)<br>AIC = −2 log L + 2<i>d</i></div>
+      <dl class="where">
+        <div><dt><i>d</i></dt><dd>number of predictors</dd></div>
+        <div><dt><i>σ̂</i><sup>2</sup></dt><dd>estimated noise variance</dd></div>
+        <div><dt>L</dt><dd>maximised likelihood</dd></div>
+      </dl>
+      <p class="use-when">refitting K times is too costly and you want a quick size-adjusted score (smaller is better).</p>
+    </li>
+    <li class="formula-card">
+      <h4>BIC</h4>
+      <div class="math">BIC = (1/<i>n</i>)(RSS + log(<i>n</i>) · <i>d</i><i>σ̂</i><sup>2</sup>)</div>
+      <dl class="where">
+        <div><dt>log <i>n</i></dt><dd>natural log; above 2 once <i>n</i> ≥ 8</dd></div>
+      </dl>
+      <p class="use-when">you prefer a smaller, simpler model when scores are close (smaller is better).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Adjusted R<sup>2</sup></h4>
+      <div class="math left">adjusted R<sup>2</sup><br>= 1 − [RSS / (<i>n</i> − <i>d</i> − 1)] / [TSS / (<i>n</i> − 1)]</div>
+      <dl class="where">
+        <div><dt><i>n</i> − <i>d</i> − 1</dt><dd>points left after fitting <i>d</i> slopes and an intercept</dd></div>
+      </dl>
+      <p class="use-when">you compare regressions with different numbers of predictors (larger is better).</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Pick the model with the lowest training error"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Degree 15 has the smallest training error, so it is the best curve.</p></div>
+        <div class="mistake-right"><p>Training error only ever falls as the model gets bendier. Test error is U-shaped. Choose by CV error, C<sub><i>p</i></sub>, BIC or adjusted R<sup>2</sup>.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Sketch: training error falls steadily as flexibility grows, while test error falls and then rises in a U. A dashed noise floor sits below the test curve."></svg>
+        <figcaption>Training error (blue) keeps falling; test error (red) turns back up and never drops below the noise floor (dashed).</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"Tune on the test set, then report the test error"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Try every degree, keep the one with the best test score, and report that score.</p></div>
+        <div class="mistake-right"><p>Once the test set helped choose, it is no longer unseen, and the score is too optimistic. Choose with validation or CV; touch the test set once, at the end.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"CV is the plain average of fold scores"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Folds of 4, 4 and 2 with MSEs 2, 3, 4 give CV = (2 + 3 + 4)/3 = 3.0.</p></div>
+        <div class="mistake-right"><p>Weight by fold size: 0.4 × 2 + 0.4 × 3 + 0.2 × 4 = 2.8. Equal folds are the only case where both agree.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"A good enough model reaches zero test error"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>With enough data and the right model, test MSE goes to 0.</p></div>
+        <div class="mistake-right"><p>The noise <i>σ</i><sup>2</sup> is a floor. In Example 1 even a perfect model scores 0.25 on average.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"After CV, use one of the K fitted models"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Keep the fold model with the best score.</p></div>
+        <div class="mistake-right"><p>CV only chooses the settings. Refit the chosen model on all the training data: it then learns from every point.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="ridge-lasso.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Ridge &amp; LASSO regularization</span><span class="lead-why">Turn a dial that trades a little bias for a big cut in variance; pick the dial with CV.</span></a></li>
+    <li><a class="lead-card" href="ensembles.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Bagging, random forests &amp; AdaBoost</span><span class="lead-why">Averaging many high-variance trees cancels much of their variance.</span></a></li>
+    <li><a class="lead-card" href="../dl/regularization-normalization.html"><span class="lead-kicker">Deep learning</span><span class="lead-title">Regularization, dropout &amp; normalization</span><span class="lead-why">The same fight against overfitting, in networks with millions of weights.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="linear-regression.html"><small>← Previous</small><span class="title">Linear regression, least squares &amp; R²</span></a>
+  <a class="next" href="ridge-lasso.html"><small>Next →</small><span class="title">Ridge &amp; LASSO regularization</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ---------- polynomial least squares (Legendre basis + QR, numerically stable) ---------- */
+  function legendreRow(t, d) { var r = [1]; if (d >= 1) r.push(t); for (var k = 2; k <= d; k++) r.push(((2 * k - 1) * t * r[k - 1] - (k - 1) * r[k - 2]) / k); return r; }
+  function lsq(A, y) {           // least squares by modified Gram-Schmidt QR (with one re-orthogonalisation pass)
+    var m = A.length, n = A[0].length, Q = [], R = V.mat.zeros(n, n), j, i, k, pass;
+    for (j = 0; j < n; j++) {
+      var v = A.map(function (row) { return row[j]; });
+      for (pass = 0; pass < 2; pass++) {
+        for (k = 0; k < j; k++) { var d = 0; for (i = 0; i < m; i++) d += Q[k][i] * v[i]; R[k][j] += d; for (i = 0; i < m; i++) v[i] -= d * Q[k][i]; }
+      }
+      var nv = Math.sqrt(v.reduce(function (s, x) { return s + x * x; }, 0));
+      R[j][j] = nv; Q.push(v.map(function (x) { return nv > 1e-14 ? x / nv : 0; }));
+    }
+    var qty = Q.map(function (q) { var s = 0; for (var i = 0; i < m; i++) s += q[i] * y[i]; return s; });
+    var b = []; for (j = 0; j < n; j++) b.push(0);
+    for (j = n - 1; j >= 0; j--) { var s = qty[j]; for (k = j + 1; k < n; k++) s -= R[j][k] * b[k]; b[j] = Math.abs(R[j][j]) > 1e-12 ? s / R[j][j] : 0; }
+    return b;
+  }
+  function fitPoly(pts, d) {
+    var b = lsq(pts.map(function (p) { return legendreRow(2 * p[0] - 1, d); }), pts.map(function (p) { return p[1]; }));
+    return function (x) { var r = legendreRow(2 * x - 1, d), s = 0; for (var i = 0; i <= d; i++) s += b[i] * r[i]; return s; };
+  }
+  function truth(x) { return Math.sin(2 * Math.PI * x); }
+  // n points with x spread evenly at random over [0, 1] (one per strip of width 1/n)
+  function makeData(seed, n, sig) { var r = V.rng(seed), a = []; for (var i = 0; i < n; i++) { var x = (i + r()) / n; a.push([x, truth(x) + V.gauss(r, 0, sig)]); } return a; }
+  function mse(f, pts) { return V.mean(pts.map(function (p) { var e = p[1] - f(p[0]); return e * e; })); }
+  var SIG = 0.25, DMAX = 15;
+
+  /* ---------- data and precomputed curves ---------- */
+  var ALL = makeData(3, 60, SIG), order = V.shuffle(V.range(60), V.rng(103));
+  var TR = order.slice(0, 30).map(function (i) { return ALL[i]; }), TE = order.slice(30).map(function (i) { return ALL[i]; });
+  var trainE = [], testE = [], bias2 = [], vari = [], ghosts = [];
+  var GRID = V.linspace(0.02, 0.98, 49), REF = [];
+  // each refit set is drawn exactly like TR: 60 fresh points, keep a random 30
+  for (var s = 0; s < 50; s++) { var A60 = makeData(1000 + s, 60, SIG); REF.push(V.shuffle(V.range(60), V.rng(2000 + s)).slice(0, 30).map(function (i) { return A60[i]; })); }
+  for (var d = 1; d <= DMAX; d++) {
+    var f = fitPoly(TR, d);
+    trainE[d] = mse(f, TR); testE[d] = mse(f, TE);
+    var preds = GRID.map(function () { return []; }), fs = [];
+    REF.forEach(function (data, j) { var g = fitPoly(data, d); if (j < 20) fs.push(g); GRID.forEach(function (x, i) { preds[i].push(g(x)); }); });
+    ghosts[d] = fs;
+    bias2[d] = V.mean(GRID.map(function (x, i) { var m = V.mean(preds[i]); return (m - truth(x)) * (m - truth(x)); }));
+    vari[d] = V.mean(preds.map(function (p) { return V.variance(p); }));
+  }
+  var bestTest = 1; for (d = 2; d <= DMAX; d++) if (testE[d] < testE[bestTest]) bestTest = d;
+
+  /* ================= VIZ 1 ================= */
+  var svg1 = V.$('#v1-svg'), svgE = V.$('#v1-err');
+  var P1 = V.plot(svg1, { w: 480, h: 360, m: { t: 14, r: 12, b: 34, l: 36 }, x: [0, 1], y: [-2, 2] });
+  V.axes(P1.layer('axes', true), P1.xs, P1.ys, { xTicks: 5, yTicks: 4, xLabel: 'x', yLabel: 'y' });
+  V.svg('path', { 'class': 'curve thin dashed s-green', d: V.fnPath(truth, P1.xs, P1.ys, 0, 1, 200) }, P1.layer('truth'));
+  var ghostG = P1.layer('ghost');
+  var avgEl = V.svg('path', { 'class': 'curve thin dashed s-violet' }, P1.layer('avg'));
+  var ptsG = P1.layer('pts');
+  TE.forEach(function (p) { V.svg('circle', { cx: P1.xs(p[0]), cy: P1.ys(p[1]), r: 4, 'class': 'f-none s-ink2', 'stroke-width': 1.25 }, ptsG); });
+  TR.forEach(function (p) { V.svg('circle', { cx: P1.xs(p[0]), cy: P1.ys(p[1]), r: 4, 'class': 'f-blue' }, ptsG); });
+  var fitEl = V.svg('path', { 'class': 'curve s-accent' }, P1.layer('fit'));
+
+  var PE = V.plot(svgE, { w: 320, h: 360, m: { t: 14, r: 12, b: 34, l: 44 }, x: [0.5, 15.5], y: [-3, 2] });
+  function logFmt(v) { return v === 0 ? '1' : '10' + V.supText(v); }
+  V.axes(PE.layer('axes', true), PE.xs, PE.ys, { xTicks: 7, yTicks: 5, xLabel: 'degree', yLabel: 'error (log)', fmtY: logFmt, fmtX: function (v) { return String(v); } });
+  V.svg('line', { x1: PE.x0, x2: PE.x1, y1: PE.ys(Math.log10(SIG * SIG)), y2: PE.ys(Math.log10(SIG * SIG)), 'class': 'curve thin dotted s-muted' }, PE.layer('noise'));
+  V.svg('text', { x: PE.x1 - 4, y: PE.ys(Math.log10(SIG * SIG)) + 14, 'text-anchor': 'end', 'class': 'lbl-sm', text: 'noise σ² = 0.0625' }, PE.layer('noise', true));
+  var linesG = PE.layer('lines'), markG = PE.layer('mark', true);
+  var s1 = { d: 1, ghost: false, view: 'tt' };
+
+  function lg(v) { return Math.log10(Math.max(v, 1e-4)); }
+  function series(arr, cls, lbl) {
+    var pts = [];
+    for (var d = 1; d <= DMAX; d++) pts.push([PE.xs(d), PE.ys(Math.min(lg(arr[d]), 2.4))]);
+    V.svg('path', { d: V.path(pts), 'class': cls }, linesG);
+    pts.forEach(function (p) { V.svg('circle', { cx: p[0], cy: p[1], r: 2.2, 'class': cls.indexOf('s-red') >= 0 ? 'f-red' : cls.indexOf('s-blue') >= 0 ? 'f-blue' : 'f-violet' }, linesG); });
+    if (lbl) V.svg('text', { x: pts[lbl[0] - 1][0] + 4, y: pts[lbl[0] - 1][1] + lbl[1], 'class': 'lbl-sm', text: lbl[2] }, linesG);
+  }
+  function drawErr() {
+    V.clear(linesG);
+    if (s1.view === 'tt') {
+      series(trainE, 'curve thin s-blue', [12, 14, 'train']);
+      series(testE, 'curve thin s-red', [6, -8, 'test']);
+    } else {
+      var tot = []; for (var d = 1; d <= DMAX; d++) tot[d] = bias2[d] + vari[d] + SIG * SIG;
+      series(bias2, 'curve thin s-blue', [7, 14, 'bias²']);
+      series(vari, 'curve thin s-red', [2, -8, 'variance']);
+      series(tot, 'curve thin s-violet', [10, -8, 'total']);
+    }
+    V.clear(markG);
+    V.svg('line', { x1: PE.xs(s1.d), x2: PE.xs(s1.d), y1: PE.y1, y2: PE.y0, 'class': 'curve thin s-accent' }, markG);
+  }
+  function draw1() {
+    var d = s1.d, f = fitPoly(TR, d);
+    fitEl.setAttribute('d', V.fnPath(f, P1.xs, P1.ys, 0, 1, 400, -2.6, 2.6));
+    V.clear(ghostG);
+    avgEl.style.display = s1.ghost ? '' : 'none';
+    if (s1.ghost) {
+      ghosts[d].forEach(function (g) { V.svg('path', { d: V.fnPath(g, P1.xs, P1.ys, 0, 1, 200, -2.6, 2.6), 'class': 'curve thin s-muted', 'stroke-opacity': 0.55 }, ghostG); });
+      avgEl.setAttribute('d', V.fnPath(function (x) { return V.mean(ghosts[d].map(function (g) { return g(x); })); }, P1.xs, P1.ys, 0.02, 0.98, 200, -2.6, 2.6));
+    }
+    drawErr();
+    V.text('#v1-tr', V.fmt(trainE[d], 4));
+    V.text('#v1-te', testE[d] > 100 ? V.num(testE[d], 3) : V.fmt(testE[d], 4));
+    function f4(v) { return v > 100 ? V.num(v, 3) : V.fmt(v, 4); }
+    var expd = bias2[d] + vari[d] + SIG * SIG;
+    V.text('#v1-b2', f4(bias2[d]));
+    V.text('#v1-var', f4(vari[d]));
+    V.text('#v1-exp', f4(expd));
+    var el = V.$('#v1-verdict'), msg, cls = '';
+    if (d <= 2) { msg = 'Underfitting: too stiff to follow the wave. Bias² (' + V.fmt(bias2[d], 3) + ') dominates; the refits all agree on the same wrong shape.'; cls = 'bad'; }
+    else if (d === bestTest) { msg = 'Degree ' + d + ' gives the lowest test error here (' + V.fmt(testE[d], 4) + '). Bias² is tiny and variance is still small.'; cls = 'good'; }
+    else if (testE[d] > 3 * testE[bestTest]) { msg = 'Overfitting: training error ' + V.fmt(trainE[d], 4) + ' is low, but test error is ' + V.num(testE[d], 3) + '. Variance (' + V.num(vari[d], 3) + ') dominates; the refits disagree a lot. Averaged over many training sets, the expected test error is ' + V.num(expd, 3) + '; this one split is ' + (testE[d] > expd ? 'unluckier' : 'luckier') + ' than average.'; cls = 'bad'; }
+    else msg = 'Test error ' + V.fmt(testE[d], 4) + ' (best is ' + V.fmt(testE[bestTest], 4) + ' at degree ' + bestTest + '). Variance is creeping up: ' + V.fmt(vari[d], 4) + '.';
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  var SD = V.bindSlider('#v1-d', { out: '#v1-d-out', fmt: function (v) { return String(v); }, onInput: function (v) { s1.d = v; draw1(); } });
+  var GH = V.bindCheck('#v1-ghost', function (on) { s1.ghost = on; draw1(); });
+  var VW = V.bindRadios('v1-view', function (v) { s1.view = v; draw1(); });
+  var TRY1 = { d1: [1, true, 'tt'], d3: [3, false, 'tt'], d15: [15, true, 'tt'], bv: [1, false, 'bv'] };
+  V.$$('[data-try]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var t = TRY1[btn.getAttribute('data-try')];
+      s1.d = t[0]; s1.ghost = t[1]; s1.view = t[2];
+      SD.set(t[0], true); GH.set(t[1], true); VW.set(t[2], true);
+      draw1();
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw1();
+
+  /* ================= VIZ 2: K-fold cross-validation ================= */
+  var N = TR.length, SORT = V.range(N).sort(function (a, b) { return TR[a][0] - TR[b][0]; });
+  var DEAL = V.shuffle(V.range(N), V.rng(77));
+  function folds(K) { var F = []; for (var k = 0; k < K; k++) F.push([]); DEAL.forEach(function (i, j) { F[j % K].push(i); }); return F; }
+  function foldOf(F) { var m = []; F.forEach(function (f, k) { f.forEach(function (i) { m[i] = k; }); }); return m; }
+  function cvCurve(K) {
+    var F = folds(K), out = [];
+    for (var d = 1; d <= 10; d++) {
+      var cv = 0;
+      F.forEach(function (f) {
+        var hide = {}; f.forEach(function (i) { hide[i] = true; });
+        var g = fitPoly(TR.filter(function (p, i) { return !hide[i]; }), d);
+        cv += f.length / N * mse(g, f.map(function (i) { return TR[i]; }));
+      });
+      out[d] = cv;
+    }
+    return out;
+  }
+  var CVC = {};
+  [2, 3, 5, 10, 30].forEach(function (K) { CVC[K] = cvCurve(K); });
+
+  var svg2 = V.$('#v2-svg'), svgB = V.$('#v2-bars');
+  var W2 = 640, STRIP = 44;
+  var P2 = V.plot(svg2, { w: W2, h: 330, m: { t: STRIP + 14, r: 12, b: 34, l: 36 }, x: [0, 1], y: [-2, 2] });
+  V.axes(P2.layer('axes', true), P2.xs, P2.ys, { xTicks: 5, yTicks: 4, xLabel: 'x', yLabel: 'y' });
+  var stripG = V.svg('g', {}, svg2);
+  var fit2 = V.svg('path', { 'class': 'curve s-accent' }, P2.layer('fit'));
+  var pts2G = P2.layer('pts');
+  var PB = V.plot(svgB, { w: W2, h: 220, m: { t: 18, r: 12, b: 34, l: 44 }, x: [0, 1], y: [0, 1] });
+  var barsG = V.svg('g', {}, svgB), cvG = V.svg('g', {}, svgB);
+  var s2 = { K: 5, d: 3, k: -1, scores: [] };
+
+  function fitWithout(k) {
+    var F = folds(s2.K), hide = {}; F[k].forEach(function (i) { hide[i] = true; });
+    var g = fitPoly(TR.filter(function (p, i) { return !hide[i]; }), s2.d);
+    return { g: g, F: F, m: mse(g, F[k].map(function (i) { return TR[i]; })) };
+  }
+  function draw2() {
+    var F = folds(s2.K), fo = foldOf(F), K = s2.K;
+    // strip
+    V.clear(stripG);
+    var bw = (W2 - 48) / N;
+    V.svg('text', { x: 36, y: 12, 'class': 'lbl-sm', text: 'the 30 training points, sorted by x; number = fold' }, stripG);
+    SORT.forEach(function (i, j) {
+      var held = s2.k >= 0 && fo[i] === s2.k;
+      V.svg('rect', { x: 36 + j * bw + 1, y: 18, width: bw - 2, height: 18, rx: 3, 'class': held ? 'f-accent' : 'fs-blue s-blue', 'stroke-width': held ? 0 : 0.75 }, stripG);
+      if (K <= 10) V.svg('text', { x: 36 + j * bw + bw / 2, y: 31, 'text-anchor': 'middle', 'class': 'lbl-mono', text: String(fo[i] + 1) }, stripG);
+    });
+    // scatter + fit
+    V.clear(pts2G);
+    TR.forEach(function (p, i) {
+      var held = s2.k >= 0 && fo[i] === s2.k;
+      V.svg('circle', { cx: P2.xs(p[0]), cy: P2.ys(p[1]), r: held ? 6 : 4, 'class': held ? 'f-accent' : 'f-blue', 'fill-opacity': held ? 1 : 0.8 }, pts2G);
+    });
+    if (s2.k >= 0) {
+      var r = fitWithout(s2.k);
+      fit2.setAttribute('d', V.fnPath(r.g, P2.xs, P2.ys, 0, 1, 300, -2.6, 2.6));
+      fit2.style.display = '';
+    } else fit2.style.display = 'none';
+    // bars (left 46%) and CV curve (right)
+    V.clear(barsG); V.clear(cvG);
+    var bx0 = 44, bx1 = 300, by0 = 186, by1 = 22;
+    var maxS = Math.max(0.3, Math.max.apply(null, s2.scores.concat([0])));
+    var ysB = V.scale([0, maxS], [by0, by1]);
+    V.svg('line', { x1: bx0, x2: bx1, y1: by0, y2: by0, 'class': 'ax' }, barsG);
+    V.svg('line', { x1: bx0, x2: bx0, y1: by0, y2: by1, 'class': 'ax' }, barsG);
+    ysB.ticks(3).forEach(function (v) { V.svg('text', { x: bx0 - 6, y: ysB(v) + 4, 'text-anchor': 'end', 'class': 'tick', text: V.num(v, 2) }, barsG); });
+    V.svg('text', { x: bx0, y: 12, 'class': 'lbl-muted', text: 'MSE on each held-out fold' }, barsG);
+    var w = (bx1 - bx0) / K;
+    for (var k = 0; k < K; k++) {
+      var sc = s2.scores[k];
+      if (sc !== undefined) V.svg('rect', { x: bx0 + k * w + w * 0.15, y: ysB(Math.min(sc, maxS)), width: w * 0.7, height: by0 - ysB(Math.min(sc, maxS)), 'class': k === s2.k ? 'f-accent' : 'f-red', 'fill-opacity': k === s2.k ? 1 : 0.7 }, barsG);
+      if (K <= 10) V.svg('text', { x: bx0 + k * w + w / 2, y: by0 + 16, 'text-anchor': 'middle', 'class': 'tick', text: String(k + 1) }, barsG);
+    }
+    V.svg('text', { x: bx1, y: by0 + 30, 'text-anchor': 'end', 'class': 'lbl-muted', text: 'fold' }, barsG);
+    // CV curve
+    var cx0 = 370, cx1 = 628, curveArr = CVC[K];
+    var xsC = V.scale([0.5, 10.5], [cx0, cx1]), ysC = V.scale([-1.5, 2], [by0, by1]);
+    V.svg('line', { x1: cx0, x2: cx1, y1: by0, y2: by0, 'class': 'ax' }, cvG);
+    V.svg('line', { x1: cx0, x2: cx0, y1: by0, y2: by1, 'class': 'ax' }, cvG);
+    [-1, 0, 1, 2].forEach(function (v) { V.svg('text', { x: cx0 - 6, y: ysC(v) + 4, 'text-anchor': 'end', 'class': 'tick', text: v === 0 ? '1' : '10' + V.supText(v) }, cvG); });
+    [1, 3, 5, 7, 9].forEach(function (v) { V.svg('text', { x: xsC(v), y: by0 + 16, 'text-anchor': 'middle', 'class': 'tick', text: String(v) }, cvG); });
+    V.svg('text', { x: cx0, y: 12, 'class': 'lbl-muted', text: 'CV error by degree (K = ' + K + ')' }, cvG);
+    V.svg('text', { x: cx1, y: by0 + 30, 'text-anchor': 'end', 'class': 'lbl-muted', text: 'degree' }, cvG);
+    var best = 1; for (var dd = 2; dd <= 10; dd++) if (curveArr[dd] < curveArr[best]) best = dd;
+    var cpts = []; for (dd = 1; dd <= 10; dd++) cpts.push([xsC(dd), ysC(V.clamp(Math.log10(curveArr[dd]), -1.5, 2))]);
+    V.svg('path', { d: V.path(cpts), 'class': 'curve thin s-red' }, cvG);
+    cpts.forEach(function (p, j) { V.svg('circle', { cx: p[0], cy: p[1], r: j + 1 === best ? 5 : 2.5, 'class': j + 1 === best ? 'f-green' : 'f-red' }, cvG); });
+    V.svg('line', { x1: xsC(s2.d), x2: xsC(s2.d), y1: by0, y2: by1, 'class': 'curve thin s-accent' }, cvG);
+
+    var done = s2.scores.filter(function (v) { return v !== undefined; }).length;
+    var partial = 0, wsum = 0;
+    s2.scores.forEach(function (v, k) { if (v !== undefined) { partial += F[k].length * v; wsum += F[k].length; } });
+    V.text('#v2-fold', s2.k >= 0 ? (s2.k + 1) + ' of ' + K : '— of ' + K);
+    V.text('#v2-fm', s2.k >= 0 ? V.num(s2.scores[s2.k], 3) : '—');
+    V.text('#v2-cv', wsum ? V.num(partial / wsum, 3) : '—');
+    V.text('#v2-best', String(best) + ' (CV ' + V.num(curveArr[best], 3) + ')');
+    var el = V.$('#v2-verdict'), msg, cls = '';
+    if (done === 0) msg = 'Press Step to hide fold 1 and fit on the other ' + (K - 1) + ' fold' + (K - 1 === 1 ? '' : 's') + '.';
+    else if (done < K) msg = 'Fold ' + (s2.k + 1) + ' is hidden. The model never saw the orange points; its MSE on them is ' + V.num(s2.scores[s2.k], 3) + '.';
+    else { msg = 'All ' + K + ' folds done. Every point was held out exactly once. CV error for degree ' + s2.d + ' = ' + V.num(partial / wsum, 3) + ' (weighted by fold size).'; cls = s2.d === best ? 'good' : ''; if (s2.d === best) msg += ' That is the lowest of any degree.'; }
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  function step2() {
+    if (s2.k + 1 >= s2.K) return false;
+    s2.k += 1;
+    s2.scores[s2.k] = fitWithout(s2.k).m;
+    draw2();
+    return s2.k + 1 < s2.K;
+  }
+  function reset2() { run2.stop(); s2.k = -1; s2.scores = []; draw2(); }
+  var tick2 = 0;
+  var run2 = V.ticker(function () { tick2 += 1; if (s2.K <= 10 && tick2 % 4) return true; return step2(); }, 0.15).onStop(function () { V.text('#v2-run', 'Run'); });
+  V.$('#v2-step').addEventListener('click', function () { run2.stop(); if (s2.k + 1 >= s2.K) reset2(); step2(); });
+  V.$('#v2-reset').addEventListener('click', reset2);
+  V.$('#v2-run').addEventListener('click', function () {
+    if (run2.running()) { run2.stop(); return; }
+    if (s2.k + 1 >= s2.K) reset2();
+    if (V.reducedMotion()) { while (step2()) { /* jump to the end */ } return; }
+    tick2 = 3;
+    V.text('#v2-run', 'Pause');
+    run2.start();
+  });
+  var KR = V.bindRadios('v2-k', function (v) { s2.K = +v; reset2(); });
+  var DS2 = V.bindSlider('#v2-d', { out: '#v2-d-out', fmt: function (v) { return String(v); }, onInput: function (v) { s2.d = v; reset2(); } });
+  var TRY2 = { k5: [5, 3, true], pick: [5, 3, false], k2: [2, 8, true], loo: [30, 3, true] };
+  V.$$('[data-try2]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var t = TRY2[btn.getAttribute('data-try2')];
+      KR.set(String(t[0]), true); s2.K = t[0]; DS2.set(t[1], true); s2.d = t[1];
+      reset2();
+      if (t[2]) { while (step2()) { /* run all folds */ } }
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  reset2();
+})();
+/* ================= GO DEEPER: worked-example stepper and mistake picture ================= */
+(function () {
+  'use strict';
+  var F = 2, PRED = [2.1, 2.9, 2.3, 2.7], S2 = 0.25;
+  var mean = V.mean(PRED), bias = mean - F;
+  var vr = V.mean(PRED.map(function (p) { return (p - mean) * (p - mean); }));
+  var direct = V.mean(PRED.map(function (p) { return (p - F) * (p - F); }));
+  var svgA = V.$('#ws1-svg');
+  V.attr(svgA, { viewBox: '0 0 320 230' });
+  var xs = V.scale([1.7, 3.1], [30, 300]), Y = 110;
+  V.svg('line', { x1: 24, x2: 306, y1: Y, y2: Y, 'class': 'ax' }, svgA);
+  [1.8, 2, 2.2, 2.4, 2.6, 2.8, 3].forEach(function (t) {
+    V.svg('line', { x1: xs(t), x2: xs(t), y1: Y - 3, y2: Y + 3, 'class': 'ax' }, svgA);
+    V.svg('text', { x: xs(t), y: Y + 18, 'text-anchor': 'middle', 'class': 'tick', text: V.num(t, 2) }, svgA);
+  });
+  var gTruth = V.svg('g', {}, svgA);
+  V.svg('line', { x1: xs(F), x2: xs(F), y1: 40, y2: Y, 'class': 'curve s-green' }, gTruth);
+  V.svg('text', { x: xs(F), y: 34, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'truth 2' }, gTruth);
+  var gSpread = V.svg('g', {}, svgA), gBias = V.svg('g', {}, svgA), gMean = V.svg('g', {}, svgA), gDots = V.svg('g', {}, svgA);
+  PRED.forEach(function (p, k) {
+    var yy = Y - 14 - 12 * k;
+    V.svg('line', { x1: xs(mean), x2: xs(p), y1: yy, y2: yy, 'class': 'curve thin s-violet' }, gSpread);
+    V.svg('circle', { cx: xs(p), cy: yy, r: 5, 'class': 'f-blue' }, gDots);
+  });
+  V.svg('line', { x1: xs(mean), x2: xs(mean), y1: 40, y2: Y, 'class': 'curve thin dashed s-accent' }, gMean);
+  V.svg('circle', { cx: xs(mean), cy: Y, r: 6, 'class': 'f-accent' }, gMean);
+  V.svg('path', { d: 'M' + xs(F) + ' 52 L' + xs(F) + ' 46 L' + xs(mean) + ' 46 L' + xs(mean) + ' 52', 'class': 'curve thin s-red', fill: 'none' }, gBias);
+  V.svg('text', { x: (xs(F) + xs(mean)) / 2, y: 40, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'bias' }, gBias);
+  // stacked bar of the three parts
+  var gBar = V.svg('g', {}, svgA);
+  var bs = V.scale([0, 0.6], [30, 300]), x0 = 0;
+  [{ v: vr, c: 'f-violet', t: 'Var' }, { v: bias * bias, c: 'f-red', t: 'Bias²' }, { v: S2, c: 'f-muted', t: 'σ²' }].forEach(function (s) {
+    V.svg('rect', { x: bs(x0), y: 160, width: bs(x0 + s.v) - bs(x0), height: 22, 'class': s.c }, gBar);
+    V.svg('text', { x: (bs(x0) + bs(x0 + s.v)) / 2, y: 198, 'text-anchor': 'middle', 'class': 'lbl-sm', text: s.t + ' ' + V.num(s.v, 3) }, gBar);
+    x0 += s.v;
+  });
+  function vis(g, on) { V.attr(g, { visibility: on ? null : 'hidden' }); }
+  function drawA(i) {
+    vis(gMean, i >= 1); vis(gBias, i >= 2); vis(gSpread, i >= 3); vis(gBar, i >= 4);
+    var cap = 'four predictions around the truth';
+    if (i === 1) cap = 'average prediction = ' + V.num(mean, 3);
+    if (i === 2) cap = 'bias = ' + V.num(bias, 3) + ', bias² = ' + V.num(bias * bias, 3);
+    if (i === 3) cap = 'variance = ' + V.num(vr, 3);
+    if (i === 4) cap = 'expected test MSE = ' + V.num(vr + bias * bias + S2, 3);
+    if (i === 5) cap = 'mean squared miss from truth = ' + V.num(direct, 3);
+    V.text('#ws1-cap', cap);
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Mistake picture: schematic training and test error ---- */
+  var svgM = V.$('#mk1-svg');
+  V.attr(svgM, { viewBox: '0 0 420 170' });
+  var mx = V.scale([0, 1], [40, 400]), my = V.scale([0, 1], [140, 12]);
+  var floor = 0.2;
+  function train(t) { return 0.85 * Math.exp(-3.2 * t); }
+  function test(t) { return floor + 0.65 * Math.exp(-6 * t) + 0.04 * Math.exp(3.4 * t); }
+  V.svg('line', { x1: 40, x2: 400, y1: my(0), y2: my(0), 'class': 'ax' }, svgM);
+  V.svg('line', { x1: 40, x2: 40, y1: my(0), y2: my(1), 'class': 'ax' }, svgM);
+  V.svg('line', { x1: 40, x2: 400, y1: my(floor), y2: my(floor), 'class': 'curve thin dashed s-muted' }, svgM);
+  V.svg('path', { d: V.fnPath(train, mx, my, 0, 1, 120), 'class': 'curve s-blue' }, svgM);
+  V.svg('path', { d: V.fnPath(test, mx, my, 0, 1, 120, 0, 1.05), 'class': 'curve s-red' }, svgM);
+  V.svg('text', { x: 400, y: 160, 'text-anchor': 'end', 'class': 'lbl-muted', text: 'flexibility (degree) →' }, svgM);
+  V.svg('text', { x: 46, y: my(floor) - 6, 'class': 'lbl-muted', text: 'noise floor σ²' }, svgM);
+  V.svg('text', { x: mx(0.9), y: my(train(0.9)) - 8, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'training' }, svgM);
+  V.svg('text', { x: mx(0.8), y: my(test(0.8)) - 10, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'test' }, svgM);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,878 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM gateway · System design</title>
+<meta name="description" content="Design a company-wide LLM gateway, answered as you would say it in a 45-minute round: multi-provider routing and fallback, token-based rate limits and budgets, caching, PII redaction, audit logs, streaming and cost attribution.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+<style>
+.sd-spine{margin:1.6rem 0 .75rem;padding:14px 18px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--radius);background:var(--surface)}
+.sd-spine ol{margin:.5rem 0 .7rem;padding-left:1.5rem}
+.sd-spine li{margin:.25rem 0}
+.sd-spine .ph{font-size:.72rem;font-weight:600;color:var(--muted);margin-left:.35rem;white-space:nowrap}
+.sd-spine .depth-note{font-size:.9rem;color:var(--muted);margin:0}
+.sd-words{margin:.5rem 0 .6rem;padding:8px 12px;list-style:none;border:1px dashed var(--line-strong);border-radius:var(--radius-sm);font-size:.88rem;color:var(--ink-2)}
+.sd-words li{margin:.2rem 0}
+.sd-words b{color:var(--ink)}
+.sd-words-label{display:block;font-size:.72rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-top:.4rem}
+.depth-rule{display:flex;align-items:center;gap:12px;margin:1.25rem 0 1.5rem;font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.depth-rule::before,.depth-rule::after{content:"";flex:1;border-top:1px dashed var(--line-strong)}
+.nd{font-size:.72rem;font-weight:600;color:var(--gold);background:var(--gold-soft);border-radius:var(--radius-sm);padding:1px 6px}
+.depth-tag{font-size:.68rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border:1px solid var(--line-strong);border-radius:var(--radius-sm);padding:1px 6px;margin-left:.4rem;vertical-align:middle}
+.sd-push{list-style:none;padding:0;margin:0;display:grid;gap:12px}
+.sd-push li{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);padding:12px 16px}
+.sd-push .pq{font-weight:650;margin:0 0 .35rem}
+.sd-push .pa{margin:0;color:var(--ink-2)}
+</style>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">LLM gateway</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+<header class="hero">
+  <p class="kicker">System design · AI-era design 6 of 16</p>
+  <h1>Design an LLM gateway</h1>
+  <p class="big-idea">One internal endpoint in front of every model the company uses. The crux: <em>count and cap tokens and dollars per team, fail over between providers without breaking a stream</em>, and keep sensitive data out of prompts.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: mid to senior</span><span>Uses: <a href="rate-limiter.html">rate limiting</a>, <a href="caching.html">caching</a>, <a href="reliability.html">circuit breakers</a>, <a href="messaging.html">event streams</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Every team in our company is calling LLM providers directly. Design a central LLM gateway: one API for all models, with routing and fallback, rate limits and budgets per team, caching, PII protection, audit logs and cost attribution.</p>
+    <p class="sd-q-meta">A platform question. It looks like "an API gateway", but tokens, streaming and cost make it different.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Can you rate limit on tokens when you don't know the output size until the stream ends?</li>
+      <li>Do you know that fallback is only safe before the first streamed byte?</li>
+      <li>Can you weigh caching and redaction against answer quality, instead of turning everything on?</li>
+    </ul>
+  </div>
+</section>
+
+<section class="sd-sec" id="spine" aria-labelledby="h-spine">
+  <div class="sd-spine">
+    <span class="sd-label" id="h-spine">The spine: the 12 lines to actually say, in order</span>
+    <span class="sd-words-label">Words you need first</span>
+    <ul class="sd-words">
+      <li><b>TPM</b>: tokens per minute, the unit providers rate-limit on.</li>
+      <li><b>Temperature</b>: how random the sampling is. At 0 the model always picks the most likely token, so the same prompt gives nearly the same answer, which is safe to cache.</li>
+      <li><b>Circuit breaker</b>: after repeated failures, skip that deployment for a cool-down, then let one trial call through.</li>
+      <li><b>SSE</b>: server-sent events: one HTTP response that streams text events.</li>
+    </ul>
+    <ol>
+      <li>Scope: a stateless proxy with one OpenAI-compatible API in front of every provider and our own models. <span class="ph">clarify</span></li>
+      <li>Scale: about 20 million requests a day, 700 a second at peak, and 5,500 open streams. <span class="ph">estimate</span></li>
+      <li>Money is the main number: roughly $10k-240k a day, depending on the model mix. <span class="ph">estimate</span></li>
+      <li>Each request runs a pipeline: auth, policy and redaction, quota, cache, route, stream back. <span class="ph">design</span></li>
+      <li>Quotas are in tokens per minute and dollars per month, per team and per app. <span class="ph">API</span></li>
+      <li>I reserve the worst-case tokens before the call, then refund the unused part when the stream ends. <span class="ph">deep dive</span></li>
+      <li>Routing maps a model alias to an ordered list of deployments, each with a circuit breaker. <span class="ph">design</span></li>
+      <li>Fallback happens only before the first byte. After that, a failure is an error, not a silent switch. <span class="ph">deep dive</span></li>
+      <li>Exact caching for temperature 0; semantic caching opt-in, threshold about 0.92-0.95, tuned per namespace. <span class="ph">deep dive</span></li>
+      <li>PII is swapped for placeholders before the provider sees it, and swapped back in the reply. <span class="ph">deep dive</span></li>
+      <li>Every request emits a usage event to Kafka. Metering turns it into cost per team and feeds budgets. <span class="ph">data</span></li>
+      <li>Gateway overhead stays under 20 ms, against 300 ms or more for the model's first token. <span class="ph">trade-offs</span></li>
+    </ol>
+    <p class="depth-note">Everything below the spine is depth. Say the spine first, then open the part the interviewer digs into.</p>
+  </div>
+</section>
+
+<p class="depth-rule">Depth below</p>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Let me confirm who uses this and what they need. I'll assume internal services, not end users, call it.</p>
+      <ul class="req">
+        <li><b>F1</b> One API for chat completions and embeddings, with streaming, across all providers and self-hosted models.</li>
+        <li><b>F2</b> Routing by model alias, with fallback across providers and regions.</li>
+        <li><b>F3</b> Per-team and per-app limits: tokens per minute, and a monthly dollar budget.</li>
+        <li><b>F4</b> Caching: exact, and optionally semantic.</li>
+        <li><b>F5</b> PII redaction and data-class policy, such as "no customer data to provider X".</li>
+        <li><b>F6</b> Audit logs and cost attribution by team, app and user.</li>
+        <li class="out"><b>—</b> Out of scope: hosting the models, prompt management UI, fine-tuning.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> Overhead: <strong>under 20 ms p99</strong> before the first byte is forwarded, and no buffering of streams.</li>
+        <li><b>N2</b> Availability <strong>99.95%</strong>, better than any single provider.</li>
+        <li><b>N3</b> Scale: <strong>20 million requests a day</strong> today, 10 times that in two years.</li>
+        <li><b>N4</b> <span class="hl">Limits must hold under concurrency: 500 parallel requests can't all slip past a budget.</span></li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>N4 sets up the reserve-and-refund idea, the most interesting part of this design.</li>
+        <li><b>Draw now</b>F and N columns. Write "tokens, not requests" under F3.</li>
+        <li><b>Seniority signal</b>Asking about data-class policy. Legal and security drive this product as much as engineering.</li>
+        <li><b>Common mistake</b>Designing a generic API gateway and never mentioning tokens or streaming.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity and cost, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Request rate is modest. Open connections and dollars are what we size for.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Day = 86,400 s, peak = 3 × average. Average request: 2,000 input and 400 output tokens, 8 s open (streaming). Prices are rough 2026 ranges per 1M tokens: cheap models $0.15 in / $0.60 out; mid $2 / $8; large $3 / $15. One audit record ≈ 1 KB metadata + 10 KB bodies.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Requests, average</td><td>20 M ÷ 86,400</td><td>≈ 230 /s</td></tr>
+            <tr><td>Requests, peak</td><td>231 × 3</td><td>≈ 700 /s</td></tr>
+            <tr><td>Open streams, peak</td><td>694 /s × 8 s</td><td>≈ 5,500</td></tr>
+            <tr><td>Tokens per day</td><td>20 M × 2,000 in; 20 M × 400 out</td><td>40 B in, 8 B out</td></tr>
+            <tr><td>Spend per day, cheap mix</td><td>40 B × $0.15/M + 8 B × $0.60/M</td><td>≈ $11k</td></tr>
+            <tr><td>Spend per day, mid mix</td><td>40 B × $2/M + 8 B × $8/M</td><td>≈ $144k</td></tr>
+            <tr class="total"><td>Spend per month, mid mix</td><td>$144k × 30</td><td>≈ $4.3 M</td></tr>
+            <tr><td>Quota ops, peak</td><td>700 /s × 3 Redis ops</td><td>≈ 2,100 /s</td></tr>
+            <tr><td>Audit data</td><td>20 M × 11 KB, kept 90 days</td><td>220 GB/day, ≈ 20 TB</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>So: <strong>one</strong>, 5,500 streams is small for async proxies; each holds a socket and a few buffers, about 50-100 KB. Eight pods across three zones give room. <strong>Two</strong>, a 5% cache hit rate saves over $200k a month at the mid mix, so caching pays for itself. <strong>Three</strong>, Redis load for quotas is trivial.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>The dollar line justifies every later feature: budgets, caching, attribution.</li>
+        <li><b>Draw now</b>Three numbers: 700 req/s, 5,500 streams, $4 M a month.</li>
+        <li><b>Seniority signal</b>Sizing by concurrent streams, not requests per second.</li>
+        <li><b>Common mistake</b>Quoting one price as fact. Say "rough range, it changes".</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The API contract</h2><span class="phase-time">min 10-13</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>I'll copy the OpenAI-style chat API, because every SDK already speaks it. Teams switch by changing a base URL.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>Data plane plus two admin calls</figcaption>
+        <pre><code>POST /v1/chat/completions
+Authorization: Bearer team-search-app-7f...      // key maps to team + app
+X-User-Id: u_81                                   // optional, for attribution
+X-Cache: exact                                    // none | exact | semantic
+{ "model": "chat-default", "messages": [...], "max_tokens": 400,
+  "temperature": 0, "stream": true }
+
+HTTP/1.1 200 OK
+Content-Type: text/event-stream
+data: {"choices":[{"delta":{"content":"Hello"}}]}
+data: {"usage":{"prompt_tokens":1980,"completion_tokens":312},"x_cost_usd":0.0065}
+data: [DONE]
+
+HTTP/1.1 429 Too Many Requests                    // team over tokens per minute
+Retry-After: 4
+
+PUT /admin/routes/chat-default  { "targets": ["provider-a/us", "provider-b/us", "vllm/llama-70b"] }
+PUT /admin/teams/search/budget  { "tpm": 2000000, "monthly_usd": 40000 }</code></pre>
+      </figure>
+      <p>The model name is an <strong>alias</strong>. Teams ask for <code>chat-default</code>, not a vendor's model id. That lets the platform team move traffic without code changes.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>Compatibility is adoption. A new SDK is a reason for teams not to migrate.</li>
+        <li><b>Draw now</b>One line: POST /v1/chat/completions, alias, stream, usage chunk.</li>
+        <li><b>Seniority signal</b>Returning cost in the final chunk, so callers see what they spend.</li>
+        <li><b>Common mistake</b>Exposing provider model ids directly. Then every migration is a code change in 50 repos.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Config, counters and usage</h2><span class="phase-time">min 13-16</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Three kinds of data, each in a different store. Config is small and read-mostly. Counters are hot. Usage is append-only and large.</p>
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>Config in Postgres (cached in every pod); counters in Redis; usage in ClickHouse</figcaption>
+        <pre><code>-- Postgres: config, pushed to every gateway pod, refreshed every few seconds
+CREATE TABLE routes  (alias TEXT PRIMARY KEY, targets JSONB, data_class TEXT);
+CREATE TABLE deployments (name TEXT PRIMARY KEY, provider TEXT, region TEXT,
+                          usd_in_per_m NUMERIC, usd_out_per_m NUMERIC, tpm_limit BIGINT);
+CREATE TABLE teams   (team TEXT PRIMARY KEY, tpm BIGINT, monthly_usd NUMERIC,
+                      allowed_aliases TEXT[], cache_mode TEXT, log_bodies BOOLEAN);
+CREATE TABLE api_keys (key_hash TEXT PRIMARY KEY, team TEXT, app TEXT, revoked BOOLEAN);
+
+-- Redis: hot counters
+--   tpm:{team}            token bucket (tokens, last_refill)   Lua script, atomic
+--   spend:{team}:{month}  dollars so far (updated by metering)
+
+-- ClickHouse: one row per request, partitioned by day
+CREATE TABLE usage (ts DateTime, team String, app String, user_id String,
+                    alias String, deployment String, tokens_in UInt32, tokens_out UInt32,
+                    cached UInt8, usd Float64, ttft_ms UInt32, status UInt16)
+ENGINE = MergeTree ORDER BY (team, ts);</code></pre>
+      </figure>
+      <p>Prompt and response bodies don't go in ClickHouse. They go to object storage, encrypted with a per-team key, only for teams whose policy allows logging bodies.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>Each store matches an access pattern: config read in-memory, counters atomic, usage scanned by team and day.</li>
+        <li><b>Draw now</b>Three small boxes: Postgres config, Redis counters, ClickHouse usage.</li>
+        <li><b>Seniority signal</b>Storing key hashes, not keys, and bodies separately from metadata.</li>
+        <li><b>Common mistake</b>Reading config from the database on every request.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+
+  <div class="beat full">
+    <div class="say">
+      <p>I'll draw the gateway as a pipeline of stages inside one stateless service, then the stores beside it.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">LLM gateway: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 476" role="img" aria-label="Internal apps call the gateway, a stateless service with five stages in order: auth, redact, quota, cache and route. A config service pushes routes and budgets to it. The quota stage uses Redis token buckets; the cache stage uses Redis for exact matches and a vector index for semantic matches. The route stage sends the request to provider A, provider B or a self-hosted vLLM fleet, with fallback, and streams chunks back to the app. The gateway emits usage events to Kafka; a metering service writes cost to ClickHouse, sends audit bodies to an object store, and feeds spend back into the budgets in Redis.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 196)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Apps</text><text class="sd-ts" x="52" y="40">SDK · OpenAI API</text></g>
+        <g class="sd-zone" transform="translate(148 150)"><rect width="436" height="150" rx="8"/><text x="10" y="18">LLM gateway · stateless · 8 pods</text></g>
+        <g class="sd-lb" transform="translate(160 196)"><rect width="72" height="52" rx="6"/><text class="sd-t" x="36" y="23">Auth</text><text class="sd-ts" x="36" y="40">key → team</text></g>
+        <g class="sd-svc" transform="translate(160 40)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Config service</text><text class="sd-ts" x="70" y="40">routes · budgets</text></g>
+        <path class="sd-arrow focal" d="M120 214 H160"/>
+        <path class="sd-arrow async" d="M230 92 V150"/>
+        <text class="sd-elabel start" x="238" y="126">push every few s</text>
+        <g class="sd-num" transform="translate(140 202)"><circle r="9"/><text>1</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-svc" transform="translate(244 196)"><rect width="72" height="52" rx="6"/><text class="sd-t" x="36" y="23">Redact</text><text class="sd-ts" x="36" y="40">PII · policy</text></g>
+        <g class="sd-svc" transform="translate(328 196)"><rect width="72" height="52" rx="6"/><text class="sd-t" x="36" y="23">Quota</text><text class="sd-ts" x="36" y="40">TPM · $</text></g>
+        <g class="sd-cache" transform="translate(328 324)"><rect width="136" height="48" rx="6"/><text class="sd-t" x="68" y="21">Redis</text><text class="sd-ts" x="68" y="37">buckets · exact cache</text></g>
+        <path class="sd-arrow focal" d="M232 222 H244"/>
+        <path class="sd-arrow focal" d="M316 222 H328"/>
+        <path class="sd-arrow both" d="M364 248 V324"/>
+        <g class="sd-num" transform="translate(352 286)"><circle r="9"/><text>2</text></g>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc" transform="translate(412 196)"><rect width="72" height="52" rx="6"/><text class="sd-t" x="36" y="23">Cache</text><text class="sd-ts" x="36" y="40">exact · sem.</text></g>
+        <g class="sd-cache" transform="translate(476 324)"><rect width="124" height="48" rx="6"/><text class="sd-t" x="62" y="21">Vector index</text><text class="sd-ts" x="62" y="37">semantic · opt-in</text></g>
+        <path class="sd-arrow focal" d="M400 222 H412"/>
+        <path class="sd-arrow both" d="M440 248 V324"/>
+        <path class="sd-arrow both" d="M480 248 V324"/>
+        <g class="sd-num" transform="translate(426 286)"><circle r="9"/><text>3</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-svc focal" transform="translate(496 196)"><rect width="72" height="52" rx="6"/><text class="sd-t" x="36" y="23">Route</text><text class="sd-ts" x="36" y="40">fallback</text></g>
+        <g class="sd-ext" transform="translate(640 124)"><rect width="124" height="44" rx="6"/><text class="sd-t" x="62" y="20">Provider A</text><text class="sd-ts" x="62" y="35">us · eu regions</text></g>
+        <g class="sd-ext" transform="translate(640 200)"><rect width="124" height="44" rx="6"/><text class="sd-t" x="62" y="20">Provider B</text><text class="sd-ts" x="62" y="35">fallback</text></g>
+        <g class="sd-ext" transform="translate(640 276)"><rect width="124" height="44" rx="6"/><text class="sd-t" x="62" y="20">Self-hosted</text><text class="sd-ts" x="62" y="35">vLLM · H100s</text></g>
+        <path class="sd-arrow focal" d="M484 222 H496"/>
+        <path class="sd-arrow focal" d="M568 222 H640"/>
+        <path class="sd-arrow" d="M604 222 V146 H640"/>
+        <path class="sd-arrow" d="M604 222 V298 H640"/>
+        <path class="sd-arrow reply focal" d="M160 236 H120"/>
+        <text class="sd-elabel mid" x="80" y="272">SSE chunks</text>
+        <g class="sd-num" transform="translate(618 208)"><circle r="9"/><text>4</text></g>
+        <g class="sd-num" transform="translate(140 252)"><circle r="9"/><text>5</text></g>
+      </g>
+      <g data-step="5">
+        <g class="sd-queue" transform="translate(148 404)"><rect width="148" height="44" rx="6"/><line x1="120" y1="8" x2="120" y2="36"/><line x1="130" y1="8" x2="130" y2="36"/><line x1="140" y1="8" x2="140" y2="36"/><text class="sd-t" x="60" y="20">Kafka</text><text class="sd-ts" x="60" y="35">usage events</text></g>
+        <g class="sd-svc" transform="translate(340 404)"><rect width="132" height="44" rx="6"/><text class="sd-t" x="66" y="20">Metering</text><text class="sd-ts" x="66" y="35">cost by team</text></g>
+        <g class="sd-store" transform="translate(520 390)"><path d="M0 8 V48 A60 8 0 0 0 120 48 V8"/><ellipse cx="60" cy="8" rx="60" ry="8"/><text class="sd-t" x="60" y="32">ClickHouse</text><text class="sd-ts" x="60" y="46">usage · spend</text></g>
+        <g class="sd-store" transform="translate(680 390)"><path d="M0 8 V48 A60 8 0 0 0 120 48 V8"/><ellipse cx="60" cy="8" rx="60" ry="8"/><text class="sd-t" x="60" y="32">Audit log</text><text class="sd-ts" x="60" y="46">object store</text></g>
+        <path class="sd-arrow async" d="M200 300 V404"/>
+        <path class="sd-arrow async" d="M296 426 H340"/>
+        <path class="sd-arrow async" d="M472 420 H520"/>
+        <path class="sd-arrow async" d="M440 448 V466 H740 V456"/>
+        <path class="sd-arrow async" d="M406 404 V372"/>
+        <text class="sd-elabel start" x="412" y="392">spend</text>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="One front door"><b>One front door.</b> (1) Apps call one OpenAI-compatible endpoint. Auth maps the key to a team and app. Config (routes, limits, prices) is pushed into every pod's memory.</li>
+      <li data-title="Policy and quota"><b>Policy and quota.</b> Redact swaps PII for placeholders and enforces data-class rules. (2) Quota reserves tokens from the team's bucket in Redis, atomically.</li>
+      <li data-title="Cache"><b>Cache.</b> (3) Exact lookup in Redis for deterministic requests; semantic lookup in a vector index, only for routes that opt in.</li>
+      <li data-title="Route and stream"><b>Route and stream.</b> (4) Route picks the first healthy deployment for the alias, falls back on 429 or 5xx before the first byte, and (5) streams chunks straight back.</li>
+      <li data-title="Usage, cost and audit"><b>Usage, cost and audit.</b> After each request, a usage event goes to Kafka. Metering prices it, writes ClickHouse, stores audit bodies, and updates spend so budgets can stop a team.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / reply</li><li><i class="focal"></i>hot path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>One request, with timings. Auth is a hash lookup in memory, under 1 ms. Regex redaction is about 1 ms. The quota call to Redis is 1-2 ms. An exact cache lookup is another 1-2 ms.</p>
+      <p>So we add <strong>about 5-10 ms</strong>, against a first token from the provider of roughly 300-1,500 ms. That's why the pipeline can be synchronous and simple.</p>
+      <p>The gateway is stateless, so it scales on open connections. I'd build it on an async proxy. Open-source options exist, like LiteLLM or Envoy AI Gateway. I'd pick one if it fits, and build the policy stages as plugins.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Timing each stage proves the 20 ms target, with room for a slower NER redactor.</li>
+        <li><b>Draw now</b>The zone with five stages in a row. The providers fan out on the right.</li>
+        <li><b>Seniority signal</b>Saying "build vs adopt" out loud. Most companies should adopt the proxy and own the policy.</li>
+        <li><b>Common mistake</b>Putting a queue in the request path. Callers want a stream now, not a job id.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>The hard parts are <strong>token limits</strong>, <strong>fallback with streaming</strong>, and <strong>caching plus PII</strong>. Which first? <span class="stage">If no preference, start with limits.</span></p>
+      <h3>Deep dive A: rate limits on tokens you can't see yet <span class="depth-tag">depth</span></h3>
+      <p>Request limits are wrong here. One request can be 50 tokens or 100,000. So I limit <strong>tokens per minute</strong> per team.</p>
+      <p>The problem: output tokens are unknown until the stream ends. If I only count after, 500 parallel requests all pass the check, then blow the limit together.</p>
+      <p>So I <strong>reserve, then settle</strong>. Before the call, I reserve input tokens plus <code>max_tokens</code>. When the stream ends, I refund what wasn't used. The limit is never exceeded. The cost is that callers with huge <code>max_tokens</code> get throttled early, which nudges them to set it honestly.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard version: <code>token_budget.py</code> · the core to write first</figcaption>
+        <pre><code>import threading
+import time
+
+
+class TokenBucket:
+    """Tokens per minute for one team: reserve the worst case first, refund after."""
+
+    def __init__(self, tpm: int) -&gt; None:
+        self.cap, self.tokens, self.t = tpm, float(tpm), time.monotonic()
+        self.lock = threading.Lock()
+
+    def reserve(self, prompt_tokens: int, max_tokens: int) -&gt; int | None:
+        need = prompt_tokens + max_tokens            # output size is unknown up front
+        with self.lock:
+            now = time.monotonic()
+            self.tokens = min(self.cap, self.tokens + (now - self.t) * self.cap / 60)
+            self.t = now
+            if self.tokens &lt; need:
+                return None                          # 429 + Retry-After
+            self.tokens -= need
+            return need
+
+    def settle(self, reserved: int, used: int) -&gt; None:
+        with self.lock:                              # give back what the model did not use
+            self.tokens = min(self.cap, self.tokens + reserved - used)</code></pre>
+      </figure>
+      <details class="more">
+        <summary>Full runnable file: gateway_core.py (redaction, buckets, budgets, cache, routing, fallback, usage events)</summary>
+        <figure class="sd-code" data-lang="python" data-collapse="60">
+          <figcaption>gateway_core.py · runnable: <code>python3 gateway_core.py</code> (fake providers; no network)</figcaption>
+          <pre><code>"""LLM gateway core: PII redaction with re-hydration, token buckets with
+reserve/settle, monthly budgets, an exact cache, routing with circuit breakers
+and fallback that only happens before the first streamed byte, and usage events
+for cost attribution. Providers are fakes: nothing here calls a real API."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import threading
+import time
+from collections import OrderedDict, deque
+from dataclasses import dataclass, field
+from typing import Iterator
+
+
+class GatewayError(Exception):
+    def __init__(self, status: int, msg: str) -&gt; None:
+        super().__init__(msg)
+        self.status = status
+
+
+class UpstreamError(Exception):
+    def __init__(self, status: int) -&gt; None:
+        super().__init__(f"upstream {status}")
+        self.status = status
+
+
+# ---------- PII redaction (reversible placeholders) ----------
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+PHONE = re.compile(r"\+?\d[\d -]{8,}\d")
+CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
+
+
+def luhn_ok(digits: str) -&gt; bool:
+    nums = [int(c) for c in digits if c.isdigit()][::-1]
+    total = sum(n if i % 2 == 0 else (n * 2 - 9 if n * 2 &gt; 9 else n * 2) for i, n in enumerate(nums))
+    return len(nums) &gt;= 13 and total % 10 == 0
+
+
+class Redactor:
+    """Swap PII for [KIND_n] before the provider sees it; swap back in the reply."""
+
+    def redact(self, text: str) -&gt; tuple[str, dict[str, str]]:
+        mapping: dict[str, str] = {}
+
+        def sub(kind: str, check=lambda s: True):
+            def repl(m: re.Match) -&gt; str:
+                if not check(m.group(0)):
+                    return m.group(0)
+                tag = f"[{kind}_{len(mapping) + 1}]"
+                mapping[tag] = m.group(0)
+                return tag
+            return repl
+
+        text = CARD.sub(sub("CARD", luhn_ok), text)
+        text = EMAIL.sub(sub("EMAIL"), text)
+        text = PHONE.sub(sub("PHONE"), text)
+        return text, mapping
+
+    @staticmethod
+    def restore(text: str, mapping: dict[str, str]) -&gt; str:
+        for tag, value in mapping.items():
+            text = text.replace(tag, value)
+        return text
+
+
+# ---------- quotas ----------
+class TokenBucket:
+    def __init__(self, tpm: int, clock=time.monotonic) -&gt; None:
+        self.cap, self.tokens, self.clock = tpm, float(tpm), clock
+        self.t = clock()
+        self.lock = threading.Lock()
+
+    def reserve(self, need: int) -&gt; bool:
+        with self.lock:
+            now = self.clock()
+            self.tokens = min(self.cap, self.tokens + (now - self.t) * self.cap / 60)
+            self.t = now
+            if self.tokens &lt; need:
+                return False
+            self.tokens -= need
+            return True
+
+    def settle(self, reserved: int, used: int) -&gt; None:
+        with self.lock:
+            self.tokens = min(self.cap, self.tokens + reserved - used)
+
+
+@dataclass
+class Budget:
+    monthly_usd: float
+    spent_usd: float = 0.0
+    alerted: bool = False
+
+    def check(self) -&gt; None:
+        if self.spent_usd &gt;= self.monthly_usd:
+            raise GatewayError(402, "monthly budget exhausted")
+
+    def charge(self, usd: float) -&gt; None:
+        self.spent_usd += usd
+        if not self.alerted and self.spent_usd &gt;= 0.8 * self.monthly_usd:
+            self.alerted = True                       # page the team owner, keep serving
+
+
+# ---------- exact cache ----------
+class ExactCache:
+    def __init__(self, capacity: int = 10_000, ttl_s: float = 3600) -&gt; None:
+        self.capacity, self.ttl_s = capacity, ttl_s
+        self.d: OrderedDict[str, tuple[str, float]] = OrderedDict()
+
+    @staticmethod
+    def key(tenant: str, req: dict) -&gt; str:
+        canon = json.dumps({"t": tenant, "m": req["model"], "msgs": req["messages"],
+                            "temp": req.get("temperature", 1.0),
+                            "max": req.get("max_tokens")}, sort_keys=True)
+        return hashlib.sha256(canon.encode()).hexdigest()
+
+    def get(self, k: str) -&gt; str | None:
+        hit = self.d.get(k)
+        if not hit or hit[1] &lt; time.monotonic():
+            self.d.pop(k, None)
+            return None
+        self.d.move_to_end(k)
+        return hit[0]
+
+    def put(self, k: str, v: str) -&gt; None:
+        self.d[k] = (v, time.monotonic() + self.ttl_s)
+        self.d.move_to_end(k)
+        while len(self.d) &gt; self.capacity:
+            self.d.popitem(last=False)
+
+
+# ---------- providers and routing ----------
+@dataclass
+class Deployment:
+    name: str
+    provider: "FakeProvider"
+    usd_in: float                       # per 1M input tokens
+    usd_out: float                      # per 1M output tokens
+    window: deque = field(default_factory=lambda: deque(maxlen=20))
+    open_until: float = 0.0
+
+    def healthy(self) -&gt; bool:
+        return time.monotonic() &gt;= self.open_until
+
+    def record(self, ok: bool) -&gt; None:
+        self.window.append(ok)
+        fails = self.window.count(False)
+        if len(self.window) &gt;= 5 and fails / len(self.window) &gt; 0.5:
+            self.open_until = time.monotonic() + 30      # circuit open for 30 s
+            self.window.clear()
+
+
+class FakeProvider:
+    """Streams a deterministic reply. Can fail before the first chunk or mid-stream."""
+
+    def __init__(self, fail_before: int | None = None, fail_mid: bool = False) -&gt; None:
+        self.fail_before, self.fail_mid = fail_before, fail_mid
+        self.seen: list[str] = []
+
+    def stream(self, prompt: str, max_tokens: int) -&gt; Iterator[str]:
+        self.seen.append(prompt)
+        if self.fail_before:
+            raise UpstreamError(self.fail_before)
+        words = f"Echo: {prompt[-60:]}".split()[:max_tokens]
+        for i, w in enumerate(words):
+            if self.fail_mid and i == 2:
+                raise UpstreamError(503)
+            yield w + " "
+
+
+ROUTES: dict[str, list[str]] = {}                     # model alias -&gt; ordered deployments
+
+
+def count_tokens(text: str) -&gt; int:
+    return max(1, len(text) // 4)                     # stand-in for the real tokenizer
+
+
+@dataclass
+class Team:
+    name: str
+    bucket: TokenBucket
+    budget: Budget
+    allowed: set[str]
+
+
+class Gateway:
+    def __init__(self, deployments: dict[str, Deployment], teams: dict[str, Team]) -&gt; None:
+        self.deps, self.teams = deployments, teams
+        self.redactor, self.cache = Redactor(), ExactCache()
+        self.usage_events: list[dict] = []           # Kafka topic stand-in
+
+    def handle(self, api_key: str, req: dict) -&gt; Iterator[str]:
+        team = self.teams.get(api_key)
+        if team is None:
+            raise GatewayError(401, "unknown key")
+        if req["model"] not in team.allowed:
+            raise GatewayError(403, "model not allowed for team")
+        team.budget.check()
+        prompt = "\n".join(m["content"] for m in req["messages"])
+        safe, mapping = self.redactor.redact(prompt)
+        cacheable = req.get("temperature", 1.0) == 0
+        ck = ExactCache.key(team.name, req)
+        if cacheable and (hit := self.cache.get(ck)) is not None:
+            self._usage(team, "cache", 0, 0, 0.0)
+            yield hit
+            return
+        max_tokens = req.get("max_tokens", 256)
+        reserved = count_tokens(safe) + max_tokens
+        if not team.bucket.reserve(reserved):
+            raise GatewayError(429, "token rate limit; retry after a few seconds")
+        out_parts: list[str] = []
+        try:
+            for dep in [self.deps[n] for n in ROUTES[req["model"]]]:
+                if not dep.healthy():
+                    continue
+                started = False
+                try:
+                    for chunk in dep.provider.stream(safe, max_tokens):
+                        started = True
+                        out_parts.append(chunk)
+                        yield self.redactor.restore(chunk, mapping)   # flush every chunk
+                    dep.record(True)
+                    break
+                except UpstreamError:
+                    dep.record(False)
+                    if started:                       # bytes already sent: cannot switch
+                        raise GatewayError(502, "upstream failed mid-stream")
+                    continue                          # nothing sent yet: try next deployment
+            else:
+                raise GatewayError(503, "all deployments failed")
+        finally:
+            text = "".join(out_parts)
+            used_in, used_out = count_tokens(safe), count_tokens(text) if text else 0
+            team.bucket.settle(reserved, used_in + used_out)
+            if text:
+                usd = (used_in * dep.usd_in + used_out * dep.usd_out) / 1e6
+                team.budget.charge(usd)
+                self._usage(team, dep.name, used_in, used_out, usd)
+        if cacheable:
+            self.cache.put(ck, self.redactor.restore(text, mapping))
+
+    def _usage(self, team: Team, dep: str, tin: int, tout: int, usd: float) -&gt; None:
+        self.usage_events.append({"team": team.name, "deployment": dep,
+                                  "in": tin, "out": tout, "usd": usd})
+
+
+if __name__ == "__main__":
+    primary = FakeProvider(fail_before=429)
+    backup = FakeProvider()
+    deps = {"vendor-a/us": Deployment("vendor-a/us", primary, 2.0, 8.0),
+            "vendor-b/us": Deployment("vendor-b/us", backup, 2.5, 10.0)}
+    ROUTES["chat-default"] = ["vendor-a/us", "vendor-b/us"]
+    teams = {"key-search": Team("search", TokenBucket(5_000), Budget(100.0), {"chat-default"})}
+    gw = Gateway(deps, teams)
+
+    req = {"model": "chat-default", "temperature": 0, "max_tokens": 40,
+           "messages": [{"role": "user", "content": "Email ana@shop.example about card 4111 1111 1111 1111"}]}
+    out = "".join(gw.handle("key-search", req))
+    assert "ana@shop.example" in out and "4111 1111 1111 1111" in out      # restored for the user
+    assert all("@" not in p and "4111" not in p for p in backup.seen)        # provider never saw it
+    assert primary.seen and gw.usage_events[-1]["deployment"] == "vendor-b/us"   # 429 -&gt; fallback
+
+    n = len(backup.seen)
+    assert "".join(gw.handle("key-search", req)) == out and len(backup.seen) == n   # exact cache
+    assert gw.usage_events[-1]["deployment"] == "cache"
+
+    deps["vendor-b/us"].provider = FakeProvider(fail_mid=True)
+    req2 = dict(req, temperature=0.7)
+    try:
+        list(gw.handle("key-search", req2))
+        raise AssertionError("expected a mid-stream error")
+    except GatewayError as e:
+        assert e.status == 502                                              # no silent switch
+
+    tiny = {"key-tiny": Team("tiny", TokenBucket(30), Budget(100.0), {"chat-default"})}
+    try:
+        list(Gateway(deps, tiny).handle("key-tiny", req2))
+        raise AssertionError("expected 429")
+    except GatewayError as e:
+        assert e.status == 429
+
+    spent = sum(e["usd"] for e in gw.usage_events if e["team"] == "search")
+    assert spent &gt; 0 and abs(spent - teams["key-search"].budget.spent_usd) &lt; 1e-12
+    print(f"ok: redaction, fallback, cache, mid-stream 502, 429; search spent ${spent:.6f}")</code></pre>
+        </figure>
+      </details>
+      <p>In production the bucket lives in Redis, updated by a Lua script so check-and-take is atomic. Buckets nest: org, then team, then app. A request must fit all three.</p>
+      <p>Dollar budgets are slower. Metering adds spend within seconds. At 80% I alert the owner; at 100% the gateway returns 402. Overshoot is bounded by a few seconds of spend.</p>
+      <p>We also have <strong>upstream</strong> limits: each provider gives us tokens per minute per key and region. The gateway tracks those too, and spills to the next deployment before the provider starts returning 429.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-31</span></p>
+      <ul>
+        <li><b>Why say this</b>"Reserve, then refund" is the single idea that shows you understand token limits.</li>
+        <li><b>Draw now</b>A bar: reserve 2,400 → use 1,900 → refund 500.</li>
+        <li><b>Seniority signal</b>Mentioning upstream provider quotas. The gateway is a client too.</li>
+        <li><b>Common mistake</b>Counting tokens after the response and hoping concurrency is low.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: routing, fallback and streaming passthrough <span class="depth-tag">depth</span></h3>
+      <p>An alias maps to an ordered list of deployments. Each deployment has a <strong>circuit breaker</strong>: if more than half of the last 20 calls failed, skip it for 30 seconds.</p>
+      <p>On 429 or 5xx, I retry on the next deployment, honoring <code>Retry-After</code>. But <span class="hl">fallback is only safe before the first byte.</span> Once tokens reach the client, switching models would splice two answers. So a mid-stream failure becomes a clean error, and the client retries.</p>
+      <p>Why can a chat service resume mid-stream on another replica, then? Inside one serving fleet it's the same model and tokenizer, so it can continue from the partial text. Across providers it can't.</p>
+      <p>Two timeouts matter. Time to first token, say 10 seconds. And an idle timeout between chunks, say 30 seconds. One total timeout would kill long, healthy streams.</p>
+      <p>Fallback targets must be compatible. Same data-residency region, similar quality, and a prompt that works on both. I keep fallback groups explicit in config, not automatic.</p>
+      <p>For streaming, the proxy flushes every chunk, with no buffering. If the client disconnects, I cancel the upstream call. That stops paying for tokens nobody reads.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 31-35</span></p>
+      <ul>
+        <li><b>Why say this</b>"Before the first byte" is the detail that separates real streaming experience from theory.</li>
+        <li><b>Draw now</b>A timeline: request → first byte. Left of it: fallback OK. Right of it: error only.</li>
+        <li><b>Seniority signal</b>Cancelling upstream on client disconnect: it saves real money.</li>
+        <li><b>Common mistake</b>"Fallback to a cheaper model on any error." Different models break prompts in quiet ways.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: caching, PII and audit <span class="depth-tag">depth</span></h3>
+      <p><strong>Exact cache.</strong> The key is a hash of tenant, model, messages and parameters. I only use it when temperature is 0 (the model always picks its most likely token, so the same prompt gives nearly the same answer), or the caller opts in. Hit rates are workload-dependent: maybe 5-15% for batch jobs and classification, close to zero for chat.</p>
+      <p><strong>Semantic cache.</strong> I embed the last user message and look for a neighbour above a cosine threshold, starting around 0.92-0.95, then tuned on labelled pairs for under 1% wrong hits. It is opt-in, because a false hit is a confident wrong answer. The namespace includes tenant, model and system-prompt version, so a prompt change empties it.</p>
+      <p><strong>PII.</strong> Regex plus checksums catch emails, phones and cards; the Luhn check cuts false positives on card numbers. A named-entity model, for example Presidio <span class="nd">only if you can explain it in 2 sentences</span>, catches names and addresses at 5-20 ms. Matches become placeholders like <code>[EMAIL_1]</code>. The mapping stays in request memory, and the reply is restored before the client sees it.</p>
+      <p>On a stream, a placeholder like <code>[EMAIL_1]</code> can split across two chunks. So I hold back a small tail, as long as the longest placeholder, restore what's complete, and flush the rest.</p>
+      <p>Redaction can hurt answers. So policy is per route: allow, redact, or block. Routes to zero-retention or self-hosted models may allow more.</p>
+      <p><strong>Audit.</strong> Metadata always: who, which model, tokens, cost, and a hash of the prompt. Bodies only where policy allows, encrypted per team, kept 30-90 days. Reading a body is itself logged.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+      <ul>
+        <li><b>Why say this</b>Each feature comes with its failure: false cache hits, worse answers after redaction.</li>
+        <li><b>Seniority signal</b>Versioning the semantic cache namespace by system prompt.</li>
+        <li><b>Common mistake</b>A global semantic cache across tenants. That leaks one customer's answer to another.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>What breaks, worst first.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Gateway down</th><td>Every AI feature fails</td><td>Stateless pods in 3 zones; config cached in memory; no hard dependency on Postgres</td></tr>
+            <tr><th scope="row">Redis down</th><td>No quota checks</td><td>Fail open with a local per-pod limit (team TPM ÷ pod count) for minutes; alert</td></tr>
+            <tr><th scope="row">Provider outage</th><td>Errors, slow first tokens</td><td>Circuit breaker, fallback group, spill to self-hosted</td></tr>
+            <tr><th scope="row">Kafka slow</th><td>Spend lags, budgets late</td><td>Local buffer to disk; budgets lag by minutes at worst</td></tr>
+            <tr><th scope="row">Semantic false hit</th><td>Wrong answer served</td><td>Opt-in, high threshold, per-tenant namespace, sampled eval of hits</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs I chose: <strong>fail open on Redis</strong>, because blocking all AI traffic is worse than a short overspend. <strong>Reserve worst case</strong>, accepting early throttling of large <code>max_tokens</code>. <strong>No mid-stream fallback</strong>, accepting a visible error over a spliced answer.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>"Fail open or closed?" is the question they will ask. Answer it before they do.</li>
+        <li><b>Common mistake</b>Making the gateway a single point of failure without saying how it's replicated.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>To sum up. A stateless, OpenAI-compatible proxy runs a fixed pipeline: auth, redact, quota, cache, route. Token buckets reserve the worst case and refund the rest. Routing falls back only before the first byte. Usage flows through Kafka into ClickHouse, which drives cost per team and budgets.</p>
+      <p>Next: cost-aware routing, sending easy requests to a cheaper model when evals show no loss. Prefix-aware routing to keep provider prompt caches warm. And a per-team dashboard of spend, latency and cache savings.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>Cost-aware routing is where these gateways go next. It shows product sense.</li>
+        <li><b>Common mistake</b>Ending without the money. The gateway exists to control it.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== PUSH BACK ===================== -->
+<section class="sd-sec" id="push-back" aria-labelledby="h-push">
+  <div class="sd-sec-head"><span class="sd-label">Hold your ground</span><h2 id="h-push">They push back</h2><p>Three challenges to the main choices, each with a two-sentence reply.</p></div>
+  <ul class="sd-push">
+    <li><p class="pq">"Why not let each team call providers directly with the vendor SDK?"</p><p class="pa">Then 50 teams each build keys, retries, fallback and cost tracking, and nobody can answer "what did we spend on AI last month?". The gateway costs about 10 ms against 300 ms or more of model time.</p></li>
+    <li><p class="pq">"Why not turn on semantic caching for everything? It saves money."</p><p class="pa">A false hit returns a confident answer to a different question, and in chat with history hit rates are low anyway. I'd rather offer it per route, with a high threshold, where questions repeat, like support FAQs.</p></li>
+    <li><p class="pq">"Why reserve tokens up front? Just count after the response."</p><p class="pa">Counting after lets hundreds of concurrent requests pass the check before any of them is charged. Reserving the worst case and refunding keeps the limit exact, at the cost of throttling callers who set huge max_tokens.</p></li>
+  </ul>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Each provider tokenizes differently. Whose tokens does your quota count?</summary><div class="ans"><p>For the reservation, I estimate: the target model's tokenizer if I have it, else about 4 characters per token for English, with a 10-20% margin. For billing, I settle with the usage the provider reports in the final chunk, because that's what we are billed. So the quota unit is per-model tokens, converted to dollars for budgets.</p></div></details>
+    <details><summary>How do you add a new provider quickly?</summary><div class="ans"><p>Each provider is an adapter that translates our OpenAI-style request, including tool calls, into its format and back. The adapter also maps its errors to 429 or 5xx semantics. A new adapter plus a price row and a route change is a day's work.</p></div></details>
+    <details><summary>How do you keep provider prompt caches warm?</summary><div class="ans"><p>Providers cache long prompt prefixes per deployment. If I spread one team's identical system prompt across five deployments, each cache is cold. So I route by a hash of the first few thousand tokens to a preferred deployment, and fall back only when it's unhealthy.</p></div></details>
+    <details><summary>Data residency: EU data must stay in the EU.</summary><div class="ans"><p>The route config carries a region tag, and the team or request carries a data class. The router only considers deployments in allowed regions. If none is healthy, the request fails rather than leaving the region; that is a policy decision, not a fallback.</p></div></details>
+    <details><summary>How do you know which provider is actually faster?</summary><div class="ans"><p>Every usage row has time to first token and tokens per second. I keep a rolling p50 and p95 per deployment over 5 minutes. Weighted routing can prefer the faster one, within the same fallback group.</p></div></details>
+    <details><summary>How do you handle a 10x growth in traffic?</summary><div class="ans"><p>The gateway scales horizontally on connections, so that's more pods. Redis quota calls grow to about 20,000 a second, still fine for a small cluster. The real limit is provider quota, so capacity planning becomes contract planning and self-hosted capacity.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"Rate limit each team to 100 requests a minute."</p><p class="yes">"Limit tokens per minute per team: reserve input plus max_tokens, refund the rest at the end."</p></li>
+    <li><p class="no">"If the provider fails, retry on another one."</p><p class="yes">"Fall back only before the first byte; after that, return a clean error."</p></li>
+    <li><p class="no">"Cache responses to save money."</p><p class="yes">"Exact cache for temperature 0; semantic cache opt-in, per tenant and prompt version, threshold about 0.92-0.95, tuned on labelled pairs."</p></li>
+    <li><p class="no">"We'll mask PII."</p><p class="yes">"Swap PII for placeholders, keep the map in request memory, restore it in the reply."</p></li>
+    <li><p class="no">"Log everything for auditing."</p><p class="yes">"Log metadata always; bodies only by policy, encrypted per team, 30-90 days, with access logged."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>One OpenAI-compatible, stateless gateway: about 700 requests and 5,500 open streams at peak, adding under 20 ms.</li>
+      <li>A fixed pipeline: auth, redact, quota, cache, route; config lives in every pod's memory.</li>
+      <li>Token buckets per org, team and app reserve the worst case and refund unused tokens; budgets stop at 100%.</li>
+      <li>Aliases map to fallback groups with circuit breakers; fallback only before the first byte.</li>
+      <li>Usage events flow through Kafka to ClickHouse for cost per team; bodies are audited by policy.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="ai-agent-platform.html"><small>← Previous</small><span class="title">Design an AI agent platform</span></a>
+  <a class="next" href="code-assistant.html"><small>Next →</small><span class="title">Design an AI code completion assistant</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

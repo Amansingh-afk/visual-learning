@@ -1,0 +1,887 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Decision trees · Visual ML notes</title>
+<meta name="description" content="Decision trees: one-feature questions, Gini impurity and entropy, greedy BuildTree, overfitting, pre-pruning and cost-complexity pruning, and regression trees.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="index.html" aria-current="page">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Machine learning</a></li>
+    <li aria-current="page">Decision trees</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Machine learning · Topic 13 of 16 · Trees, ensembles &amp; unsupervised learning</p>
+  <h1>Decision trees, impurity &amp; pruning</h1>
+  <p class="big-idea">Classify by playing twenty questions: <em>ask one yes/no question about one feature at a time</em>, and choose each question so the groups it creates are as unmixed as possible.</p>
+  <div class="hero-meta"><span>About 25 minutes</span><span>Needs: fractions and averages; overfitting helps</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>A nurse triages patients with a checklist. "Is the blood pressure below 91? Then high risk. If not, is the patient older than 62.5? If not, low risk. If so, is the heart racing?" Each question looks at one measurement and compares it with one number. After a few questions you reach an answer, and anyone can check every rule.</p>
+  </div>
+  <p>A <span class="t">decision tree</span> is that checklist, learned from data. It handles combinations of conditions ("wickets only matter when few runs are needed", from the cricket example below) that a single straight line cannot.</p>
+  <ul>
+    <li>Each <strong>question</strong> is an <span class="t">internal node</span> with a <span class="t">split</span> "is <span class="m"><i>x</i><sub><i>j</i></sub> &lt; <i>s</i></span>?": feature <i>j</i>, <span class="t">threshold</span> <i>s</i>.</li>
+    <li>Each <strong>final answer</strong> is a <span class="t">leaf</span>: it stores a prediction (a class, or a number for regression).</li>
+    <li>The <strong>first question</strong> is the <span class="t">root</span>. The longest chain of questions is the tree's <span class="t">depth</span> <i>D</i>.</li>
+    <li>"<strong>How mixed is this group?</strong>" is measured by <span class="t">impurity</span>, usually the <span class="t">Gini impurity</span>. A group of one class is <span class="t">pure</span>.</li>
+    <li><strong>Trimming an over-long checklist</strong> is <span class="t">pruning</span>.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Find the best first question</h3>
+    <p>Same idea as the nurse's checklist, now for cricket run chases. In a run chase, the batting team needs a target number of runs and has 10 wickets (think of them as lives). Few runs still needed and few wickets lost means a likely win. Six moments: runs still required (across) and wickets lost (up). Green = the chasing team won, red = lost. Choose a feature and drag the orange split line. The right panel shows how mixed each side is.</p>
+  </div>
+  <div class="viz-grid">
+    <div class="viz-stage"><svg id="v1-svg" role="img" aria-label="Six matches plotted by runs required and wickets lost, with a draggable split line dividing them into Yes and No groups."></svg></div>
+    <div class="viz-stage"><svg id="v1-imp" role="img" aria-label="Gini impurity and entropy curves against the share of wins, with the parent and the two children marked."></svg></div>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-green"><span class="swatch dot"></span><span class="c-muted">Win</span></li>
+    <li class="c-red"><span class="swatch dot"></span><span class="c-muted">Lose</span></li>
+    <li class="c-accent"><span class="swatch"></span><span class="c-muted">split line</span></li>
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">Gini 2p(1 − p)</span></li>
+    <li class="c-violet"><span class="swatch dash"></span><span class="c-muted">entropy (bits)</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v1-f-label">Ask about</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-f-label">
+        <input type="radio" name="v1-f" id="v1-f-0" value="0" checked><label for="v1-f-0">runs x₁</label>
+        <input type="radio" name="v1-f" id="v1-f-1" value="1"><label for="v1-f-1">wickets x₂</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v1-s">Threshold <span class="m"><i>s</i></span></label>
+      <input type="range" id="v1-s" min="0" max="45" step="0.5" value="22.5">
+      <output id="v1-s-out" for="v1-s"></output>
+    </div>
+    <label class="switch"><input type="checkbox" id="v1-tree"> Show the finished tree</label>
+    <div class="btn-row"><button class="btn primary" type="button" id="v1-best">Best split</button></div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Yes side (x &lt; s)</span><span class="v" id="v1-yes">0</span></div>
+    <div class="readout"><span class="k">No side</span><span class="v" id="v1-no">0</span></div>
+    <div class="readout accent"><span class="k">Weighted Gini</span><span class="v" id="v1-wg">0</span></div>
+    <div class="readout"><span class="k">Gini drop ΔG</span><span class="v" id="v1-dg">0</span></div>
+    <div class="readout"><span class="k">Information gain</span><span class="v" id="v1-ig">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>A so-so split.</strong> Runs &lt; 22.5: each side is 2 to 1, Gini 0.444 on both, weighted 0.444. Only a small drop from the parent's 0.5.</span><button class="btn small" type="button" data-try="mid">Set it up</button></li>
+    <li><span><strong>A useless split.</strong> Wickets &lt; 2.5: both sides stay 50/50. Weighted Gini 0.5, no drop at all, information gain 0.</span><button class="btn small" type="button" data-try="useless">Set it up</button></li>
+    <li><span><strong>The winner.</strong> Runs &lt; 30: the No side is pure (2 losses), the Yes side is 3 to 1 (Gini 0.375). Weighted (4/6)(0.375) = 0.25: the lowest of all ten candidates. Information gain 0.459 bits. (Entropy is another mess score: 0 for pure, 1 bit for a 50/50 mix. It usually picks the same split as Gini.)</span><button class="btn small" type="button" data-try="best">Set it up</button></li>
+    <li><span><strong>Keep going.</strong> Show the finished tree. Inside "runs &lt; 30", the question "wickets &lt; 7" makes both groups pure. Wickets only matter once the target is small: an interaction.</span><button class="btn small" type="button" data-try="tree">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Data</strong> (runs required, wickets lost → result): (5, 4) Win, (20, 2) Win, (25, 5) Win, (15, 9) Lose, (35, 3) Lose, (40, 1) Lose. Only thresholds between observed values matter, so the tree tries the midpoints: 10, 17.5, 22.5, 30, 37.5 for runs and 1.5, 2.5, 3.5, 4.5, 7 for wickets.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Measure the mess.</strong> For a group with a share <i>p</i> of one class, the Gini impurity is <span class="m">2<i>p</i>(1 − <i>p</i>)</span>. It is 0 for a pure group and 0.5 for a 50/50 mix. It equals the chance that two points drawn at random (with replacement) have different labels.</li>
+    <li><strong>Score a split.</strong> Average the two children's impurities, weighting each by its share of the points. A big child counts more than a tiny one.</li>
+    <li><strong>Try every candidate.</strong> For each feature, sort its values and try the midpoints between neighbours. Keep the split with the lowest weighted Gini (the biggest <span class="t">impurity reduction</span>).</li>
+    <li><strong>Recurse.</strong> Treat each child as a new, smaller problem and repeat. Stop when a node is pure or has <i>k</i> or fewer points; that node becomes a leaf predicting its majority class.</li>
+    <li><strong>Never look back.</strong> Each split is locked in once chosen. This <span class="t">greedy</span>, top-down growth is fast, but it does not guarantee the best possible tree.</li>
+  </ol>
+  <p>The finished cricket tree reads: runs ≥ 30 → Lose; runs &lt; 30 and wickets &lt; 7 → Win; runs &lt; 30 and wickets ≥ 7 → Lose. A new match at (12, 3) answers Yes, Yes → Win. At (38, 6) the first answer is No → Lose, and the wickets question is never asked.</p>
+  <figure class="fig" aria-labelledby="fig-rect-cap">
+    <svg viewBox="0 0 640 206" role="img" aria-label="Left: the cricket tree as a flowchart. Right: the same tree as three axis-aligned rectangles in the plane.">
+      <rect class="node" x="96" y="12" width="128" height="34" rx="6"/><text class="lbl" x="160" y="34" text-anchor="middle">runs &lt; 30 ?</text>
+      <rect class="node" x="24" y="88" width="128" height="34" rx="6"/><text class="lbl" x="88" y="110" text-anchor="middle">wickets &lt; 7 ?</text>
+      <rect class="fs-red s-line" x="192" y="88" width="80" height="34" rx="6"/><text class="lbl" x="232" y="110" text-anchor="middle">Lose</text>
+      <rect class="fs-green s-line" x="8" y="156" width="72" height="34" rx="6"/><text class="lbl" x="44" y="178" text-anchor="middle">Win</text>
+      <rect class="fs-red s-line" x="100" y="156" width="72" height="34" rx="6"/><text class="lbl" x="136" y="178" text-anchor="middle">Lose</text>
+      <path class="edge" d="M140,46 L96,88 M180,46 L228,88 M72,122 L48,156 M104,122 L132,156"/>
+      <text class="lbl-sm" x="104" y="68">yes</text><text class="lbl-sm" x="212" y="68">no</text>
+      <text class="lbl-sm" x="40" y="142">yes</text><text class="lbl-sm" x="124" y="142">no</text>
+      <rect x="352" y="76" width="160" height="112" class="fs-green"/>
+      <rect x="352" y="20" width="160" height="56" class="fs-red"/>
+      <rect x="512" y="20" width="112" height="168" class="fs-red"/>
+      <rect x="352" y="20" width="272" height="168" class="f-none s-line"/>
+      <line class="curve thin s-ink" x1="512" y1="20" x2="512" y2="188"/>
+      <line class="curve thin s-ink" x1="352" y1="76" x2="512" y2="76"/>
+      <text class="lbl" x="432" y="136" text-anchor="middle">Win</text>
+      <text class="lbl" x="432" y="52" text-anchor="middle">Lose</text>
+      <text class="lbl" x="568" y="108" text-anchor="middle">Lose</text>
+      <text class="lbl-mono" x="512" y="14" text-anchor="middle">runs = 30</text>
+      <text class="lbl-mono" x="348" y="80" text-anchor="end">wkts 7</text>
+      <text class="lbl-mono" x="568" y="200" text-anchor="middle">runs →</text>
+    </svg>
+    <figcaption id="fig-rect-cap">Every leaf is an axis-aligned rectangle (runs across, wickets up). A deeper question only cuts the region that reached it: the wickets line stops at runs = 30.</figcaption>
+  </figure>
+</section>
+
+<!-- ============ VIZ 2 ============ -->
+<section class="story" aria-labelledby="s-over">
+  <h2 id="s-over"><span class="num">03</span>Grow too far and the tree memorises noise</h2>
+  <p>If you keep splitting until every leaf is pure, the tree carves tiny boxes around single noisy points. Training accuracy keeps rising, because splitting a leaf can never add training errors. Accuracy on new data rises, peaks, then falls. That is <span class="t">overfitting</span>.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Grow, then prune, and watch test accuracy</h3>
+    <p>100 training points (15% of labels flipped at random) and 400 fresh test points from the same rule. Shaded boxes are the leaves. The chart plots training and test accuracy against the number of leaves; the orange dots are the tree you are looking at.</p>
+  </div>
+  <div class="viz-grid">
+    <div class="viz-stage"><svg id="v2-svg" role="img" aria-label="Training points with the tree's leaf rectangles shaded by predicted class."></svg></div>
+    <div class="viz-stage"><svg id="v2-acc" role="img" aria-label="Training and test accuracy against the number of leaves."></svg></div>
+  </div>
+  <div class="viz-stage"><svg id="v2-tree" role="img" aria-label="Diagram of the current tree."></svg></div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-red"><span class="swatch dot"></span><span class="c-muted">class 1</span></li>
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">class 0</span></li>
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">training accuracy</span></li>
+    <li class="c-violet"><span class="swatch"></span><span class="c-muted">test accuracy</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">current tree</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-ds-label">True rule</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-ds-label">
+        <input type="radio" name="v2-ds" id="v2-ds-r" value="rect" checked><label for="v2-ds-r">Rectangle</label>
+        <input type="radio" name="v2-ds" id="v2-ds-x" value="xor"><label for="v2-ds-x">XOR</label>
+      </div>
+    </div>
+    <div class="control">
+      <span class="label" id="v2-m-label">Control size by</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-m-label">
+        <input type="radio" name="v2-m" id="v2-m-d" value="depth" checked><label for="v2-m-d">Max depth</label>
+        <input type="radio" name="v2-m" id="v2-m-a" value="alpha"><label for="v2-m-a">Prune with α</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v2-d">Max depth</label>
+      <input type="range" id="v2-d" min="0" max="14" step="1" value="2">
+      <output id="v2-d-out" for="v2-d"></output>
+    </div>
+    <div class="control grow">
+      <label for="v2-a">Penalty per leaf <span class="m"><i>α</i></span></label>
+      <input type="range" id="v2-a" min="0" max="8" step="0.25" value="1">
+      <output id="v2-a-out" for="v2-a"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Leaves</span><span class="v" id="v2-leaves">0</span></div>
+    <div class="readout"><span class="k">Depth</span><span class="v" id="v2-depth">0</span></div>
+    <div class="readout"><span class="k">Training accuracy</span><span class="v" id="v2-tr">0</span></div>
+    <div class="readout accent"><span class="k">Test accuracy</span><span class="v" id="v2-te">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>About right.</strong> Rectangle rule, depth 2: 4 leaves, train 90%, test 81.8%. The boxes match the true rectangle.</span><button class="btn small" type="button" data-try2="d2">Set it up</button></li>
+    <li><span><strong>Fully grown.</strong> Depth 6: 18 leaves, 100% training accuracy, but test falls to 67.5%. The extra boxes are wrapped around flipped labels.</span><button class="btn small" type="button" data-try2="full">Set it up</button></li>
+    <li><span><strong>Prune it back.</strong> Prune with <span class="m"><i>α</i> = 1</span>: each leaf must save at least one training error to stay. The full tree shrinks to 3 leaves and test accuracy returns to 81.8%.</span><button class="btn small" type="button" data-try2="prune">Set it up</button></li>
+    <li><span><strong>XOR fools a shy tree.</strong> XOR rule, depth 1 or 2: no single first question helps much (test 55% or worse). The tree must dare a few "useless-looking" splits before the pattern appears. Prune with <span class="m"><i>α</i> = 1</span> to get 10 leaves and about 80% test.</span><button class="btn small" type="button" data-try2="xor">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Rules:</strong> Rectangle: class 1 when <span class="m"><i>x</i><sub>1</sub> &lt; 5</span> and <span class="m"><i>x</i><sub>2</sub> &lt; 6</span>. XOR: class 1 when exactly one of <span class="m"><i>x</i><sub>1</sub> &lt; 5</span>, <span class="m"><i>x</i><sub>2</sub> &lt; 5</span> holds. Then 15% of labels are flipped. Trees are grown by BuildTree with Gini, midpoint thresholds and minimum node size 1. Pruning keeps the subtree with the lowest training errors + <i>α</i> × leaves.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-prune">
+  <h3 id="s-prune">Two ways to stop a tree growing wild</h3>
+  <ol class="steps">
+    <li><strong>Pre-pruning (stop early).</strong> While growing, refuse to split when the node has too few points (<span class="t">minimum node size</span>), when the tree is already at its <span class="t">maximum depth</span>, or when the impurity drop is below a <span class="t">minimum improvement</span> <i>τ</i>. Cheap, but it can stop too early.</li>
+    <li><strong>Why it can stop too early.</strong> On the four XOR points (0, 0) → 0, (0, 1) → 1, (1, 0) → 1, (1, 1) → 0, either first split leaves both children 50/50: ΔG = ½ − (½ × ½ + ½ × ½) = 0. A "positive gain only" rule stops at the root, though one more split would give four pure leaves.</li>
+    <li><strong>Post-pruning (grow, then cut).</strong> Grow the full tree, then replace a subtree by a single leaf whenever that lowers the <span class="t">cost-complexity</span> <span class="m"><i>C</i><sub><i>α</i></sub>(<i>T</i>) = errors + <i>α</i> × leaves</span>. Choose <i>α</i> by <span class="t">cross-validation</span>, so the test set stays untouched.</li>
+  </ol>
+</section>
+
+<section class="story" aria-labelledby="s-reg">
+  <h2 id="s-reg"><span class="num">04</span>Regression trees</h2>
+  <p>Trees can predict numbers too. Two things change. A leaf predicts the <strong>mean</strong> of its <i>y</i> values. A split is scored by the <span class="t">sum of squared errors</span> (SSE) of the two children, added. Everything else (midpoints, greedy recursion, stopping) stays the same. The prediction is a <span class="t">piecewise-constant</span> function: flat on each rectangle.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Node</th><th>Scores <i>y</i></th><th class="num">mean</th><th class="num">SSE</th></tr></thead>
+      <tbody>
+        <tr><td>root (12 students)</td><td>35 … 90</td><td class="num">64.5</td><td class="num">4297.0</td></tr>
+        <tr><td>hours &lt; 6</td><td>35, 40, 38, 55, 60, 58</td><td class="num">47.67</td><td class="num">625.33</td></tr>
+        <tr><td>hours ≥ 6</td><td>72, 78, 75, 85, 90, 88</td><td class="num">81.33</td><td class="num">271.33</td></tr>
+        <tr><td>hours &lt; 3.5</td><td>35, 40, 38</td><td class="num">37.67</td><td class="num">12.67</td></tr>
+        <tr><td>3.5 ≤ hours &lt; 6</td><td>55, 60, 58</td><td class="num">57.67</td><td class="num">12.67</td></tr>
+        <tr><td>6 ≤ hours &lt; 9.5</td><td>72, 78, 75</td><td class="num">75.00</td><td class="num">18.00</td></tr>
+        <tr><td>hours ≥ 9.5</td><td>85, 90, 88</td><td class="num">87.67</td><td class="num">12.67</td></tr>
+      </tbody>
+      <caption>Test scores from study hours, minimum node size 3. The root split drops SSE from 4297.0 to 625.33 + 271.33 = 896.67. A new student with 7 hours lands in the 6–9.5 leaf: prediction 75.</caption>
+    </table>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">05</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Decision tree</dt><dd>A learned flowchart of yes/no questions ending in predictions.</dd></div>
+    <div><dt>Binary tree</dt><dd>Every internal node has exactly two children (Yes and No).</dd></div>
+    <div><dt>Internal node</dt><dd>A question "is <i>x</i><sub><i>j</i></sub> &lt; <i>s</i>?".</dd></div>
+    <div><dt>Split (j, s)</dt><dd>The chosen feature <i>j</i> and threshold <i>s</i> at a node.</dd></div>
+    <div><dt>Threshold</dt><dd>The split value <i>s</i>; candidates are midpoints between sorted values.</dd></div>
+    <div><dt>Leaf (terminal node)</dt><dd>Stores the prediction: majority class, or mean value for regression.</dd></div>
+    <div><dt>Root</dt><dd>The first question at the top.</dd></div>
+    <div><dt>Depth D</dt><dd>Most questions on any root-to-leaf path. Prediction costs at most <i>D</i> comparisons.</dd></div>
+    <div><dt>Axis-aligned rectangles</dt><dd>The regions a tree carves out; each leaf is one.</dd></div>
+    <div><dt>Interaction / XOR pattern</dt><dd>One feature's effect depends on another; opposite corners share a class. Trees handle it, one line cannot.</dd></div>
+    <div><dt>Pure node</dt><dd>All points have one class; impurity 0.</dd></div>
+    <div><dt>Gini impurity</dt><dd><span class="m"><i>G</i> = 1 − Σ<sub><i>k</i></sub> <i>p</i><sub><i>k</i></sub><sup>2</sup></span>; binary 2<i>p</i>(1 − <i>p</i>), max 0.5.</dd></div>
+    <div><dt>Weighted Gini</dt><dd>Children's Gini averaged by their share of points. Pick the smallest.</dd></div>
+    <div><dt>Impurity reduction ΔG</dt><dd>Parent Gini minus weighted children Gini. Pick the largest.</dd></div>
+    <div><dt>Entropy</dt><dd><span class="m"><i>H</i> = −Σ <i>p</i><sub><i>k</i></sub> log<sub>2</sub> <i>p</i><sub><i>k</i></sub></span>; binary max 1 bit.</dd></div>
+    <div><dt>Information gain</dt><dd>Parent entropy minus weighted children entropy.</dd></div>
+    <div><dt>Misclassification error</dt><dd><span class="m">1 − max<sub><i>k</i></sub> <i>p</i><sub><i>k</i></sub></span>; another impurity measure.</dd></div>
+    <div><dt>BuildTree</dt><dd>The recursive, greedy procedure: best split, then recurse on both children.</dd></div>
+    <div><dt>Greedy</dt><dd>Best split now, never revisited. Fast, not guaranteed optimal.</dd></div>
+    <div><dt>Minimum node size k</dt><dd>Stop splitting a node with <i>k</i> or fewer points.</dd></div>
+    <div><dt>Overfitting</dt><dd>Training accuracy up, test accuracy down: the tree memorises noise.</dd></div>
+    <div><dt>Pre-pruning</dt><dd>Stop early: max depth, min node size, min improvement <i>τ</i>.</dd></div>
+    <div><dt>Post-pruning / cost-complexity pruning</dt><dd>Grow fully, then cut subtrees to minimise errors + <i>α</i> × leaves.</dd></div>
+    <div><dt>α (complexity penalty)</dt><dd>Cost per leaf. 0 keeps the full tree; very large leaves only the root.</dd></div>
+    <div><dt>Cross-validation</dt><dd>Estimate test accuracy from training data alone to choose depth or <i>α</i>.</dd></div>
+    <div><dt>High variance</dt><dd>Small changes in training data can give a very different tree (motivates ensembles).</dd></div>
+    <div><dt>Regression tree</dt><dd>Leaf predicts the mean; splits minimise SSE(left) + SSE(right).</dd></div>
+    <div><dt>SSE</dt><dd><span class="m">Σ (<i>y</i><sub><i>i</i></sub> − <i>ȳ</i>)<sup>2</sup></span> over a node: how spread out its values are.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">06</span>The maths, gently</h2>
+  <h3>Impurity of one node</h3>
+  <div class="math left"><i>G</i>(<i>S</i>) = 1 − Σ<sub><i>k</i></sub> <i>p</i><sub><i>k</i></sub><sup>2</sup>&nbsp;&nbsp; (two classes: 2<i>p</i><sub>0</sub>(1 − <i>p</i><sub>0</sub>))<br><i>H</i>(<i>S</i>) = −Σ<sub><i>k</i></sub> <i>p</i><sub><i>k</i></sub> log<sub>2</sub> <i>p</i><sub><i>k</i></sub>,&nbsp;&nbsp; <i>E</i>(<i>S</i>) = 1 − max<sub><i>k</i></sub> <i>p</i><sub><i>k</i></sub></div>
+  <dl class="where">
+    <div><dt><i>S</i></dt><dd>the set of training points at the node</dd></div>
+    <div><dt><i>p</i><sub><i>k</i></sub></dt><dd>the fraction of them in class <i>k</i>, |<i>S</i><sub><i>k</i></sub>| / |<i>S</i>|</dd></div>
+    <div><dt>log<sub>2</sub></dt><dd>log base 2, so entropy is in bits; 0 · log 0 counts as 0</dd></div>
+  </dl>
+  <p>Five points: all one class gives <i>G</i> = 0; 2 and 3 gives 1 − 4/25 − 9/25 = 12/25 = 0.48; 4 and 1 gives 8/25 = 0.32.</p>
+  <h3>Score of a split</h3>
+  <div class="math">Gini(<i>j</i>, <i>s</i>) = (|<i>I</i><sup>−</sup>| / |<i>I</i>|) <i>G</i>(<i>I</i><sup>−</sup>) + (|<i>I</i><sup>+</sup>| / |<i>I</i>|) <i>G</i>(<i>I</i><sup>+</sup>)</div>
+  <dl class="where">
+    <div><dt><i>I</i></dt><dd>the points at the node being split</dd></div>
+    <div><dt><i>I</i><sup>−</sup>, <i>I</i><sup>+</sup></dt><dd>the points with <i>x</i><sub><i>j</i></sub> &lt; <i>s</i> (Yes) and <i>x</i><sub><i>j</i></sub> ≥ <i>s</i> (No)</dd></div>
+    <div><dt>|·|</dt><dd>"how many points in"</dd></div>
+  </dl>
+  <p>Cricket root, runs &lt; 30: Yes = 3 Win / 1 Lose, <i>G</i> = 1 − 0.5625 − 0.0625 = 0.375. No = 2 Lose, <i>G</i> = 0. Weighted = (4/6)(0.375) = 0.25. Entropy version: <i>H</i>(3 W / 1 L) = 0.811 bits, weighted (4/6)(0.811) = 0.541, gain 1 − 0.541 = 0.459.</p>
+  <h3>Cost-complexity pruning</h3>
+  <div class="math"><i>C</i><sub><i>α</i></sub>(<i>T</i>) = Σ<sub><i>i</i></sub> L(<i>T</i>(<i>x</i><sub><i>i</i></sub>), <i>y</i><sub><i>i</i></sub>) + <i>α</i> · |<i>T</i>|</div>
+  <dl class="where">
+    <div><dt><i>T</i>(<i>x</i><sub><i>i</i></sub>)</dt><dd>the tree's prediction for training point <i>i</i></dd></div>
+    <div><dt>L</dt><dd>0/1 loss: 1 for a mistake, 0 if right. So the sum counts training errors.</dd></div>
+    <div><dt>|<i>T</i>|</dt><dd>number of leaves</dd></div>
+    <div><dt><i>α</i></dt><dd>penalty per leaf, chosen by cross-validation</dd></div>
+  </dl>
+  <p>A subtree with 3 leaves makes 1 error; one leaf in its place would make 4. Keep costs 1 + 3<i>α</i>, prune costs 4 + <i>α</i>. Prune when 4 + <i>α</i> &lt; 1 + 3<i>α</i>, that is <i>α</i> &gt; 1.5.</p>
+  <h3>Regression split</h3>
+  <div class="math">SSE(<i>I</i><sup>−</sup>) + SSE(<i>I</i><sup>+</sup>),&nbsp;&nbsp; SSE(<i>I</i>) = Σ<sub><i>i</i> ∈ <i>I</i></sub> (<i>y</i><sub><i>i</i></sub> − <i>ȳ</i><sub><i>I</i></sub>)<sup>2</sup></div>
+  <dl class="where">
+    <div><dt><i>ȳ</i><sub><i>I</i></sub></dt><dd>the mean of <i>y</i> over the node; it is the best constant guess under squared error</dd></div>
+  </dl>
+  <p>Why no weights? SSE is already a sum over points, so bigger children count more automatically.</p>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>Weight each child's Gini by its share of points; a plain average of the two is wrong when sizes differ. Minimise weighted Gini or entropy, but maximise gain. Trees approximate a tilted boundary with a staircase, so a linear model can beat them there.</p>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">07</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>A tree is a flowchart of "<i>x</i><sub><i>j</i></sub> &lt; <i>s</i>?" questions; leaves are axis-aligned rectangles; prediction costs at most <i>D</i> comparisons.</li>
+      <li>Gini <i>G</i> = 1 − Σ<i>p</i><sub><i>k</i></sub><sup>2</sup> (binary 2<i>p</i>(1 − <i>p</i>), max 0.5). Choose the split with the smallest size-weighted child Gini. Entropy / information gain usually agree.</li>
+      <li>BuildTree tries every feature and every midpoint, keeps the best, recurses; stops at pure or small nodes. Greedy: no backtracking.</li>
+      <li>Fully grown trees memorise noise. Pre-prune (depth, node size, gain) or post-prune (errors + <i>α</i> × leaves, <i>α</i> by cross-validation).</li>
+      <li>Pre-pruning by gain can stop too early on XOR-like patterns.</li>
+      <li>Regression trees: leaf = mean, split by SSE(left) + SSE(right); the prediction is a step function.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">08</span>Go deeper</h2>
+  <p>A classification tree and a regression tree built by hand, every formula in one place, and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" role="group" id="ws1" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: grow the cricket tree</h4>
+      <p>Six run chases (runs still required, wickets lost → result): (5, 4) Win, (20, 2) Win, (25, 5) Win, (15, 9) Lose, (35, 3) Lose, (40, 1) Lose.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="Six points by runs required across and wickets lost up, green for win and red for lose. Split lines appear as the tree grows: first runs = 30, then wickets = 7 on the left part only."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Root: 3 Win, 3 Lose, so <i>p</i> = 0.5. Gini <i>G</i> = 2 × 0.5 × 0.5 = 0.5; entropy <i>H</i> = 1 bit.</div>
+          <p class="step-why">A 50/50 mix is as messy as two classes can get. Every split will be judged by how much it lowers this.</p></li>
+        <li><div class="step-work">Candidates: runs 10, 17.5, 22.5, 30, 37.5; wickets 1.5, 2.5, 3.5, 4.5, 7. Ten questions in all.</div>
+          <p class="step-why">Only the midpoints between neighbouring values matter. Any other threshold splits the points the same way as one of these.</p></li>
+        <li><div class="step-work">Try runs &lt; 30. Yes: 3 Win, 1 Lose, <i>G</i> = 1 − 0.75<sup>2</sup> − 0.25<sup>2</sup> = 0.375. No: 0 Win, 2 Lose, <i>G</i> = 0.</div>
+          <p class="step-why">The No side is already pure. The Yes side is mostly wins with one loss mixed in.</p></li>
+        <li><div class="step-work">Weighted Gini = (4/6)(0.375) + (2/6)(0) = 0.25. Drop Δ<i>G</i> = 0.5 − 0.25 = 0.25.</div>
+          <p class="step-why">Each child counts by its share of the points: 4 of the 6 chases went Yes, 2 went No.</p></li>
+        <li><div class="step-work">All ten, weighted Gini. Runs &lt; 10: 0.400, &lt; 17.5: 0.500, &lt; 22.5: 0.444, <strong>&lt; 30: 0.250</strong>, &lt; 37.5: 0.400. Wickets &lt; 1.5: 0.400, &lt; 2.5: 0.500, &lt; 3.5: 0.444, &lt; 4.5: 0.500, &lt; 7: 0.400.</div>
+          <p class="step-why">We scored every candidate the same way and kept the lowest. Runs &lt; 30 wins clearly; the next best scores are 0.400.</p></li>
+        <li><div class="step-work">Entropy check: <i>H</i>(3 W, 1 L) = −0.75 log<sub>2</sub> 0.75 − 0.25 log<sub>2</sub> 0.25 = 0.311 + 0.5 = 0.811 bits, weighted (4/6)(0.811) = 0.541, gain 1 − 0.541 = 0.459.</div>
+          <p class="step-why">Information gain picks the same split. Gini and entropy usually agree.</p></li>
+        <li><div class="step-work">Recurse on the Yes side: wickets &lt; 7 sends (5, 4), (20, 2), (25, 5) to Win and (15, 9) to Lose. Both pure: stop.</div>
+          <p class="step-why">We repeated the same search on the smaller group. Pure nodes become leaves.</p></li>
+        <li><div class="step-work">New match (12, 3): runs &lt; 30? Yes. Wickets &lt; 7? Yes. → Win.</div>
+          <p class="step-why">Prediction walks down the flowchart, one comparison per level.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" role="group" id="ws2" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: a regression tree for test scores</h4>
+      <p>Twelve students as (study hours, score): (1, 38), (2, 35), (3, 40), (4, 55), (4, 58), (5, 60), (7, 72), (8, 78), (9, 75), (10, 88), (11, 85), (12, 90). Minimum node size 3.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="Twelve students plotted as study hours across and score up. Flat lines show the prediction: first one line at the mean 64.5, then two steps split at 6 hours, then a four-step staircase. The last step marks a new student at 7 hours predicted 75."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Root: mean = 774 / 12 = 64.5. SSE = Σ(<i>y</i> − 64.5)<sup>2</sup> = 4297.0.</div>
+          <p class="step-why">With no questions asked, the best single guess is the average. SSE measures how far the scores sit from it: for example (35 − 64.5)<sup>2</sup> = 870.25 and (90 − 64.5)<sup>2</sup> = 650.25; all twelve such squares add to 4297.</p></li>
+        <li><div class="step-work">Split hours &lt; 6 (the midpoint of 5 and 7). Left (38, 35, 40, 55, 58, 60): mean 47.67, SSE 625.33. Right (72, 78, 75, 88, 85, 90): mean 81.33, SSE 271.33.</div>
+          <p class="step-why">Each side now gets its own average, much closer to its own scores.</p></li>
+        <li><div class="step-work">Split score = 625.33 + 271.33 = 896.67, down from 4297.0.</div>
+          <p class="step-why">We add the two SSEs. No weights are needed, because SSE is already a sum over points.</p></li>
+        <li><div class="step-work">Split again: hours &lt; 3.5 on the left (between 3 and 4) and hours &lt; 9.5 on the right (between 9 and 10). Leaves: means 37.67, 57.67, 75.00, 87.67; SSE 12.67 + 12.67 + 18.00 + 12.67 = 56.0.</div>
+          <p class="step-why">Four leaves of three students each. The total error fell from 896.67 to 56.</p></li>
+        <li><div class="step-work">Each leaf has 3 points, the minimum node size: stop.</div>
+          <p class="step-why">The stopping rule keeps the tree from giving every student a leaf of their own.</p></li>
+        <li><div class="step-work">New student, 7 hours: 7 ≥ 6, then 7 &lt; 9.5 → leaf "6 ≤ hours &lt; 9.5" → predict 75.</div>
+          <p class="step-why">The prediction is the leaf's mean. Plotted against hours it is a staircase, flat on each leaf.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Gini impurity</h4>
+      <div class="math"><i>G</i>(<i>S</i>) = 1 − Σ<sub><i>k</i></sub> <i>p</i><sub><i>k</i></sub><sup>2</sup> <span class="eq-note">two classes: 2<i>p</i>(1 − <i>p</i>), largest 0.5</span></div>
+      <dl class="where">
+        <div><dt><i>S</i></dt><dd>the training points at a node</dd></div>
+        <div><dt><i>p</i><sub><i>k</i></sub></dt><dd>fraction of them in class <i>k</i></dd></div>
+      </dl>
+      <p class="use-when">you measure how mixed a node is (the usual default).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Entropy and misclassification error</h4>
+      <div class="math left"><i>H</i>(<i>S</i>) = −Σ<sub><i>k</i></sub> <i>p</i><sub><i>k</i></sub> log<sub>2</sub> <i>p</i><sub><i>k</i></sub><br><i>E</i>(<i>S</i>) = 1 − max<sub><i>k</i></sub> <i>p</i><sub><i>k</i></sub></div>
+      <dl class="where">
+        <div><dt>log<sub>2</sub></dt><dd>log base 2, so <i>H</i> is in bits; 0 · log 0 counts as 0</dd></div>
+      </dl>
+      <p class="use-when">you want the information-gain version, or the simplest error count.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Score of a split</h4>
+      <div class="math">Gini(<i>j</i>, <i>s</i>) = (|<i>I</i><sub>−</sub>| / |<i>I</i>|) <i>G</i>(<i>I</i><sub>−</sub>) + (|<i>I</i><sub>+</sub>| / |<i>I</i>|) <i>G</i>(<i>I</i><sub>+</sub>)</div>
+      <dl class="where">
+        <div><dt><i>j</i>, <i>s</i></dt><dd>the feature and threshold of the question "<i>x</i><sub><i>j</i></sub> &lt; <i>s</i>?"</dd></div>
+        <div><dt><i>I</i><sub>−</sub>, <i>I</i><sub>+</sub></dt><dd>points answering Yes (<i>x</i><sub><i>j</i></sub> &lt; <i>s</i>) and No</dd></div>
+        <div><dt>|·|</dt><dd>how many points in</dd></div>
+      </dl>
+      <p class="use-when">you compare candidate questions: pick the smallest (Example 1).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Impurity drop and information gain</h4>
+      <div class="math left">Δ<i>G</i> = <i>G</i>(<i>I</i>) − Gini(<i>j</i>, <i>s</i>)<br>gain = <i>H</i>(<i>I</i>) − Σ (|child| / |<i>I</i>|) <i>H</i>(child)</div>
+      <dl class="where">
+        <div><dt><i>I</i></dt><dd>the parent node</dd></div>
+      </dl>
+      <p class="use-when">you want "how much did this question help?" (bigger is better).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Cost-complexity pruning</h4>
+      <div class="math"><i>C</i><sub><i>α</i></sub>(<i>T</i>) = Σ<sub><i>i</i></sub> L(<i>T</i>(<i>x</i><sub><i>i</i></sub>), <i>y</i><sub><i>i</i></sub>) + <i>α</i> · |<i>T</i>|</div>
+      <dl class="where">
+        <div><dt>L</dt><dd>0/1 loss: the sum counts training errors</dd></div>
+        <div><dt>|<i>T</i>|</dt><dd>number of leaves</dd></div>
+        <div><dt><i>α</i></dt><dd>penalty per leaf, chosen by cross-validation</dd></div>
+      </dl>
+      <p class="use-when">you decide whether to cut a subtree: 3 leaves and 1 error vs 1 leaf and 4 errors → prune when <i>α</i> &gt; 1.5.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Regression split</h4>
+      <div class="math left">SSE(<i>I</i><sub>−</sub>) + SSE(<i>I</i><sub>+</sub>)<br>SSE(<i>I</i>) = Σ<sub><i>i</i> ∈ <i>I</i></sub> (<i>y</i><sub><i>i</i></sub> − <i>ȳ</i><sub><i>I</i></sub>)<sup>2</sup></div>
+      <dl class="where">
+        <div><dt><i>ȳ</i><sub><i>I</i></sub></dt><dd>mean of <i>y</i> in the node: the leaf's prediction</dd></div>
+      </dl>
+      <p class="use-when">the target is a number, not a class (Example 2).</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Average the two children's Gini"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Score runs &lt; 10 as (0 + 0.48)/2 = 0.24: one pure child, so it looks almost as good as the best split (0.25).</p></div>
+        <div class="mistake-right"><p>Weight by size. Runs &lt; 10 puts 1 point in a pure child and 5 in a mixed one: (1/6)(0) + (5/6)(0.48) = 0.40. A tiny pure child should not count as much as a big messy one.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Minimise the gain"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Pick the split with the smallest number, whatever the number is.</p></div>
+        <div class="mistake-right"><p>Minimise weighted impurity (Gini, entropy) but <em>maximise</em> gain or Δ<i>G</i>. They are the same choice seen from two sides.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Pure leaves mean a great tree"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Keep splitting until every leaf is pure: 100% training accuracy.</p></div>
+        <div class="mistake-right"><p>The tree then carves boxes around noisy points. Test accuracy rises, peaks, then falls. Prune, and choose <i>α</i> or the depth by cross-validation.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"No gain now means no gain later"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Stop growing as soon as the best split does not lower the impurity.</p></div>
+        <div class="mistake-right"><p>On XOR either first split leaves both children 50/50: Δ<i>G</i> = 0.5 − 0.5 = 0. One more split gives four pure leaves. Greedy stopping can quit too early.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Four XOR points in a square: (0,0) and (1,1) blue, (0,1) and (1,0) red. A single cut leaves each side half red, half blue; two cuts give four pure boxes."></svg>
+        <figcaption>Left: one cut, both halves still 50/50. Right: two cuts, four pure boxes.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"Trees handle any boundary well"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>A tree fits a tilted straight boundary as easily as a line does.</p></div>
+        <div class="mistake-right"><p>Every question cuts along one axis, so a tilted line becomes a staircase of many small boxes. A linear model can beat a tree there.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="ensembles.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Bagging, random forests &amp; AdaBoost</span><span class="lead-why">One tree is shaky. Many trees, averaged or boosted, are among the strongest models there are.</span></a></li>
+    <li><a class="lead-card" href="bias-variance.html"><span class="lead-kicker">Look back</span><span class="lead-title">Bias-variance, overfitting &amp; cross-validation</span><span class="lead-why">Why a fully grown tree overfits, and how cross-validation picks the pruning level.</span></a></li>
+    <li><a class="lead-card" href="svm.html"><span class="lead-kicker">Compare</span><span class="lead-title">Support vector machines &amp; kernels</span><span class="lead-why">Smooth boundaries from a margin, against the boxy boundaries of a tree.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="svm.html"><small>← Previous</small><span class="title">Support vector machines &amp; kernels</span></a>
+  <a class="next" href="ensembles.html"><small>Next →</small><span class="title">Bagging, random forests &amp; AdaBoost</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  function gini(c0, c1) { var n = c0 + c1; if (!n) return 0; var p = c0 / n; return 2 * p * (1 - p); }
+  function entropy(c0, c1) { var n = c0 + c1, h = 0; [c0, c1].forEach(function (c) { if (c) { var p = c / n; h -= p * Math.log(p) / Math.LN2; } }); return h; }
+
+  /* ================= VIZ 1: cricket split ================= */
+  var CX = [[5, 4], [20, 2], [25, 5], [15, 9], [35, 3], [40, 1]], CY = [1, 1, 1, 0, 0, 0];
+  var RANGE = [[0, 45], [0, 10]];
+  var svg1 = V.$('#v1-svg');
+  var P1 = V.plot(svg1, { w: 640, h: 380, m: { t: 20, r: 16, b: 40, l: 40 }, x: RANGE[0], y: RANGE[1] });
+  var treeG = P1.layer('tree');
+  var sideG = P1.layer('side');
+  V.axes(P1.layer('axes', true), P1.xs, P1.ys, { xTicks: 9, yTicks: 5, xLabel: 'runs required x₁', yLabel: 'wickets lost x₂' });
+  var cand = P1.layer('cand');
+  var splitEl = V.svg('line', { 'class': 'curve s-accent' }, P1.layer('split'));
+  var pts1 = P1.layer('pts');
+  CX.forEach(function (p, i) {
+    V.svg('circle', { cx: P1.xs(p[0]), cy: P1.ys(p[1]), r: 9, 'class': (CY[i] ? 'f-green' : 'f-red') + ' s-surface', 'stroke-width': 1.5 }, pts1);
+    V.svg('text', { x: P1.xs(p[0]) + 12, y: P1.ys(p[1]) + 4, 'class': 'lbl-sm', text: '(' + p[0] + ', ' + p[1] + ')' }, pts1);
+  });
+  var yesTxt = V.svg('text', { 'class': 'lbl', 'text-anchor': 'middle' }, P1.layer('txt', true));
+  var noTxt = V.svg('text', { 'class': 'lbl', 'text-anchor': 'middle' }, P1.layer('txt', true));
+  var hand1 = V.svg('g', {}, P1.layer('hand', true));
+  V.svg('circle', { r: 16, 'class': 'ring' }, hand1);
+  V.svg('rect', { x: -6, y: -6, width: 12, height: 12, rx: 3, 'class': 'f-accent' }, hand1);
+  // impurity panel
+  var svgI = V.$('#v1-imp');
+  var PI = V.plot(svgI, { w: 340, h: 380, m: { t: 20, r: 16, b: 40, l: 40 }, x: [0, 1], y: [0, 1.05] });
+  V.axes(PI.layer('axes', true), PI.xs, PI.ys, { xTicks: 4, yTicks: 4, xLabel: 'share of wins p', yLabel: 'impurity' });
+  V.svg('path', { d: V.fnPath(function (p) { return 2 * p * (1 - p); }, PI.xs, PI.ys, 0, 1), 'class': 'curve s-blue' }, PI.layer('c'));
+  V.svg('path', { d: V.fnPath(function (p) { return p <= 0 || p >= 1 ? 0 : -(p * Math.log2(p) + (1 - p) * Math.log2(1 - p)); }, PI.xs, PI.ys, 0, 1), 'class': 'curve thin dashed s-violet' }, PI.layer('c'));
+  var impDots = PI.layer('dots', true);
+  var s1 = { f: 0, s: 22.5, tree: false };
+
+  function counts(f, s) {
+    var r = { l0: 0, l1: 0, r0: 0, r1: 0 };
+    CX.forEach(function (p, i) { if (p[f] < s) { if (CY[i]) r.l1++; else r.l0++; } else { if (CY[i]) r.r1++; else r.r0++; } });
+    return r;
+  }
+  function candidates(f) {
+    var v = CX.map(function (p) { return p[f]; }).sort(function (a, b) { return a - b; }), out = [];
+    for (var t = 0; t + 1 < v.length; t++) if (v[t] !== v[t + 1]) out.push((v[t] + v[t + 1]) / 2);
+    return out;
+  }
+  function draw1() {
+    var f = s1.f, s = s1.s, c = counts(f, s), n = 6;
+    var nl = c.l0 + c.l1, nr = c.r0 + c.r1;
+    var gl = gini(c.l0, c.l1), gr = gini(c.r0, c.r1), wg = (nl * gl + nr * gr) / n, dg = 0.5 - wg;
+    var ig = 1 - (nl * entropy(c.l0, c.l1) + nr * entropy(c.r0, c.r1)) / n;
+    // split line + shading
+    V.clear(sideG); V.clear(cand);
+    candidates(f).forEach(function (cs) {
+      if (f === 0) V.svg('line', { x1: P1.xs(cs), x2: P1.xs(cs), y1: P1.y0, y2: P1.y0 - 8, 'class': 'ax' }, cand);
+      else V.svg('line', { x1: P1.x0, x2: P1.x0 + 8, y1: P1.ys(cs), y2: P1.ys(cs), 'class': 'ax' }, cand);
+    });
+    if (f === 0) {
+      V.attr(splitEl, { x1: P1.xs(s), x2: P1.xs(s), y1: P1.y1, y2: P1.y0 });
+      hand1.setAttribute('transform', 'translate(' + P1.xs(s) + ',' + (P1.y1 + 10) + ')');
+      V.attr(yesTxt, { x: (P1.x0 + P1.xs(s)) / 2, y: P1.y1 + 16, text: s > 3 ? 'Yes: ' + c.l1 + 'W / ' + c.l0 + 'L' : '' });
+      V.attr(noTxt, { x: (P1.xs(s) + P1.x1) / 2, y: P1.y1 + 16, text: s < 42 ? 'No: ' + c.r1 + 'W / ' + c.r0 + 'L' : '' });
+    } else {
+      V.attr(splitEl, { x1: P1.x0, x2: P1.x1, y1: P1.ys(s), y2: P1.ys(s) });
+      hand1.setAttribute('transform', 'translate(' + (P1.x1 - 12) + ',' + P1.ys(s) + ')');
+      V.attr(yesTxt, { x: (P1.x0 + P1.x1) / 2, y: P1.ys(s) + 18, text: s > 1 ? 'Yes (below): ' + c.l1 + 'W / ' + c.l0 + 'L' : '' });
+      V.attr(noTxt, { x: (P1.x0 + P1.x1) / 2, y: P1.ys(s) - 8, text: s < 9.5 ? 'No (above): ' + c.r1 + 'W / ' + c.r0 + 'L' : '' });
+    }
+    // finished tree overlay
+    V.clear(treeG);
+    if (s1.tree) {
+      V.svg('rect', { x: P1.x0, y: P1.ys(7), width: P1.xs(30) - P1.x0, height: P1.y0 - P1.ys(7), 'class': 'fs-green', 'fill-opacity': 0.9 }, treeG);
+      V.svg('rect', { x: P1.x0, y: P1.y1, width: P1.xs(30) - P1.x0, height: P1.ys(7) - P1.y1, 'class': 'fs-red', 'fill-opacity': 0.9 }, treeG);
+      V.svg('rect', { x: P1.xs(30), y: P1.y1, width: P1.x1 - P1.xs(30), height: P1.y0 - P1.y1, 'class': 'fs-red', 'fill-opacity': 0.9 }, treeG);
+      V.svg('line', { x1: P1.x0, x2: P1.xs(30), y1: P1.ys(7), y2: P1.ys(7), 'class': 'curve thin s-ink' }, treeG);
+      V.svg('line', { x1: P1.xs(30), x2: P1.xs(30), y1: P1.y1, y2: P1.y0, 'class': 'curve thin s-ink' }, treeG);
+      V.svg('text', { x: P1.xs(12), y: P1.ys(6.3), 'class': 'ann', text: 'Win' }, treeG);
+      V.svg('text', { x: P1.xs(4), y: P1.ys(9.4), 'class': 'ann', text: 'Lose' }, treeG);
+      V.svg('text', { x: P1.xs(37), y: P1.ys(7.5), 'class': 'ann', text: 'Lose' }, treeG);
+    }
+    // impurity dots: parent (p = 0.5) and children
+    V.clear(impDots);
+    function dot(p, g, cls, lab) {
+      V.svg('circle', { cx: PI.xs(p), cy: PI.ys(g), r: 6, 'class': cls }, impDots);
+      V.svg('text', { x: PI.xs(p) + (p > 0.8 ? -8 : 8), y: PI.ys(g) - 8, 'class': 'lbl-sm', 'text-anchor': p > 0.8 ? 'end' : 'start', text: lab }, impDots);
+    }
+    dot(0.5, 0.5, 'f-ink2', 'parent');
+    if (nl) dot(c.l1 / nl, gl, 'f-accent', 'Yes');
+    if (nr) dot(c.r1 / nr, gr, 'f-accent', 'No');
+    V.text('#v1-yes', nl ? c.l1 + 'W/' + c.l0 + 'L, G ' + V.fmt(gl, 3) : 'empty');
+    V.text('#v1-no', nr ? c.r1 + 'W/' + c.r0 + 'L, G ' + V.fmt(gr, 3) : 'empty');
+    V.text('#v1-wg', V.fmt(wg, 3));
+    V.text('#v1-dg', V.fmt(dg, 3));
+    V.text('#v1-ig', V.fmt(ig, 3) + ' bits');
+    var el = V.$('#v1-verdict'), msg, cls = '';
+    if (!nl || !nr) msg = 'Everyone is on one side: this is not a real split. Move the line between two points.';
+    else if (Math.abs(wg - 0.25) < 1e-9) { msg = 'Lowest weighted Gini of all ten candidates (0.25). This becomes the root question.'; cls = 'good'; }
+    else if (dg < 1e-9) { msg = 'No improvement: both children are as mixed as the parent.'; cls = 'bad'; }
+    else msg = 'Weighted Gini ' + V.fmt(wg, 3) + ': better than the parent\'s 0.5, but not the best. Try other lines.';
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  var sl1 = V.bindSlider('#v1-s', { out: '#v1-s-out', fmt: function (v) { return V.fmt(v, 1); }, onInput: function (v) { s1.s = v; draw1(); } });
+  function setF(f, s) {
+    s1.f = f; var inp = V.$('#v1-s');
+    inp.max = RANGE[f][1]; inp.step = 0.5;
+    sl1.set(s, true); s1.s = s; draw1();
+  }
+  var f1 = V.bindRadios('v1-f', function (v) { setF(+v, +v === 0 ? 22.5 : 2.5); });
+  var tr1 = V.bindCheck('#v1-tree', function (b) { s1.tree = b; draw1(); });
+  V.drag(hand1, {
+    svg: svg1, label: 'Split line. Drag, or use arrow keys.', keyStep: 6,
+    getPos: function () { return s1.f === 0 ? { x: P1.xs(s1.s), y: P1.y1 + 10 } : { x: P1.x1 - 12, y: P1.ys(s1.s) }; },
+    onMove: function (p) {
+      var v = s1.f === 0 ? P1.xs.invert(p.x) : P1.ys.invert(p.y);
+      v = V.clamp(Math.round(v * 2) / 2, 0, RANGE[s1.f][1]);
+      sl1.set(v);
+    }
+  });
+  V.$('#v1-best').addEventListener('click', function () { f1.set('0', true); setF(0, 30); });
+  var TRY1 = { mid: [0, 22.5, false], useless: [1, 2.5, false], best: [0, 30, false], tree: [0, 30, true] };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY1[b.getAttribute('data-try')];
+      f1.set(String(p[0]), true); tr1.set(p[2], true); s1.tree = p[2];
+      setF(p[0], p[1]);
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  setF(0, 22.5);
+
+  /* ================= VIZ 2: grow and prune ================= */
+  /** Greedy BuildTree with Gini, midpoint thresholds, strict < (first best wins), min node size k. */
+  function buildTree(X, Y, idx, depth, k) {
+    var c1 = 0; idx.forEach(function (i) { c1 += Y[i]; });
+    var node = { n: idx.length, c1: c1, c0: idx.length - c1, depth: depth, pred: c1 * 2 > idx.length ? 1 : (c1 * 2 < idx.length ? 0 : Y[idx[0]]) };
+    if (idx.length <= k || c1 === 0 || c1 === idx.length) return node;
+    var best = Infinity, bj = -1, bs = 0;
+    for (var j = 0; j < 2; j++) {
+      var vals = idx.map(function (i) { return X[i][j]; }).sort(function (a, b) { return a - b; });
+      var uniq = vals.filter(function (v, t) { return t === 0 || v !== vals[t - 1]; });
+      for (var t = 0; t + 1 < uniq.length; t++) {
+        var s = (uniq[t] + uniq[t + 1]) / 2, l0 = 0, l1 = 0, r0 = 0, r1 = 0;
+        for (var q = 0; q < idx.length; q++) { var i = idx[q]; if (X[i][j] < s) { if (Y[i]) l1++; else l0++; } else { if (Y[i]) r1++; else r0++; } }
+        var g = ((l0 + l1) * gini(l0, l1) + (r0 + r1) * gini(r0, r1)) / idx.length;
+        if (g < best - 1e-12) { best = g; bj = j; bs = s; }
+      }
+    }
+    if (bj < 0) return node;
+    node.j = bj; node.s = bs;
+    node.yes = buildTree(X, Y, idx.filter(function (i) { return X[i][bj] < bs; }), depth + 1, k);
+    node.no = buildTree(X, Y, idx.filter(function (i) { return X[i][bj] >= bs; }), depth + 1, k);
+    return node;
+  }
+  /** Cost-complexity pruning: the set of nodes to collapse into leaves for penalty alpha. */
+  function pruneSet(root, alpha) {
+    var set = [];
+    (function rec(nd) {
+      var leafCost = Math.min(nd.c0, nd.c1) + alpha;
+      if (!nd.yes) return leafCost;
+      var sub = rec(nd.yes) + rec(nd.no);
+      if (leafCost <= sub + 1e-12) { set.push(nd); return leafCost; }
+      return sub;
+    })(root);
+    return set;
+  }
+  function isLeaf(nd, view) { return !nd.yes || nd.depth >= view.maxD || view.cut.indexOf(nd) >= 0; }
+  function predict(nd, x, view) { while (!isLeaf(nd, view)) nd = x[nd.j] < nd.s ? nd.yes : nd.no; return nd.pred; }
+  function countLeaves(nd, view) { return isLeaf(nd, view) ? 1 : countLeaves(nd.yes, view) + countLeaves(nd.no, view); }
+  function viewDepth(nd, view) { return isLeaf(nd, view) ? 0 : 1 + Math.max(viewDepth(nd.yes, view), viewDepth(nd.no, view)); }
+  function make(kind, n, seed) {
+    var r = V.rng(seed), X = [], Y = [];
+    for (var i = 0; i < n; i++) {
+      var x = [Math.round(r() * 1000) / 100, Math.round(r() * 1000) / 100];
+      var y = kind === 'rect' ? ((x[0] < 5 && x[1] < 6) ? 1 : 0) : (((x[0] < 5) !== (x[1] < 5)) ? 1 : 0);
+      if (r() < 0.15) y = 1 - y;
+      X.push(x); Y.push(y);
+    }
+    return { X: X, Y: Y };
+  }
+  var svg2 = V.$('#v2-svg');
+  var P2 = V.plot(svg2, { w: 420, h: 420, m: { t: 16, r: 16, b: 40, l: 40 }, x: [0, 10], y: [0, 10] });
+  var boxG = P2.layer('boxes');
+  V.axes(P2.layer('axes', true), P2.xs, P2.ys, { xTicks: 5, yTicks: 5, grid: false, xLabel: 'x₁', yLabel: 'x₂' });
+  var truthG = P2.layer('truth'), ptsG2 = P2.layer('pts');
+  var svgA = V.$('#v2-acc');
+  var PA = V.plot(svgA, { w: 340, h: 420, m: { t: 16, r: 16, b: 40, l: 44 }, x: [1, 30], y: [0.4, 1.02] });
+  var accAx = PA.layer('axes', true), accL = PA.layer('lines'), accDot = PA.layer('dot', true);
+  var svgT = V.$('#v2-tree');
+  var s2 = { ds: 'rect', mode: 'depth', d: 2, a: 1 };
+  var DATA2 = {}, ROOT = {}, CURVE = {};
+  ['rect', 'xor'].forEach(function (k) {
+    var tr = make(k, 100, k === 'rect' ? 3 : 5), te = make(k, 400, 99);
+    DATA2[k] = { tr: tr, te: te };
+    ROOT[k] = buildTree(tr.X, tr.Y, tr.X.map(function (_, i) { return i; }), 0, 1);
+    var full = viewDepth(ROOT[k], { maxD: 99, cut: [] }), pts = [];
+    for (var d = 0; d <= full; d++) {
+      var view = { maxD: d, cut: [] };
+      pts.push({ d: d, leaves: countLeaves(ROOT[k], view), tr: acc(ROOT[k], tr, view), te: acc(ROOT[k], te, view) });
+    }
+    CURVE[k] = { full: full, pts: pts };
+  });
+  function acc(root, D, view) { var ok = 0; D.X.forEach(function (x, i) { if (predict(root, x, view) === D.Y[i]) ok++; }); return ok / D.X.length; }
+  function curView() { return s2.mode === 'depth' ? { maxD: s2.d, cut: [] } : { maxD: 99, cut: pruneSet(ROOT[s2.ds], s2.a) }; }
+
+  function drawBoxes(nd, view, b) {
+    if (isLeaf(nd, view)) {
+      V.svg('rect', { x: P2.xs(b[0]), y: P2.ys(b[3]), width: P2.xs(b[1]) - P2.xs(b[0]), height: P2.ys(b[2]) - P2.ys(b[3]), 'class': (nd.pred ? 'fs-red' : 'fs-blue') + ' s-line', 'stroke-width': 0.75 }, boxG);
+      return;
+    }
+    if (nd.j === 0) { drawBoxes(nd.yes, view, [b[0], nd.s, b[2], b[3]]); drawBoxes(nd.no, view, [nd.s, b[1], b[2], b[3]]); }
+    else { drawBoxes(nd.yes, view, [b[0], b[1], b[2], nd.s]); drawBoxes(nd.no, view, [b[0], b[1], nd.s, b[3]]); }
+  }
+  function drawTree(root, view) {
+    V.clear(svgT);
+    var leaves = [], maxd = 0;
+    (function walk(nd) { if (isLeaf(nd, view)) { nd._x = leaves.length; leaves.push(nd); } else { walk(nd.yes); walk(nd.no); nd._x = (nd.yes._x + nd.no._x) / 2; } maxd = Math.max(maxd, nd.depth); })(root);
+    var W = 640, rowH = 52, H = 28 + (maxd + 1) * rowH, nL = leaves.length;
+    V.attr(svgT, { viewBox: '0 0 ' + W + ' ' + H });
+    var xpos = function (v) { return nL === 1 ? W / 2 : 30 + v * (W - 60) / (nL - 1); };
+    var showText = nL <= 12;
+    (function edges(nd) {
+      if (isLeaf(nd, view)) return;
+      [nd.yes, nd.no].forEach(function (ch) {
+        V.svg('line', { x1: xpos(nd._x), y1: 20 + nd.depth * rowH + 12, x2: xpos(ch._x), y2: 20 + ch.depth * rowH - 10, 'class': 'edge' }, svgT);
+        edges(ch);
+      });
+    })(root);
+    (function nodes(nd) {
+      var x = xpos(nd._x), y = 20 + nd.depth * rowH;
+      if (isLeaf(nd, view)) {
+        var w = showText ? 44 : Math.max(8, Math.min(20, (W - 60) / nL - 4));
+        V.svg('rect', { x: x - w / 2, y: y - 10, width: w, height: 20, rx: 4, 'class': (nd.pred ? 'fs-red' : 'fs-blue') + ' s-line' }, svgT);
+        if (showText) V.svg('text', { x: x, y: y + 4, 'class': 'lbl-mono', 'text-anchor': 'middle', text: nd.c1 + '/' + nd.c0 }, svgT);
+      } else {
+        var lab = (nd.j ? 'x₂' : 'x₁') + '<' + V.fmt(nd.s, 2);
+        var w2 = showText ? 76 : 12;
+        V.svg('rect', { x: x - w2 / 2, y: y - 11, width: w2, height: 22, rx: 4, 'class': 'node' + (nd.depth === 0 ? ' focal' : '') }, svgT);
+        if (showText) V.svg('text', { x: x, y: y + 4, 'class': 'lbl-sm', 'text-anchor': 'middle', text: lab }, svgT);
+        nodes(nd.yes); nodes(nd.no);
+      }
+    })(root);
+    if (!showText) V.svg('text', { x: W - 8, y: H - 6, 'class': 'lbl-muted', 'text-anchor': 'end', text: nL + ' leaves: labels hidden' }, svgT);
+    else V.svg('text', { x: W - 8, y: H - 6, 'class': 'lbl-muted', 'text-anchor': 'end', text: 'leaf label = class-1 / class-0 training points' }, svgT);
+  }
+  function draw2() {
+    var k = s2.ds, D = DATA2[k], root = ROOT[k], view = curView();
+    V.clear(boxG); drawBoxes(root, view, [0, 10, 0, 10]);
+    V.clear(truthG);
+    if (k === 'rect') V.svg('rect', { x: P2.xs(0), y: P2.ys(6), width: P2.xs(5) - P2.xs(0), height: P2.ys(0) - P2.ys(6), 'class': 'f-none s-ink2 dashed', 'stroke-width': 1.5 }, truthG);
+    else { V.svg('line', { x1: P2.xs(5), x2: P2.xs(5), y1: P2.y1, y2: P2.y0, 'class': 'curve thin dashed s-ink2' }, truthG); V.svg('line', { x1: P2.x0, x2: P2.x1, y1: P2.ys(5), y2: P2.ys(5), 'class': 'curve thin dashed s-ink2' }, truthG); }
+    V.svg('text', { x: P2.x1 - 4, y: P2.y1 + 14, 'class': 'ann', 'text-anchor': 'end', text: 'dashed: true rule' }, truthG);
+    V.clear(ptsG2);
+    D.tr.X.forEach(function (x, i) { V.svg('circle', { cx: P2.xs(x[0]), cy: P2.ys(x[1]), r: 4, 'class': (D.tr.Y[i] ? 'f-red' : 'f-blue') + ' s-surface', 'stroke-width': 0.8 }, ptsG2); });
+    var C = CURVE[k], maxLeaves = C.pts[C.pts.length - 1].leaves;
+    PA.xs = V.scale([1, maxLeaves], [PA.x0, PA.x1]);
+    V.axes(accAx, PA.xs, PA.ys, { xTicks: 5, yTicks: 6, xLabel: 'leaves', yLabel: 'accuracy', fmtY: function (v) { return V.pct(v); } });
+    V.clear(accL);
+    ['tr', 'te'].forEach(function (key) {
+      var pts = C.pts.map(function (p) { return [PA.xs(p.leaves), PA.ys(p[key])]; });
+      V.svg('path', { d: V.path(pts), 'class': 'curve ' + (key === 'tr' ? 's-blue' : 's-violet') }, accL);
+      pts.forEach(function (p) { V.svg('circle', { cx: p[0], cy: p[1], r: 2.5, 'class': key === 'tr' ? 'f-blue' : 'f-violet' }, accL); });
+    });
+    V.svg('text', { x: PA.x1 - 4, y: PA.ys(C.pts[C.pts.length - 1].tr) + 16, 'class': 'lbl-sm', 'text-anchor': 'end', text: 'train' }, accL);
+    V.svg('text', { x: PA.x1 - 4, y: PA.ys(C.pts[C.pts.length - 1].te) + 16, 'class': 'lbl-sm', 'text-anchor': 'end', text: 'test' }, accL);
+    var nL = countLeaves(root, view), tr = acc(root, D.tr, view), te = acc(root, D.te, view);
+    V.clear(accDot);
+    V.svg('line', { x1: PA.xs(nL), x2: PA.xs(nL), y1: PA.y1, y2: PA.y0, 'class': 'leader' }, accDot);
+    V.svg('circle', { cx: PA.xs(nL), cy: PA.ys(tr), r: 6, 'class': 'f-accent' }, accDot);
+    V.svg('circle', { cx: PA.xs(nL), cy: PA.ys(te), r: 6, 'class': 'f-accent' }, accDot);
+    drawTree(root, view);
+    V.text('#v2-leaves', nL);
+    V.text('#v2-depth', viewDepth(root, view));
+    V.text('#v2-tr', V.pct(tr, 1));
+    V.text('#v2-te', V.pct(te, 1));
+    var bestTe = Math.max.apply(null, C.pts.map(function (p) { return p.te; }));
+    var el = V.$('#v2-verdict'), msg, cls = '';
+    if (tr === 1) { msg = 'Every training point is right (100%), but test accuracy is only ' + V.pct(te, 1) + '. The tree has memorised the flipped labels.'; cls = 'bad'; }
+    else if (te >= bestTe - 0.005) { msg = 'Test accuracy ' + V.pct(te, 1) + ' is as good as any tree on this chart. With 15% of labels flipped, no model can expect more than about 85%.'; cls = 'good'; }
+    else if (nL <= 2) msg = 'Too small to capture the rule: both training and test accuracy are low (underfitting).';
+    else msg = 'Training ' + V.pct(tr, 1) + ', test ' + V.pct(te, 1) + '. The gap between them grows as the tree chases noise.';
+    if (s2.mode === 'alpha') msg += ' Cost: errors + ' + V.fmt(s2.a, 2) + ' × ' + nL + ' leaves = ' + V.fmt(Math.round((1 - tr) * 100) + s2.a * nL, 2) + '.';
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  function syncMode() { V.$('#v2-d').disabled = s2.mode !== 'depth'; V.$('#v2-a').disabled = s2.mode !== 'alpha'; }
+  var d2 = V.bindSlider('#v2-d', { out: '#v2-d-out', fmt: function (v) { return String(v); }, onInput: function (v) { s2.d = v; draw2(); } });
+  var a2 = V.bindSlider('#v2-a', { out: '#v2-a-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s2.a = v; draw2(); } });
+  function setDs(k) { s2.ds = k; V.$('#v2-d').max = CURVE[k].full; if (s2.d > CURVE[k].full) d2.set(CURVE[k].full, true), s2.d = CURVE[k].full; draw2(); }
+  var ds2 = V.bindRadios('v2-ds', setDs);
+  var m2 = V.bindRadios('v2-m', function (v) { s2.mode = v; syncMode(); draw2(); });
+  var TRY2 = { d2: ['rect', 'depth', 2, 1], full: ['rect', 'depth', 6, 1], prune: ['rect', 'alpha', 6, 1], xor: ['xor', 'alpha', 2, 1] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY2[b.getAttribute('data-try2')];
+      ds2.set(p[0], true); m2.set(p[1], true); s2.mode = p[1]; syncMode();
+      s2.ds = p[0]; V.$('#v2-d').max = CURVE[p[0]].full;
+      d2.set(p[2], true); s2.d = p[2]; a2.set(p[3], true); s2.a = p[3];
+      draw2();
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  syncMode();
+  setDs('rect');
+})();
+/* ================= GO DEEPER: tree-growing stepper and XOR picture ================= */
+(function () {
+  'use strict';
+  var D = [[5, 4, 1], [20, 2, 1], [25, 5, 1], [15, 9, 0], [35, 3, 0], [40, 1, 0]];
+  function gini(rows) { if (!rows.length) return 0; var p = rows.filter(function (r) { return r[2]; }).length / rows.length; return 2 * p * (1 - p); }
+  // weighted Gini of "runs < 30", computed here so the caption matches the text
+  var yes = D.filter(function (r) { return r[0] < 30; }), no = D.filter(function (r) { return r[0] >= 30; });
+  var wG = yes.length / D.length * gini(yes) + no.length / D.length * gini(no);
+
+  var P = V.plot(V.$('#ws1-svg'), { w: 320, h: 230, m: { t: 18, r: 12, b: 34, l: 32 }, x: [0, 45], y: [0, 10] });
+  V.axes(P.layer('axes', true), P.xs, P.ys, { xTicks: 5, yTicks: 5, xLabel: 'runs required', yLabel: 'wickets lost' });
+  var cand = P.layer('cand'), s1 = P.layer('s1'), s2 = P.layer('s2'), nw = P.layer('new', true);
+  [10, 17.5, 22.5, 30, 37.5].forEach(function (s) { V.svg('line', { x1: P.xs(s), x2: P.xs(s), y1: P.ys(0), y2: P.ys(10), 'class': 'curve thin dotted s-muted' }, cand); });
+  [1.5, 2.5, 3.5, 4.5, 7].forEach(function (s) { V.svg('line', { x1: P.xs(0), x2: P.xs(45), y1: P.ys(s), y2: P.ys(s), 'class': 'curve thin dotted s-muted' }, cand); });
+  V.svg('line', { x1: P.xs(30), x2: P.xs(30), y1: P.ys(0), y2: P.ys(10), 'class': 'curve s-accent' }, s1);
+  V.svg('line', { x1: P.xs(0), x2: P.xs(30), y1: P.ys(7), y2: P.ys(7), 'class': 'curve s-violet' }, s2);
+  D.forEach(function (r) { V.svg('circle', { cx: P.xs(r[0]), cy: P.ys(r[1]), r: 5, 'class': r[2] ? 'f-green' : 'f-red' }, P.layer('dots')); });
+  V.svg('circle', { cx: P.xs(12), cy: P.ys(3), r: 6, 'class': 'f-accent' }, nw);
+  V.svg('text', { x: P.xs(12) + 9, y: P.ys(3) + 4, 'class': 'lbl-sm', text: '(12, 3)' }, nw);
+  var CAP = ['3 Win, 3 Lose: Gini 0.5', '10 candidate thresholds (dotted)', 'runs < 30: Yes 3 W / 1 L, No 2 L', 'weighted Gini ' + V.fmt(wG, 2) + ', drop ' + V.fmt(0.5 - wG, 2), 'all ten scored: runs < 30 is lowest', 'information gain 0.459', 'tree done: three pure leaves', '(12, 3) → Win'];
+  V.stepper('#ws1', { onStep: function (i) {
+    V.attr(cand, { visibility: i === 1 || i === 4 ? null : 'hidden' });
+    V.attr(s1, { visibility: i >= 2 ? null : 'hidden' });
+    V.attr(s2, { visibility: i >= 6 ? null : 'hidden' });
+    V.attr(nw, { visibility: i >= 7 ? null : 'hidden' });
+    V.text('#ws1-cap', CAP[i]);
+  } });
+
+  /* ---- Example 2: regression tree staircase ---- */
+  var H2 = [[1, 38], [2, 35], [3, 40], [4, 55], [4, 58], [5, 60], [7, 72], [8, 78], [9, 75], [10, 88], [11, 85], [12, 90]];
+  function meanOf(a, b) { var r = H2.filter(function (p) { return p[0] >= a && p[0] < b; }); return V.mean(r.map(function (p) { return p[1]; })); }
+  var Q = V.plot(V.$('#ws2-svg'), { w: 320, h: 230, m: { t: 18, r: 12, b: 34, l: 36 }, x: [0, 13], y: [30, 95] });
+  V.axes(Q.layer('axes', true), Q.xs, Q.ys, { xTicks: 6, yTicks: 4, xLabel: 'study hours', yLabel: 'score' });
+  function steps(cuts, g) {
+    for (var k = 0; k < cuts.length - 1; k++) {
+      var m2 = meanOf(cuts[k], cuts[k + 1]);
+      V.svg('line', { x1: Q.xs(Math.max(cuts[k], 0)), x2: Q.xs(Math.min(cuts[k + 1], 13)), y1: Q.ys(m2), y2: Q.ys(m2), 'class': 'curve s-accent' }, g);
+    }
+  }
+  var L1 = Q.layer('l1'), L2 = Q.layer('l2'), L4 = Q.layer('l4'), nw2 = Q.layer('new', true);
+  steps([0, 99], L1); steps([0, 6, 99], L2); steps([0, 3.5, 6, 9.5, 99], L4);
+  H2.forEach(function (p) { V.svg('circle', { cx: Q.xs(p[0]), cy: Q.ys(p[1]), r: 4.5, 'class': 'f-blue' }, Q.layer('dots')); });
+  V.svg('circle', { cx: Q.xs(7), cy: Q.ys(meanOf(6, 9.5)), r: 6, 'class': 'f-red' }, nw2);
+  V.svg('text', { x: Q.xs(7) + 8, y: Q.ys(meanOf(6, 9.5)) - 8, 'class': 'lbl-sm', text: '7 h → ' + V.fmt(meanOf(6, 9.5), 0) }, nw2);
+  var CAP2 = ['one leaf: predict ' + V.fmt(meanOf(0, 99), 1) + ' for everyone', 'hours < 6: ' + V.fmt(meanOf(0, 6), 2) + ' | ' + V.fmt(meanOf(6, 99), 2), 'SSE 4297.0 → 896.67', 'four leaves: a staircase, SSE 56.0', 'every leaf has 3 students: stop', 'new student, 7 hours → 75'];
+  V.stepper('#ws2', { onStep: function (i) {
+    V.attr(L1, { visibility: i === 0 ? null : 'hidden' });
+    V.attr(L2, { visibility: i === 1 || i === 2 ? null : 'hidden' });
+    V.attr(L4, { visibility: i >= 3 ? null : 'hidden' });
+    V.attr(nw2, { visibility: i >= 5 ? null : 'hidden' });
+    V.text('#ws2-cap', CAP2[i]);
+  } });
+
+  /* ---- Mistake picture: XOR needs two cuts ---- */
+  var m = V.$('#mk1-svg');
+  V.attr(m, { viewBox: '0 0 420 160' });
+  var X = [[0, 0, 0], [0, 1, 1], [1, 0, 1], [1, 1, 0]];
+  [{ ox: 40, cuts: 1 }, { ox: 250, cuts: 2 }].forEach(function (c) {
+    var g = V.svg('g', { transform: 'translate(' + c.ox + ',15)' }, m);
+    V.svg('rect', { x: 0, y: 0, width: 130, height: 130, 'class': 'node' }, g);
+    V.svg('line', { x1: 65, x2: 65, y1: 0, y2: 130, 'class': 'curve s-accent' }, g);
+    if (c.cuts === 2) V.svg('line', { x1: 0, x2: 130, y1: 65, y2: 65, 'class': 'curve s-violet' }, g);
+    X.forEach(function (p) { V.svg('circle', { cx: 32 + p[0] * 66, cy: 98 - p[1] * 66, r: 8, 'class': p[2] ? 'f-red' : 'f-blue' }, g); });
+  });
+})();
+</script>
+</body>
+</html>

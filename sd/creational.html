@@ -1,0 +1,805 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Creational patterns · System design</title>
+<meta name="description" content="Singleton (thread-safe, and why to avoid it), Factory, Abstract Factory and Builder: when each one fits an LLD design, with runnable Python.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Creational patterns</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD foundations 3 of 7</p>
+  <h1>Creational patterns</h1>
+  <p class="big-idea">Creational patterns separate <em>deciding what to build</em> from <em>using it</em>, so callers depend on an interface and the choice of class lives in one place.</p>
+  <div class="hero-meta"><span>Concept question, ≈ 15 min</span><span>Level: mid to senior</span><span>Uses: <a href="solid.html">SOLID</a>, <a href="concurrency.html">concurrency</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">When would you use a Factory, an Abstract Factory or a Builder? And write me a thread-safe Singleton. Then tell me whether you'd actually use one.</p>
+    <p class="sd-q-meta">The Singleton half is a concurrency test in disguise; the last sentence is a design-judgement test.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Can you write a <strong>race-free lazy initialisation</strong> and explain why the naive one breaks?</li>
+      <li>Do you pick a creational pattern from a <strong>signal in the requirements</strong>: "one of several types", "a family that must match", "many optional parts"?</li>
+      <li>Do you know the <strong>costs</strong>: Singleton hides dependencies and hurts tests; Builder is often unnecessary in Python.</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Talk time per part, about 15 minutes">
+  <span class="sd-label"><span>Talk time</span><span>≈ 15 min</span></span>
+  <ol>
+    <li style="--m:2"><a href="#p-answer"><span class="tb-n">1</span><span class="tb-name">The answer</span><span class="tb-min">≈2</span></a></li>
+    <li style="--m:9"><a href="#p-how"><span class="tb-n">2</span><span class="tb-name">How each works</span><span class="tb-min">≈9</span></a></li>
+    <li style="--m:2"><a href="#p-use"><span class="tb-n">3</span><span class="tb-name">In a design</span><span class="tb-min">≈2</span></a></li>
+    <li style="--m:2"><a href="#p-compare"><span class="tb-n">4</span><span class="tb-name">Compare</span><span class="tb-min">≈2</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. THE ANSWER ===================== -->
+<section class="phase" id="p-answer" aria-labelledby="h-answer">
+  <div class="phase-head"><span class="phase-tag">1 · The answer</span><h2 id="h-answer">Four patterns, four signals</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>All four answer one question: who decides which concrete class gets built, and when? I pick by the signal in the requirement:</p>
+      <ul class="req">
+        <li><b>F</b> <strong>Factory</strong>: "create one of several types from input". A notification sender for "email" or "sms", a vehicle from a ticket type. Callers get an interface back and never name a class.</li>
+        <li><b>AF</b> <strong>Abstract Factory</strong>: "create a family of objects that must match". A blob store and a queue that are both in-memory for tests, or both cloud for production.</li>
+        <li><b>B</b> <strong>Builder</strong>: "many optional parts, validated together". A SQL query, an HTTP request, an order with add-ons. Built step by step, checked once, then immutable.</li>
+        <li><b>S</b> <strong>Singleton</strong>: "exactly one per process". A config or a connection pool. It's the one I avoid as a pattern and replace with "create one in <code>main</code> and pass it in".</li>
+      </ul>
+      <ul class="script">
+        <li>For a thread-safe Singleton I use double-checked locking: check without a lock, lock, check again, fully build the object, then publish it. In Python I'd rather use a module-level instance, which the import system already makes safe.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Each pattern is tied to a phrase you'll hear in an LLD prompt. That's how you'll recognise it at minute 15.</li>
+        <li><b>Draw now</b>Four rows: pattern, signal phrase, example. Leave space to sketch each structure.</li>
+        <li><b>Seniority signal</b>Answering the Singleton question and then questioning it.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. HOW IT WORKS ===================== -->
+<section class="phase" id="p-how" aria-labelledby="h-how">
+  <div class="phase-head"><span class="phase-tag">2 · How it works</span><h2 id="h-how">Each pattern: shape, code, trade-off</h2><span class="phase-time">≈ 9 min</span></div>
+
+  <figure class="sd-fig" data-stepper id="shapes" aria-labelledby="shapes-title">
+    <p class="sd-fig-title" id="shapes-title">The four creational patterns, one view each</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Creational pattern class diagrams, scrollable">
+      <svg class="sd-diagram" id="shapes-svg" viewBox="0 0 880 310" role="img" aria-label="Four views. Singleton: OrderService and PaymentService both call AppConfig and get the same instance, guarded by a class-level lock. Factory: NotificationService asks SenderFactory for a sender by kind and receives the Sender interface, implemented by EmailSender and SmsSender. Abstract Factory: ThumbnailService asks an InfraFactory, implemented by InMemoryInfra and LocalDiskInfra, to create a matching BlobStore and JobQueue. Builder: a client chains calls on QueryBuilder, whose build method validates and returns an immutable Query.">
+        <g id="v-single" data-only="1"></g>
+        <g id="v-factory" data-only="2"></g>
+        <g id="v-abstract" data-only="3"></g>
+        <g id="v-builder" data-only="4"></g>
+      </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Singleton"><b>Singleton.</b> Every caller gets the same AppConfig. The class holds the instance and a lock; the first caller builds it.</li>
+      <li data-title="Factory"><b>Factory.</b> The service asks for "a sender for sms" and gets back the Sender interface. Only the factory knows the concrete classes.</li>
+      <li data-title="Abstract Factory"><b>Abstract Factory.</b> One factory object creates every product in a family, so the blob store and the queue always match.</li>
+      <li data-title="Builder"><b>Builder.</b> Each call adds one part and returns the builder. <code>build()</code> checks the rules that span parts and returns an immutable product.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>→ uses</li><li>⇢ creates / depends</li><li>△ implements</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Singleton, and why the naive one breaks</h3>
+      <p>The naive version is <strong>check-then-create</strong>. Two threads both see <code>_instance is None</code>, both create one, and the second overwrites the first. Anyone who kept the first now has a different object. The demo below forces it with 32 threads behind a barrier, and gets duplicates.</p>
+      <p>The fix is <strong>double-checked locking</strong>. The first check has no lock, so after start-up the fast path is just an attribute read. Inside the lock I check again, because another thread may have won while I waited. And I <strong>fully build the object before publishing it</strong> to <code>_instance</code>, so no thread can see a half-built config.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>singleton.py · runnable: <code>python3 singleton.py</code></figcaption>
+        <pre><code>"""Singleton: the naive race, the thread-safe fix, and the Pythonic alternatives.
+
+Run:  python3 singleton.py
+"""
+import threading
+import time
+from functools import cache
+
+
+# ---------- BROKEN: check-then-create is not atomic ----------
+class NaiveConfig:
+    _instance = None
+
+    def __new__(cls):
+        if cls._instance is None:              # two threads can both see None...
+            time.sleep(0.001)                  # (widen the window to show the race)
+            cls._instance = super().__new__(cls)   # ...and both create one
+        return cls._instance
+
+
+# ---------- FIXED: double-checked locking ----------
+class AppConfig:
+    _instance: "AppConfig | None" = None
+    _lock = threading.Lock()
+
+    def __new__(cls) -&gt; "AppConfig":
+        if cls._instance is None:              # 1st check: no lock on the fast path
+            with cls._lock:
+                if cls._instance is None:      # 2nd check: another thread may have won
+                    inst = super().__new__(cls)
+                    inst._load()               # fully build BEFORE publishing
+                    cls._instance = inst
+        return cls._instance
+
+    def _load(self) -&gt; None:                   # in __new__, not __init__:
+        time.sleep(0.001)                      # __init__ would re-run on every AppConfig()
+        self.settings = {"region": "ap-south-1", "pool_size": 20}
+
+
+# ---------- PYTHONIC 1: a module-level instance (imports run once, under the import lock) ----------
+class _Registry:
+    def __init__(self) -&gt; None:
+        self.handlers: dict[str, str] = {}
+
+registry = _Registry()
+
+
+# ---------- PYTHONIC 2: a cached factory function (lazy; thread-safe as written here) ----------
+_pool_lock = threading.Lock()
+
+@cache
+def _make_pool() -&gt; dict:
+    return {"conns": 20}
+
+def get_pool() -&gt; dict:
+    with _pool_lock:                           # @cache alone may call _make_pool twice under a race
+        return _make_pool()
+
+
+def race(factory, n: int = 32) -&gt; int:
+    """Start n threads at the same instant; count distinct objects they got."""
+    barrier, seen, lock = threading.Barrier(n), [], threading.Lock()
+
+    def worker() -&gt; None:
+        barrier.wait()
+        obj = factory()
+        with lock:
+            seen.append(obj)       # keep a strong reference, so no id() can be reused
+
+    threads = [threading.Thread(target=worker) for _ in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return len({id(o) for o in seen})
+
+
+if __name__ == "__main__":
+    assert race(NaiveConfig) &gt; 1, "the naive version should create duplicates"
+    assert race(AppConfig) == 1
+    assert AppConfig() is AppConfig() and AppConfig().settings["pool_size"] == 20
+    assert race(get_pool) == 1
+    print("singleton: all checks passed")</code></pre>
+      </figure>
+      <p>Two Python traps I mention. First, put the set-up in <code>__new__</code> or behind the lock, because <code>__init__</code> runs again on every <code>AppConfig()</code> call and would reset state. Second, <code>functools.cache</code> on its own doesn't stop two racing threads from both running the function.</p>
+      <ul class="script">
+        <li>Check, lock, check again, build fully, then publish. In Python I'd use a module-level instance. And I'd avoid it: create one in main and pass it in.</li>
+      </ul>
+      <p class="stage">That's the whole 30-second answer. The Java detail below is for when they push.</p>
+      <p>In Java the same idiom needs the field to be <code>volatile</code>, otherwise reordering can publish a half-built object. The cleaner Java options are the holder-class idiom, where the JVM's class initialisation does the locking, or a one-element <code>enum</code>.</p>
+      <p>Then my honest answer: I rarely use it. A Singleton is a global variable with a nicer name. It hides dependencies, so I can't see from a constructor what a class needs. It also leaks state between tests, and it's one per <strong>process</strong>, not one per service: four gunicorn workers have four "singletons".</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 3 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Explaining why each check exists, and the publish-after-build rule, is what separates understanding from a memorised snippet.</li>
+        <li><b>Seniority signal</b>"One per process, not per cluster." If they need one per cluster, that's leader election or a lock in etcd or ZooKeeper.</li>
+        <li><b>Common mistake</b>Locking on every call. It works, but it adds a lock to a hot path for no reason.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Factory: simple factory and factory method</h3>
+      <p>A <strong>simple factory</strong> is one function that maps input to a class. I make it a registry, so adding a channel is one decorated class and the factory itself never changes, which keeps it open/closed. Unknown input fails loudly with a <code>ValueError</code>, never with a silent default.</p>
+      <p>The GoF <strong>Factory Method</strong> is different: a base class runs a fixed algorithm and calls an overridable <code>make_…()</code> method to get the object it needs. A subclass decides the product. It's Template Method applied to creation.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>factory.py · runnable: <code>python3 factory.py</code></figcaption>
+        <pre><code>"""Factory: callers ask for "a sender for this channel", never name a concrete class.
+
+Run:  python3 factory.py
+"""
+from abc import ABC, abstractmethod
+from enum import Enum
+from typing import Callable
+
+
+class ChannelType(Enum):
+    EMAIL = "email"
+    SMS = "sms"
+    PUSH = "push"
+
+
+class Sender(ABC):
+    @abstractmethod
+    def send(self, to: str, text: str) -&gt; str: ...
+
+
+# ---------- simple factory with a registry: adding a type = one decorated class ----------
+_REGISTRY: dict[ChannelType, Callable[[dict], Sender]] = {}
+
+
+def register(kind: ChannelType):
+    def deco(cls: type[Sender]) -&gt; type[Sender]:
+        _REGISTRY[kind] = cls.from_config
+        return cls
+    return deco
+
+
+@register(ChannelType.EMAIL)
+class EmailSender(Sender):
+    def __init__(self, from_addr: str) -&gt; None:
+        self.from_addr = from_addr
+
+    @classmethod
+    def from_config(cls, cfg: dict) -&gt; "EmailSender":
+        return cls(cfg.get("from", "no-reply@shop.example"))
+
+    def send(self, to: str, text: str) -&gt; str:
+        return f"email {self.from_addr} -&gt; {to}: {text}"
+
+
+@register(ChannelType.SMS)
+class SmsSender(Sender):
+    MAX = 160
+
+    @classmethod
+    def from_config(cls, cfg: dict) -&gt; "SmsSender":
+        return cls()
+
+    def send(self, to: str, text: str) -&gt; str:
+        return f"sms -&gt; {to}: {text[: self.MAX]}"
+
+
+def create_sender(kind: str | ChannelType, cfg: dict | None = None) -&gt; Sender:
+    kind = ChannelType(kind)                   # ValueError for unknown strings
+    try:
+        build = _REGISTRY[kind]
+    except KeyError:
+        raise ValueError(f"no sender registered for {kind.value}") from None
+    return build(cfg or {})
+
+
+# ---------- factory method: a subclass decides which product the base class uses ----------
+class Exporter(ABC):
+    def export(self, rows: list[dict]) -&gt; str:  # fixed algorithm
+        fmt = self.make_formatter()             # the factory method
+        return "\n".join(fmt(r) for r in rows)
+
+    @abstractmethod
+    def make_formatter(self) -&gt; Callable[[dict], str]: ...
+
+
+class CsvExporter(Exporter):
+    def make_formatter(self) -&gt; Callable[[dict], str]:
+        return lambda r: ",".join(str(v) for v in r.values())
+
+
+class KeyValueExporter(Exporter):
+    def make_formatter(self) -&gt; Callable[[dict], str]:
+        return lambda r: " ".join(f"{k}={v}" for k, v in r.items())
+
+
+if __name__ == "__main__":
+    assert create_sender("email").send("a@shop.example", "hi") == \
+        "email no-reply@shop.example -&gt; a@shop.example: hi"
+    assert create_sender(ChannelType.SMS).send("+1", "x" * 200).endswith("x" * 160)
+    for bad in ("push", "fax"):
+        try:
+            create_sender(bad)
+            raise AssertionError("expected ValueError")
+        except ValueError:
+            pass
+    rows = [{"id": 1, "sku": "KB"}, {"id": 2, "sku": "MS"}]
+    assert CsvExporter().export(rows) == "1,KB\n2,MS"
+    assert KeyValueExporter().export(rows[:1]) == "id=1 sku=KB"
+    print("factory: all checks passed")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>The registry answers the follow-up "how do I add a type without editing the factory?" before it's asked.</li>
+        <li><b>Seniority signal</b>Knowing that "factory" usually means a simple factory, and that Factory Method is the inheritance-based GoF pattern.</li>
+        <li><b>Common mistake</b>A factory that returns <code>None</code> for unknown input.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Abstract Factory: families that must match</h3>
+      <p>The thumbnail service needs a blob store and a job queue. If tests use an in-memory queue with a disk blob store, jobs reference files that aren't there. The bug is <strong>mixing families</strong>. An abstract factory has one create method per product, and each concrete factory builds a consistent set. The service receives one factory and never names a class.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>abstract_factory.py · runnable: <code>python3 abstract_factory.py</code></figcaption>
+        <pre><code>"""Abstract Factory: create a whole family of objects that must match.
+
+The app needs a blob store AND a queue. In tests both are in memory; on a dev box
+both live on disk. Mixing families (disk blobs + in-memory queue) is the bug this prevents.
+
+Run:  python3 abstract_factory.py
+"""
+import json
+import tempfile
+from abc import ABC, abstractmethod
+from collections import deque
+from pathlib import Path
+
+
+# ---------- the products ----------
+class BlobStore(ABC):
+    @abstractmethod
+    def put(self, key: str, data: bytes) -&gt; None: ...
+    @abstractmethod
+    def get(self, key: str) -&gt; bytes: ...
+
+
+class JobQueue(ABC):
+    @abstractmethod
+    def push(self, job: dict) -&gt; None: ...
+    @abstractmethod
+    def pop(self) -&gt; dict | None: ...
+
+
+# ---------- the factory interface: one create method per product ----------
+class InfraFactory(ABC):
+    @abstractmethod
+    def blob_store(self) -&gt; BlobStore: ...
+    @abstractmethod
+    def job_queue(self) -&gt; JobQueue: ...
+
+
+# ---------- family 1: in memory (unit tests) ----------
+class MemoryBlobStore(BlobStore):
+    def __init__(self) -&gt; None:
+        self._d: dict[str, bytes] = {}
+
+    def put(self, key: str, data: bytes) -&gt; None:
+        self._d[key] = data
+
+    def get(self, key: str) -&gt; bytes:
+        return self._d[key]
+
+
+class MemoryQueue(JobQueue):
+    def __init__(self) -&gt; None:
+        self._q: deque[dict] = deque()
+
+    def push(self, job: dict) -&gt; None:
+        self._q.append(job)
+
+    def pop(self) -&gt; dict | None:
+        return self._q.popleft() if self._q else None
+
+
+class InMemoryInfra(InfraFactory):
+    def blob_store(self) -&gt; BlobStore:
+        return MemoryBlobStore()
+
+    def job_queue(self) -&gt; JobQueue:
+        return MemoryQueue()
+
+
+# ---------- family 2: local disk (dev box); production would add S3 + SQS the same way ----------
+class DiskBlobStore(BlobStore):
+    def __init__(self, root: Path) -&gt; None:
+        self.root = root
+
+    def put(self, key: str, data: bytes) -&gt; None:
+        (self.root / key).write_bytes(data)
+
+    def get(self, key: str) -&gt; bytes:
+        return (self.root / key).read_bytes()
+
+
+class DiskQueue(JobQueue):
+    """Append-only JSON-lines file plus a read offset (single process only)."""
+
+    def __init__(self, path: Path) -&gt; None:
+        self.path, self.offset = path, 0
+        path.touch()
+
+    def push(self, job: dict) -&gt; None:
+        with self.path.open("a") as f:
+            f.write(json.dumps(job) + "\n")
+
+    def pop(self) -&gt; dict | None:
+        lines = self.path.read_text().splitlines()
+        if self.offset &gt;= len(lines):
+            return None
+        self.offset += 1
+        return json.loads(lines[self.offset - 1])
+
+
+class LocalDiskInfra(InfraFactory):
+    def __init__(self, root: Path) -&gt; None:
+        self.root = root
+
+    def blob_store(self) -&gt; BlobStore:
+        return DiskBlobStore(self.root)
+
+    def job_queue(self) -&gt; JobQueue:
+        return DiskQueue(self.root / "jobs.jsonl")
+
+
+# ---------- the client knows only the abstract types ----------
+class ThumbnailService:
+    def __init__(self, infra: InfraFactory) -&gt; None:
+        self.blobs, self.jobs = infra.blob_store(), infra.job_queue()
+
+    def upload(self, name: str, data: bytes) -&gt; None:
+        self.blobs.put(name, data)
+        self.jobs.push({"resize": name})
+
+    def work_one(self) -&gt; str | None:
+        job = self.jobs.pop()
+        if job is None:
+            return None
+        src = job["resize"]
+        self.blobs.put("thumb_" + src, self.blobs.get(src)[:4])   # pretend resize
+        return "thumb_" + src
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        for infra in (InMemoryInfra(), LocalDiskInfra(Path(tmp))):
+            svc = ThumbnailService(infra)
+            svc.upload("cat.png", b"\x89PNGdata")
+            assert svc.work_one() == "thumb_cat.png"
+            assert svc.blobs.get("thumb_cat.png") == b"\x89PNG"
+            assert svc.work_one() is None
+    print("abstract_factory: all checks passed")</code></pre>
+      </figure>
+      <p>Adding a production family, say S3 plus SQS, is one new factory and two products. Adding a new <strong>product</strong>, say a cache, touches every factory. That's the trade-off: it's easy to add families and hard to add products.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>"Families that must match" is the one-line test that separates it from a plain factory.</li>
+        <li><b>Seniority signal</b>Stating the asymmetry: new families are cheap, new products are expensive.</li>
+        <li><b>If short on time</b>Skip the code; draw step 3 and say the asymmetry.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Builder: step by step, validated once, immutable</h3>
+      <p>A builder earns its place when an object has many optional parts, when rules span several parts, or when it's assembled in stages. The query builder below adds one clause per call, binds values as parameters so nothing user-supplied is pasted into SQL, and checks in <code>build()</code> that a table was given. The product is a frozen dataclass, safe to share between threads.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>builder.py · runnable: <code>python3 builder.py</code></figcaption>
+        <pre><code>"""Builder: assemble a complex, validated, immutable object step by step.
+
+Run:  python3 builder.py
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+@dataclass(frozen=True)
+class Query:
+    """The product: immutable, so a built query can be shared between threads."""
+    sql: str
+    params: tuple
+
+
+class QueryBuilder:
+    def __init__(self) -&gt; None:
+        self._cols: list[str] = []
+        self._table: str | None = None
+        self._where: list[str] = []
+        self._params: list = []
+        self._order: list[str] = []
+        self._limit: int | None = None
+
+    def select(self, *cols: str) -&gt; QueryBuilder:
+        self._cols += [self._ident(c) for c in cols]
+        return self                          # fluent: each step returns the builder
+
+    def from_(self, table: str) -&gt; QueryBuilder:
+        self._table = self._ident(table)
+        return self
+
+    def where(self, column: str, op: str, value) -&gt; QueryBuilder:
+        if op not in {"=", "&lt;", "&gt;", "&lt;=", "&gt;=", "!="}:
+            raise ValueError(f"bad operator {op!r}")
+        self._where.append(f"{self._ident(column)} {op} ?")
+        self._params.append(value)           # values are bound, never pasted into SQL
+        return self
+
+    def order_by(self, column: str, desc: bool = False) -&gt; QueryBuilder:
+        self._order.append(self._ident(column) + (" DESC" if desc else ""))
+        return self
+
+    def limit(self, n: int) -&gt; QueryBuilder:
+        if n &lt;= 0:
+            raise ValueError("limit must be positive")
+        self._limit = n
+        return self
+
+    def build(self) -&gt; Query:                # all cross-field rules are checked once, here
+        if self._table is None:
+            raise ValueError("from_() is required")
+        sql = f"SELECT {', '.join(self._cols) or '*'} FROM {self._table}"
+        if self._where:
+            sql += " WHERE " + " AND ".join(self._where)
+        if self._order:
+            sql += " ORDER BY " + ", ".join(self._order)
+        if self._limit is not None:
+            sql += f" LIMIT {self._limit}"
+        return Query(sql, tuple(self._params))
+
+    @staticmethod
+    def _ident(name: str) -&gt; str:
+        if not _IDENT.match(name):
+            raise ValueError(f"bad identifier {name!r}")
+        return name
+
+
+# ---------- often enough in Python: keyword arguments + validation in __post_init__ ----------
+@dataclass(frozen=True)
+class HttpClientConfig:
+    base_url: str
+    timeout_s: float = 2.0
+    retries: int = 3
+    headers: dict[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -&gt; None:
+        if not self.base_url.startswith("https://"):
+            raise ValueError("https only")
+        if self.timeout_s &lt;= 0 or self.retries &lt; 0:
+            raise ValueError("bad timeout or retries")
+
+
+if __name__ == "__main__":
+    q = (QueryBuilder().select("id", "email").from_("users")
+         .where("age", "&gt;=", 18).where("country", "=", "IN")
+         .order_by("created_at", desc=True).limit(50).build())
+    assert q.sql == ("SELECT id, email FROM users WHERE age &gt;= ? AND country = ? "
+                     "ORDER BY created_at DESC LIMIT 50")
+    assert q.params == (18, "IN")
+    for bad in (lambda: QueryBuilder().select("id").build(),
+                lambda: QueryBuilder().from_("users; DROP TABLE users"),
+                lambda: QueryBuilder().from_("t").where("a", "LIKE", 1)):
+        try:
+            bad()
+            raise AssertionError("expected ValueError")
+        except ValueError:
+            pass
+    cfg = HttpClientConfig("https://api.shop.example", retries=5)
+    assert cfg.timeout_s == 2.0 and cfg.retries == 5
+    print("builder: all checks passed")</code></pre>
+      </figure>
+      <p>The second half of the file is what I'd use for a plain config object: Python's keyword arguments with defaults already solve the "telescoping constructor" problem that Builder solves in Java. Validation goes in <code>__post_init__</code>.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Showing the Pythonic alternative proves you choose patterns for the language, not from a Java textbook.</li>
+        <li><b>Also mention</b>Test-data builders (<code>an_order().with_items(3).paid().build()</code>) are the most common builders in real code.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. WHEN I'D USE IT ===================== -->
+<section class="phase" id="p-use" aria-labelledby="h-use">
+  <div class="phase-head"><span class="phase-tag">3 · When I'd use it in a design</span><h2 id="h-use">Where they appear in LLD questions</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul>
+        <li><strong>Parking lot</strong>: a factory turns the vehicle type on a ticket into a <code>Vehicle</code>, and spots are created per floor from a layout config. I don't add a Singleton <code>ParkingLot</code>; I pass one instance in.</li>
+        <li><strong>Notification system, payments</strong>: a registry factory maps a channel or payment-method name to a class. A new provider is one class plus one decorator line.</li>
+        <li><strong>Logger</strong>: <code>logging.getLogger(name)</code> is a registry of named instances, a "multiton" (one instance per key instead of one in total). That's the acceptable face of Singleton: stateless-ish, process-wide, and configured once at start-up.</li>
+        <li><strong>Infrastructure wiring</strong>: an abstract factory, or just a <code>build_app(env)</code> function, picks the in-memory family for tests and the real one in production.</li>
+        <li><strong>Orders, requests, queries</strong>: a builder when there are many optional parts and cross-field rules; keyword arguments otherwise.</li>
+      </ul>
+      <p>Two others I name if asked. <strong>Prototype</strong> clones a configured object (<code>copy.deepcopy</code>) when building from scratch is expensive. <strong>Object pool</strong> reuses costly objects such as database connections; it's what SQLAlchemy's pool or HikariCP does, with a cap and a timeout on checkout.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Mapping patterns to the LLD questions you'll get makes the knowledge usable under time pressure.</li>
+        <li><b>Seniority signal</b>Replacing Singleton with a "composition root": the one place, usually <code>main</code>, where every long-lived object is created once and injected.</li>
+        <li><b>Common mistake</b>A factory for a class with one implementation and no input to switch on.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. COMPARE ===================== -->
+<section class="phase" id="p-compare" aria-labelledby="h-compare">
+  <div class="phase-head"><span class="phase-tag">4 · Compare</span><h2 id="h-compare">Choosing between them</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <thead><tr><th scope="col">Pattern</th><th scope="col">Signal in the prompt</th><th scope="col">Python idiom</th><th scope="col">LLD example</th><th scope="col">Overkill when</th></tr></thead>
+      <tbody>
+        <tr class="pick"><th scope="row">Factory (simple)</th><td>"One of several types, chosen by input"</td><td>Dict registry + decorator; <code>@classmethod</code> constructors</td><td>Sender by channel, vehicle by type</td><td>Only one concrete class exists</td></tr>
+        <tr><th scope="row">Factory Method</th><td>"A base flow, subclasses choose a part"</td><td>Overridable <code>make_x()</code></td><td>Exporter makes its formatter</td><td>A parameter would do</td></tr>
+        <tr><th scope="row">Abstract Factory</th><td>"A family that must match"</td><td>An ABC with one method per product; or a wiring function</td><td>In-memory vs cloud infrastructure</td><td>Only one product</td></tr>
+        <tr><th scope="row">Builder</th><td>"Many optional parts", "assembled in steps"</td><td>Fluent methods returning <code>self</code>; frozen product</td><td>Query, HTTP request, test data</td><td>Keyword arguments cover it</td></tr>
+        <tr><th scope="row">Singleton</th><td>"Exactly one per process"</td><td>Module-level instance</td><td>Config, logger registry, pool</td><td><span class="mark bad">Almost always</span>: inject instead</td></tr>
+        <tr><th scope="row">Prototype</th><td>"Copy a configured template"</td><td><code>copy.deepcopy</code>, <code>dataclasses.replace</code></td><td>Board or document templates</td><td>Construction is cheap</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Thread-safe Singleton options</caption>
+      <thead><tr><th scope="col">Option</th><th scope="col">Lazy?</th><th scope="col">Thread-safe?</th><th scope="col">Note</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Naive check-then-create</th><td>Yes</td><td><span class="mark bad">No</span></td><td>Duplicates under a race</td></tr>
+        <tr><th scope="row">Lock on every call</th><td>Yes</td><td><span class="mark good">Yes</span></td><td>Lock on the hot path</td></tr>
+        <tr class="pick"><th scope="row">Double-checked locking</th><td>Yes</td><td><span class="mark good">Yes</span></td><td>Build fully, then publish; Java needs <code>volatile</code></td></tr>
+        <tr><th scope="row">Module-level instance</th><td>At import</td><td><span class="mark good">Yes</span></td><td>Simplest in Python; the import lock covers it</td></tr>
+        <tr><th scope="row">Java holder class / enum</th><td>Yes / no</td><td><span class="mark good">Yes</span></td><td>The JVM's class initialisation does the locking</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="beat">
+    <div class="say">
+      <p>The highlighted rows are my defaults: a registry factory for "one of several types", and double-checked locking only when a Singleton is forced on me.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul><li><b>Why say this</b>Stating your defaults turns a catalogue into a decision.</li><li><b>Seniority signal</b>"Overkill when" is the column most candidates can't fill in.</li></ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why is the second check inside the lock needed?</summary><div class="ans"><p>Two threads can both pass the first check before either takes the lock. The first creates the instance and leaves; the second then gets the lock, and without the second check it would create another one. The inner check makes the lock holder re-read the state it's about to change.</p></div></details>
+    <details><summary>Why does Java need volatile for double-checked locking?</summary><div class="ans"><p>Without it, the compiler or CPU may publish the reference before the constructor's writes are visible. Another thread passes the first check and sees a half-built object. <code>volatile</code> adds a happens-before edge between the write and later reads. In CPython the GIL hides this. On the free-threaded build (3.13t, officially supported since 3.14) it is still safe in CPython, because build-then-publish plus a single reference assignment is atomic there; don't rely on that in other runtimes. The build-then-publish rule keeps the code correct either way.</p></div></details>
+    <details><summary>How do you test code that uses a Singleton?</summary><div class="ans"><p>Badly, which is why I avoid it. You end up resetting <code>_instance</code> between tests or monkeypatching it, and tests can't run in parallel. If I inherit one, I wrap access behind a constructor parameter with the singleton as the default, so tests can pass a fake.</p></div></details>
+    <details><summary>Factory vs Strategy: aren't they the same?</summary><div class="ans"><p>No. A factory decides <strong>which object to create</strong>; a strategy is an object that <strong>does a job</strong> in a swappable way. They're often used together: a factory reads "surge" from config and returns a <code>SurgeFare</code> strategy.</p></div></details>
+    <details><summary>Builder vs a constructor with keyword arguments?</summary><div class="ans"><p>In Python, keyword arguments with defaults plus <code>__post_init__</code> cover most cases. I use a builder when the object is assembled over several steps, when the same steps can build different representations, or when the product must be immutable but construction needs mutable scratch state.</p></div></details>
+    <details><summary>Is a Python module a Singleton?</summary><div class="ans"><p>Effectively, yes. A module is executed once and cached in <code>sys.modules</code>, and the import lock stops two threads from running it twice. A module-level instance is therefore a thread-safe, eager singleton with no extra code. The same downsides apply: it's global state.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"I'll make the ParkingLot a Singleton since there's only one."</p><p class="yes">"There's one lot, so main creates one and passes it in; tests can create their own."</p></li>
+    <li><p class="no">"I'll lock the getInstance method."</p><p class="yes">"Double-checked locking: no lock after start-up, a second check inside the lock, build before publish."</p></li>
+    <li><p class="no">"I'll add a factory to create the vehicles."</p><p class="yes">"Ticket type to class is a registry factory, so a new vehicle type is one class and no edits."</p></li>
+    <li><p class="no">"I'll use the Builder pattern for the config."</p><p class="yes">"Keyword arguments and __post_init__ validation cover this config; a builder pays off for the query."</p></li>
+    <li><p class="no">"Abstract Factory is a factory of factories."</p><p class="yes">"Abstract Factory guarantees a matching family: in-memory store and queue for tests, cloud ones in production."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Creational patterns separate deciding which class to build from using it, so callers depend on interfaces.</li>
+      <li>Factory picks one type from input, best as a registry so new types need no edits; Factory Method lets a subclass pick.</li>
+      <li>Abstract Factory builds a family that must match; new families are cheap, new products touch every factory.</li>
+      <li>Builder assembles many optional parts, validates once in build and returns an immutable object; in Python, keyword arguments often suffice.</li>
+      <li>A thread-safe Singleton uses double-checked locking with build-then-publish, but I prefer one instance created in main and injected.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="oop-uml.html"><small>← Previous</small><span class="title">OOP and class diagrams</span></a>
+  <a class="next" href="structural.html"><small>Next →</small><span class="title">Structural patterns</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('shapes-svg');
+  function g(id) { return document.getElementById(id); }
+  function box(parent, o) { o.parent = parent; return SD.classBox(svg, o); }
+  function rel(a, b, o, parent) { o.parent = parent; return SD.relate(svg, a, b, o); }
+  function note(parent, x, y, t) { SD.svgEl('text', { 'class': 'sd-ann', x: x, y: y, text: t }, parent); }
+
+  // 1. Singleton
+  var p = g('v-single');
+  var cfg = box(p, { x: 290, y: 24, w: 300, name: 'AppConfig', stereo: '«singleton»', focal: true, fields: ['-_instance: AppConfig | None', '-_lock: Lock', '+settings: dict'], methods: ['+__new__() AppConfig'] });
+  var os = box(p, { x: 40, y: 216, w: 190, name: 'OrderService', fields: [] });
+  var ps = box(p, { x: 650, y: 216, w: 190, name: 'PaymentService', fields: [] });
+  var cy = cfg.y + cfg.h * 0.7;
+  rel(os, cfg, { kind: 'assoc', from: 'top', to: 'left', tt: 0.7, via: [[135, cy]], label: 'AppConfig()' }, p);
+  rel(ps, cfg, { kind: 'assoc', from: 'top', to: 'right', tt: 0.7, via: [[745, cy]], label: 'AppConfig()' }, p);
+  note(p, 290, 280, 'Both callers get the same object; only the first call takes the lock.');
+
+  // 2. Factory
+  p = g('v-factory');
+  var ns = box(p, { x: 30, y: 40, w: 200, name: 'NotificationService', fields: [] });
+  var fac = box(p, { x: 30, y: 170, w: 260, name: 'SenderFactory', stereo: '«registry»', fields: ['-_registry: dict[type, ctor]'], methods: ['+create_sender(kind, cfg) Sender'] });
+  var snd = box(p, { x: 500, y: 30, w: 300, name: 'Sender', kind: 'interface', methods: ['+send(to, text) str'] });
+  var es = box(p, { x: 480, y: 200, w: 150, name: 'EmailSender', fields: [] });
+  var ss = box(p, { x: 680, y: 200, w: 150, name: 'SmsSender', fields: [] });
+  rel(ns, fac, { kind: 'assoc', from: 'bottom', to: 'top', tt: (130 - 30) / 260, label: "create('sms')" }, p);
+  rel(ns, snd, { kind: 'assoc', from: 'right', to: 'left', tt: (58 - 30) / snd.h, label: 'send()' }, p);
+  rel(fac, snd, { kind: 'depend', from: 'right', ft: 0.5, to: 'left', tt: 0.8, elbow: 'h', label: 'returns' }, p);
+  rel(es, snd, { kind: 'implement', from: 'top', to: 'bottom', tt: (555 - 500) / 300 }, p);
+  rel(ss, snd, { kind: 'implement', from: 'top', to: 'bottom', tt: (755 - 500) / 300 }, p);
+
+  // 3. Abstract Factory
+  p = g('v-abstract');
+  var ts = box(p, { x: 20, y: 40, w: 200, name: 'ThumbnailService', fields: ['blobs: BlobStore', 'jobs: JobQueue'] });
+  var inf = box(p, { x: 300, y: 24, w: 250, name: 'InfraFactory', kind: 'interface', methods: ['+blob_store() BlobStore', '+job_queue() JobQueue'] });
+  var mi = box(p, { x: 290, y: 196, w: 120, name: 'InMemoryInfra', fields: [] });
+  var di = box(p, { x: 440, y: 196, w: 120, name: 'LocalDiskInfra', fields: [] });
+  var bs = box(p, { x: 640, y: 24, w: 210, name: 'BlobStore', kind: 'interface', methods: ['+put(key, data)', '+get(key) bytes'] });
+  var jq = box(p, { x: 640, y: 176, w: 210, name: 'JobQueue', kind: 'interface', methods: ['+push(job)', '+pop() dict'] });
+  rel(ts, inf, { kind: 'depend', from: 'right', ft: 0.5, to: 'left', tt: (ts.y + ts.h / 2 - inf.y) / inf.h, label: 'asks once' }, p);
+  rel(mi, inf, { kind: 'implement', from: 'top', to: 'bottom', tt: (350 - 300) / 250 }, p);
+  rel(di, inf, { kind: 'implement', from: 'top', to: 'bottom', tt: (500 - 300) / 250 }, p);
+  rel(inf, bs, { kind: 'depend', from: 'right', ft: 0.45, to: 'left', tt: 0.45, label: 'creates' }, p);
+  rel(inf, jq, { kind: 'depend', from: 'right', ft: 0.8, to: 'left', tt: 0.5, elbow: 'h', label: 'creates' }, p);
+  rel(ts, jq, { kind: 'assoc', from: 'bottom', to: 'bottom', via: [[120, 296], [745, 296]] }, p);
+  note(p, 290, 260, 'Memory* or Disk*: never mixed');
+
+  // 4. Builder
+  p = g('v-builder');
+  var cl = box(p, { x: 30, y: 110, w: 170, name: 'ReportJob', fields: [] });
+  var qb = box(p, { x: 290, y: 30, w: 290, name: 'QueryBuilder', focal: true, fields: ['-_table, -_cols, -_where', '-_params, -_order, -_limit'], methods: ['+select(*cols) QueryBuilder', '+from_(table) QueryBuilder', '+where(col, op, value) QueryBuilder', '+limit(n) QueryBuilder', '+build() Query'] });
+  var q = box(p, { x: 660, y: 120, w: 190, name: 'Query', stereo: '«frozen»', fields: ['sql: str', 'params: tuple'] });
+  rel(cl, qb, { kind: 'assoc', from: 'right', to: 'left', tt: (128 - 30) / qb.h, label: 'chained calls' }, p);
+  rel(qb, q, { kind: 'depend', from: 'right', ft: (161 - 30) / qb.h, to: 'left', tt: (161 - 120) / q.h, label: 'build()' }, p);
+  note(p, 290, 250, 'Rules that span parts are checked once, in build().');
+})();
+</script>
+</body>
+</html>

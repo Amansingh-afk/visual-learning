@@ -1,0 +1,672 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ride-hailing · System design</title>
+<meta name="description" content="Design a ride-hailing service, answered as you would say it in a 45-minute system design interview: driver location ingest, a geo-index with H3 cells, matching by ETA, atomic offers, the trip state machine and failure handling.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Ride-hailing</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · HLD question 11 of 16</p>
+  <h1>Design a ride-hailing service</h1>
+  <p class="big-idea">A firehose of <em>375,000 GPS pings a second</em> that only needs to be fresh, feeding a small, strict matching step that must <em>never give one driver to two riders</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: senior</span><span>Uses: <a href="proximity.html">geo-indexing</a>, <a href="sharding.html">sharding</a>, <a href="messaging.html">streams</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a ride-hailing app. Riders request a ride, nearby drivers get offers, one accepts, and both see each other on the map until the trip ends.</p>
+    <p class="sd-q-meta">A favourite because it mixes high-rate ephemeral data with a small, strongly consistent workflow.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Can you index moving points so "drivers near me" is fast, and do you know geohash, quadtrees and H3 well enough to pick one?</li>
+      <li>Do you separate ephemeral location data (in memory, lossy, overwritten) from the trip record (durable, transactional)?</li>
+      <li>Can you make dispatch correct under concurrency: one driver, one ride, and offers that time out?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before I draw anything, let me pin down the core flow and the numbers.</p>
+      <ul class="req">
+        <li><b>F1</b> Drivers go online and their app sends its location every few seconds.</li>
+        <li><b>F2</b> A rider sees nearby cars and a price with a pickup ETA, then requests a ride.</li>
+        <li><b>F3</b> The system offers the ride to a suitable driver; if they decline or time out, it tries the next.</li>
+        <li><b>F4</b> After a match, both see each other live on the map; the trip moves through arrived, started, completed.</li>
+        <li class="out"><b>—</b> Out of scope: payments in depth, ratings, pooled rides, scheduled rides, driver onboarding.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> Scale: <strong>20 million rides a day</strong>, <strong>1.5 million drivers online</strong> at peak.</li>
+        <li><b>N2</b> Matching: a driver offer within <strong>a few seconds</strong> of the request; the "nearby drivers" query in under <strong>100 ms</strong>.</li>
+        <li><b>N3</b> Correctness: <span class="hl">a driver is never assigned to two rides</span>, and a ride never gets two drivers.</li>
+        <li><b>N4</b> Location freshness of a few seconds is fine; losing an occasional ping is fine.</li>
+        <li><b>N5</b> Availability: a city keeps working when another region has problems. Rides are local, so I can partition by city.</li>
+      </ul>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+  <ul>
+    <li><b>Why say this</b>N3 vs N4 is the key contrast: strict for assignment, relaxed for location.</li>
+    <li><b>Draw now</b>Requirements; then two words on the board, "ephemeral" and "transactional".</li>
+    <li><b>Seniority signal</b>Noticing that rides are local, so the city is a natural shard and failure domain.</li>
+    <li><b>Common mistake</b>Spending minutes on payments and ratings. Park them as out of scope.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The location stream dominates; ride requests are surprisingly small.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Assumptions: ping every 4 s, ≈ 100 B per ping, 1 M drivers online on average and 1.5 M at peak. Peak = 3 × average for requests. Average trip 20 minutes. 200 M app sessions a day, 10 "nearby cars" refreshes each. ≈ 200 B per driver in the index.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Location updates, peak</td><td>1.5 M ÷ 4 s</td><td>375,000 /s (≈ 37.5 MB/s)</td></tr>
+            <tr><td>Location history</td><td>1 M × 86,400 ÷ 4 × 100 B</td><td>21.6 B pings ≈ 2.2 TB/day</td></tr>
+            <tr><td>Ride requests</td><td>20 M ÷ 86,400 s</td><td>≈ 230 /s, peak ≈ 700 /s</td></tr>
+            <tr><td>Trips in progress</td><td>20 M × 20 min ÷ 1,440 min</td><td>≈ 280,000, peak ≈ 830,000</td></tr>
+            <tr><td>"Nearby cars" reads</td><td>2 × 10<sup>9</sup> ÷ 86,400 s</td><td>≈ 23,000 /s, peak ≈ 70,000 /s</td></tr>
+            <tr class="total"><td>Live index size</td><td>1.5 M × 200 B</td><td>≈ 300 MB</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The whole live index is 300 MB: it fits in memory on one machine. So I shard it by city <strong>for locality and blast radius</strong>, not for size. The write rate, 375,000 updates a second, is the real load, and since each update overwrites the last one, it must not go to a disk-based database on the hot path. Ride requests at 700 a second are easy for a transactional store.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+  <ul>
+    <li><b>Why say this</b>300 MB and 375k/s together tell you: in-memory, overwrite-in-place, shard by city.</li>
+    <li><b>Draw now</b>The table. Circle 375k/s and 700/s; they get different storage.</li>
+    <li><b>Seniority signal</b>Saying why you shard something that fits in RAM.</li>
+    <li><b>Common mistake</b>Writing every GPS ping into Postgres or Cassandra as the live lookup.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The API contract</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The rider uses plain HTTPS. The driver app keeps <strong>one WebSocket</strong> open: location goes up, offers come down, which saves a TLS handshake every 4 seconds and lets us push an offer instantly.</p>
+<figure class="sd-code" data-lang="http">
+  <figcaption>Rider REST calls and the driver WebSocket messages</figcaption>
+  <pre><code>POST /v1/fare-estimates                             // rider: price + ETA before booking
+{ "pickup": { "lat": 12.9716, "lng": 77.5946 }, "dropoff": { "lat": 12.9352, "lng": 77.6245 }, "product": "standard" }
+HTTP/1.1 200 OK
+{ "estimate_id": "fe_31c", "fare": { "amount": 24500, "currency": "INR", "surge": 1.2 }, "pickup_eta_s": 240, "expires_in_s": 120 }
+
+POST /v1/rides                                      // rider: book with the quoted fare
+Idempotency-Key: 5d0a2c8e-1f7b-4e39-a6d2-7c9b0e4f1a33
+{ "estimate_id": "fe_31c", "payment_method_id": "pm_77" }
+HTTP/1.1 201 Created
+{ "ride_id": "r_9Qx", "status": "MATCHING" }
+
+// driver app: one WebSocket, both directions
+→ { "type": "location", "lat": 12.97161, "lng": 77.59472, "heading": 84, "speed_mps": 7.2, "ts": 1764300000123, "seq": 5521 }
+← { "type": "offer", "ride_id": "r_9Qx", "pickup": { … }, "expires_in_s": 15 }
+→ { "type": "offer_response", "ride_id": "r_9Qx", "accept": true }
+
+POST /v1/rides/r_9Qx/events                         // driver: ARRIVED, STARTED, COMPLETED
+{ "event": "STARTED", "expected_version": 4 }
+HTTP/1.1 409 Conflict                               // if the ride moved on (e.g. rider cancelled)</code></pre>
+</figure>
+      <p>Three details. Booking takes an <strong>idempotency key</strong>, so a retried tap doesn't book twice. The fare is <strong>quoted and locked</strong> by <code>estimate_id</code> for two minutes, so surge can't change under the rider. And trip events carry <code>expected_version</code>, so a stale "started" can't overwrite a cancel.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+  <ul>
+    <li><b>Why say this</b>WebSocket for the driver is the obvious-in-hindsight choice; say why (push offers, no handshake per ping).</li>
+    <li><b>Draw now</b>Rider: estimate, book. Driver: one socket with three message types.</li>
+    <li><b>Seniority signal</b>Quote locking and versioned state transitions.</li>
+    <li><b>Common mistake</b>Polling the server for offers every second from 1.5 M driver phones.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Schema and the choice of store</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Two different stores for two different kinds of data. <strong>Live driver state</strong> (position, status) is in memory, sharded by city: Redis, or our own in-memory service. <strong>Rides</strong> are the system of record: a relational store with transactions, sharded by city, such as Postgres with Citus or a distributed SQL database like CockroachDB or Spanner if we want multi-region writes.</p>
+<figure class="sd-code" data-lang="sql">
+  <figcaption>Rides table and a versioned state transition</figcaption>
+  <pre><code>CREATE TABLE rides (                    -- the system of record: strongly consistent, sharded by city
+  ride_id        VARCHAR(16) PRIMARY KEY,
+  city_id        INT         NOT NULL,
+  rider_id       BIGINT      NOT NULL,
+  driver_id      BIGINT,
+  status         VARCHAR(12) NOT NULL,  -- MATCHING | ACCEPTED | ARRIVED | IN_PROGRESS | COMPLETED | CANCELLED
+  version        INT         NOT NULL,  -- optimistic concurrency for state changes
+  pickup         POINT       NOT NULL,
+  dropoff        POINT       NOT NULL,
+  quoted_fare    INT         NOT NULL,  -- minor units; the price the rider agreed to
+  surge          NUMERIC(3,2) NOT NULL,
+  requested_at   TIMESTAMP   NOT NULL,
+  completed_at   TIMESTAMP
+);
+
+-- The durable guard for N3: at most one active ride per driver. Redis CAS is only a fast
+-- pre-filter; if Redis fails over and forgets OFFERED/ON_TRIP, this index still says no.
+CREATE UNIQUE INDEX one_active_ride_per_driver ON rides (driver_id)
+  WHERE status IN ('ACCEPTED', 'ARRIVED', 'IN_PROGRESS');
+
+-- Accept = assign the driver; a second active ride for the same driver violates the index.
+UPDATE rides
+   SET driver_id = 42, status = 'ACCEPTED', version = version + 1
+ WHERE ride_id = 'r_9Qx' AND status = 'MATCHING' AND version = 1;  -- unique violation or 0 rows = lost
+
+-- A state change is a conditional update: it only applies to the version the caller saw.
+UPDATE rides
+   SET status = 'IN_PROGRESS', version = version + 1
+ WHERE ride_id = 'r_9Qx' AND status = 'ARRIVED' AND version = 4;   -- 0 rows = 409
+
+-- Driver locations are NOT in this database: the live position lives in the geo index
+-- (overwritten every 4 s), and the history goes to Kafka -&gt; object storage for trip
+-- receipts, fraud checks and ETA model training.</code></pre>
+</figure>
+      <p>The ride is a <strong>state machine</strong>: MATCHING → ACCEPTED → ARRIVED → IN_PROGRESS → COMPLETED, with CANCELLED reachable from the first four. Every transition is a conditional update on <code>version</code>, so concurrent events from rider and driver resolve cleanly: one wins, the other gets a 409 and re-reads.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+  <ul>
+    <li><b>Why say this</b>Splitting "where is everyone" from "what happened" is the data model.</li>
+    <li><b>Draw now</b>The state machine as five bubbles with arrows.</li>
+    <li><b>Seniority signal</b>Conditional updates on a version column instead of distributed locks.</li>
+    <li><b>Common mistake</b>One table for driver location and trip state, updated 375,000 times a second.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>I'll draw the location path first, because the matching path reads from it.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Ride-hailing: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 456" role="img" aria-label="Rider and driver apps connect through an edge gateway. Driver GPS pings go to a location service, which overwrites positions in an in-memory geo index sharded by city and publishes every ping to Kafka. A ride request goes to the trip service, which stores the ride in the trip database and asks the dispatch service for a driver. Dispatch queries the geo index for nearby available drivers, ranks them with an ETA service on the road graph, and sends an offer to the chosen driver through the gateway. A stream processor reads the location stream for live trip tracking and surge pricing.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 72)"><rect width="112" height="52" rx="6"/><text class="sd-t" x="56" y="23">Rider app</text><text class="sd-ts" x="56" y="40">HTTPS</text></g>
+        <g class="sd-client" transform="translate(16 304)"><rect width="112" height="52" rx="6"/><text class="sd-t" x="56" y="23">Driver app</text><text class="sd-ts" x="56" y="40">one WebSocket</text></g>
+        <g class="sd-lb" transform="translate(168 188)"><rect width="112" height="56" rx="6"/><text class="sd-t" x="56" y="25">Edge gateway</text><text class="sd-ts" x="56" y="42">WS · auth · city</text></g>
+        <path class="sd-arrow" d="M128 98 H224 V188"/>
+        <path class="sd-arrow both" d="M128 330 H200 V244"/>
+        <text class="sd-elabel mid" x="176" y="90">request ride</text>
+        <g class="sd-num" transform="translate(236 150)"><circle r="9"/><text>1</text></g>
+      </g>
+      <g data-step="2">
+        <g class="sd-svc" transform="translate(336 296)"><rect width="144" height="52" rx="6"/><text class="sd-t" x="72" y="23">Location service</text><text class="sd-ts" x="72" y="40">375k pings/s</text></g>
+        <g class="sd-cache" transform="translate(552 296)"><rect width="144" height="52" rx="6"/><text class="sd-t" x="72" y="23">Geo index</text><text class="sd-ts" x="72" y="40">in memory · H3 cells</text></g>
+        <g class="sd-queue" transform="translate(552 392)"><rect width="144" height="44" rx="6"/><line x1="116" y1="8" x2="116" y2="36"/><line x1="126" y1="8" x2="126" y2="36"/><line x1="136" y1="8" x2="136" y2="36"/><text class="sd-t" x="56" y="20">Kafka</text><text class="sd-ts" x="56" y="35">driver.locations</text></g>
+        <path class="sd-arrow" d="M256 244 V322 H336"/>
+        <text class="sd-elabel start" x="264" y="290">GPS / 4 s</text>
+        <path class="sd-arrow" d="M480 322 H552"/>
+        <text class="sd-elabel mid" x="516" y="314">overwrite</text>
+        <path class="sd-arrow async" d="M408 348 V414 H552"/>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc" transform="translate(336 120)"><rect width="144" height="52" rx="6"/><text class="sd-t" x="72" y="23">Trip service</text><text class="sd-ts" x="72" y="40">state machine</text></g>
+        <g class="sd-store" transform="translate(344 4)"><path d="M0 10 V62 A64 10 0 0 0 128 62 V10"/><ellipse cx="64" cy="10" rx="64" ry="10"/><text class="sd-t" x="64" y="40">Trip DB</text><text class="sd-ts" x="64" y="56">SQL · by city</text></g>
+        <g class="sd-svc focal" transform="translate(552 120)"><rect width="144" height="52" rx="6"/><text class="sd-t" x="72" y="23">Dispatch</text><text class="sd-ts" x="72" y="40">match · offer</text></g>
+        <path class="sd-arrow" d="M280 204 H308 V146 H336"/>
+        <path class="sd-arrow" d="M408 120 V76"/>
+        <path class="sd-arrow focal" d="M480 146 H552"/>
+        <g class="sd-num" transform="translate(308 176)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(516 132)"><circle r="9"/><text>3</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-svc" transform="translate(744 120)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">ETA service</text><text class="sd-ts" x="60" y="40">road graph · traffic</text></g>
+        <path class="sd-arrow focal" d="M624 172 V296"/>
+        <text class="sd-elabel start" x="632" y="236">nearby, free</text>
+        <path class="sd-arrow" d="M696 146 H744"/>
+        <path class="sd-arrow focal" d="M576 172 V236 H280"/>
+        <text class="sd-elabel mid" x="428" y="230">offer, 15 s lease</text>
+        <g class="sd-num" transform="translate(612 260)"><circle r="9"/><text>4</text></g>
+        <g class="sd-num" transform="translate(720 132)"><circle r="9"/><text>5</text></g>
+        <g class="sd-num" transform="translate(340 236)"><circle r="9"/><text>6</text></g>
+      </g>
+      <g data-step="5">
+        <g class="sd-svc" transform="translate(744 392)"><rect width="120" height="44" rx="6"/><text class="sd-t" x="60" y="20">Stream jobs</text><text class="sd-ts" x="60" y="35">tracking · surge</text></g>
+        <path class="sd-arrow async" d="M696 414 H744"/>
+        <path class="sd-arrow async" d="M804 392 V172"/>
+        <text class="sd-elabel start" x="812" y="290">traffic</text>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Clients and edge"><b>Clients and edge.</b> Riders call HTTPS APIs; each driver holds one WebSocket. The gateway terminates TLS, authenticates, and routes by city, so a city's traffic lands on that city's cells.</li>
+      <li data-title="Location ingest"><b>Location ingest.</b> Every 4 seconds a ping goes to the location service, which overwrites the driver's entry in the in-memory geo index and appends the ping to Kafka for everything else. Nothing on this path touches a disk database.</li>
+      <li data-title="Ride request"><b>Ride request.</b> (1) The rider books. (2) The trip service writes the ride as <code>MATCHING</code> in the trip database. (3) It asks dispatch for a driver.</li>
+      <li data-title="Matching"><b>Matching.</b> (4) Dispatch reads free drivers from nearby cells. (5) It ranks them by road ETA, not straight-line distance. (6) It reserves the best driver with an atomic compare-and-set and pushes the offer over the driver's socket, with a 15-second lease.</li>
+      <li data-title="Streams"><b>Streams.</b> Stream jobs (Flink) read the location topic to push the driver's position to the matched rider, compute supply and demand per cell for surge pricing, and feed live speeds back to the ETA service.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / stream</li><li><i class="focal"></i>matching path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Walking the numbers through: 375,000 pings a second spread over, say, 40 location-service nodes is about 9,400 each, which is light for an in-memory write. Dispatch handles at most 700 requests a second, but each one does a geo query plus an ETA batch call for about 8 candidates, so the ETA service sees about 5,600 route calculations a second at peak. With contraction hierarchies on the road graph, each takes about a millisecond.</p>
+      <p class="stage">I point at the gateway.</p>
+      <p>The driver's socket lives on one gateway node, so to push an offer, dispatch has to find that node. I keep a <code>driver_id → gateway node</code> map in the geo index entry, refreshed with each ping.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+  <ul>
+    <li><b>Why say this</b>Showing the push path (which gateway holds the socket) is a detail most people skip.</li>
+    <li><b>Draw now</b>Location path along the bottom first, then the request path along the top. Number 1-6.</li>
+    <li><b>Seniority signal</b>Ranking by road ETA via a routing engine, and the socket-location map.</li>
+    <li><b>Common mistake</b>A single "Uber service" box that does everything.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The three hard parts: <strong>the geo-index</strong>, <strong>matching without double-booking</strong>, and <strong>sharding by city plus failure handling</strong>. I'll start with the index.</p>
+      <h3>Deep dive A: indexing moving drivers</h3>
+      <p>The query is "free drivers within about 2 km, closest first", against points that move every 4 seconds. Options:</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 25-26</span></p>
+  <ul>
+    <li><b>Why say this</b>Offering a menu of deep dives keeps you in charge of the time.</li>
+    <li><b>Seniority signal</b>Knowing the index must be cheap to update, not just cheap to query.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Geo-index options for points that move every few seconds. The accent row is the choice.</caption>
+      <thead><tr><th scope="col">Option</th><th scope="col">How</th><th scope="col">Update cost</th><th scope="col">Weak spot</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">SQL + lat/lng index</th><td>B-tree on lat, filter on lng</td><td><span class="mark bad">High</span>: index write per ping</td><td>A 2-D query on a 1-D index scans a whole latitude band</td></tr>
+        <tr><th scope="row">Geohash cells</th><td>Base-32 string prefix = square cell; query cell + 8 neighbours</td><td><span class="mark good">Low</span>: move between two sets</td><td>Cells distort with latitude; neighbour math at edges</td></tr>
+        <tr><th scope="row">Quadtree</th><td>Split a square into four when it gets crowded</td><td><span class="mark meh">Medium</span>: splits and merges as cars move</td><td>Rebalancing under constant movement</td></tr>
+        <tr class="pick"><th scope="row">H3 hexagons</th><td>Hierarchical hexagon grid; resolution 9 ≈ 0.1 km² per cell</td><td><span class="mark good">Low</span>: one integer cell id</td><td>Hexagons don't nest exactly; fine for this use</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <p>I'll take <strong>H3</strong>. Every hexagon has six neighbours at the same distance, so "k rings around me" is a clean, uniform search, and the same cell ids work for surge pricing per area. A driver's entry is keyed by cell; a ping either updates the position in place or moves the driver id between two cell sets. In Redis that's a set per cell plus a hash per driver, or I can use Redis's built-in <code>GEOADD</code>/<code>GEOSEARCH</code>, which is geohash on a sorted set.</p>
+      <p>The search is a <strong>ring expansion</strong>: look in my cell, then ring 1, then ring 2, until I have about 8 free, fresh candidates. Fresh means a ping in the last 30 seconds, so a phone that lost signal drops out on its own; I don't need a delete. The code below uses a square grid as a stand-in for H3, with the same ring logic.</p>
+<figure class="sd-code" data-lang="python" data-collapse="40">
+  <figcaption>dispatch.py · runnable: <code>python3 dispatch.py</code> (ring search, ETA ranking, and 60 concurrent requests with no double-booking)</figcaption>
+  <pre><code>"""Dispatch core: grid-cell driver index, ring search, ETA ranking, atomic offer with a lease."""
+from __future__ import annotations
+
+import math
+import random
+import threading
+from collections import defaultdict
+from dataclasses import dataclass
+from enum import Enum
+
+CELL_DEG = 0.005          # ≈ 550 m cells; production uses H3 hexagons (resolution 8-9)
+STALE_S = 30.0            # no GPS ping for 30 s: treat the driver as gone
+OFFER_S = 15.0            # a driver has 15 s to accept before the offer lapses
+DETOUR = 1.4              # road distance ≈ 1.4 × straight line in a city
+SPEED_KMH = 25.0
+
+
+class State(Enum):
+    AVAILABLE = "available"
+    OFFERED = "offered"
+    ON_TRIP = "on_trip"
+
+
+@dataclass
+class Driver:
+    driver_id: str
+    lat: float
+    lng: float
+    seen_at: float
+    state: State = State.AVAILABLE
+    offer_until: float = 0.0
+    offered_to: str | None = None
+
+
+def cell_of(lat: float, lng: float) -&gt; tuple[int, int]:
+    return math.floor(lat / CELL_DEG), math.floor(lng / CELL_DEG)
+
+
+def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -&gt; float:
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * 6371.0 * math.asin(math.sqrt(a))
+
+
+def eta_s(d: Driver, lat: float, lng: float) -&gt; float:
+    """Stand-in for the routing engine (road graph + live traffic)."""
+    return haversine_km(d.lat, d.lng, lat, lng) * DETOUR / SPEED_KMH * 3600
+
+
+class DriverIndex:
+    """One shard = one city or region. In production: Redis or an in-memory service per shard."""
+
+    def __init__(self) -&gt; None:
+        self.drivers: dict[str, Driver] = {}
+        self.cells: dict[tuple[int, int], set[str]] = defaultdict(set)
+        self._lock = threading.Lock()
+
+    def update(self, driver_id: str, lat: float, lng: float, now: float) -&gt; None:
+        with self._lock:
+            d = self.drivers.get(driver_id)
+            if d is None:
+                d = self.drivers[driver_id] = Driver(driver_id, lat, lng, now)
+            else:
+                old = cell_of(d.lat, d.lng)
+                if old != cell_of(lat, lng):
+                    self.cells[old].discard(driver_id)
+                d.lat, d.lng, d.seen_at = lat, lng, now
+            self.cells[cell_of(lat, lng)].add(driver_id)
+
+    def _free(self, d: Driver, now: float) -&gt; bool:
+        lapsed = d.state is State.OFFERED and d.offer_until &lt;= now
+        return now - d.seen_at &lt;= STALE_S and (d.state is State.AVAILABLE or lapsed)
+
+    def nearby(self, lat: float, lng: float, want: int, now: float, max_ring: int = 6) -&gt; list[Driver]:
+        """Search ring 0 (own cell), then ring 1 (8 neighbours), ... until we have enough."""
+        ci, cj = cell_of(lat, lng)
+        found: list[Driver] = []
+        with self._lock:
+            for r in range(max_ring + 1):
+                for i in range(ci - r, ci + r + 1):
+                    for j in range(cj - r, cj + r + 1):
+                        if max(abs(i - ci), abs(j - cj)) != r:
+                            continue                       # only the ring's border cells
+                        found += [self.drivers[x] for x in self.cells.get((i, j), ())
+                                  if self._free(self.drivers[x], now)]
+                if len(found) &gt;= want:
+                    break
+        return found
+
+    def try_offer(self, driver_id: str, rider_id: str, now: float) -&gt; bool:
+        """Compare-and-set AVAILABLE -&gt; OFFERED. Two riders can never hold the same driver."""
+        with self._lock:
+            d = self.drivers[driver_id]
+            if not self._free(d, now):
+                return False
+            d.state, d.offer_until, d.offered_to = State.OFFERED, now + OFFER_S, rider_id
+            return True
+
+    def respond(self, driver_id: str, rider_id: str, accepted: bool, now: float) -&gt; bool:
+        with self._lock:
+            d = self.drivers[driver_id]
+            if d.state is not State.OFFERED or d.offered_to != rider_id or d.offer_until &lt;= now:
+                return False                               # offer lapsed or was for someone else
+            d.state = State.ON_TRIP if accepted else State.AVAILABLE
+            d.offered_to = rider_id if accepted else None
+            return accepted
+
+
+class Dispatcher:
+    def __init__(self, index: DriverIndex) -&gt; None:
+        self.index = index
+
+    def match(self, rider_id: str, lat: float, lng: float, now: float, will_accept=lambda d: True) -&gt; str | None:
+        candidates = self.index.nearby(lat, lng, want=8, now=now)
+        for d in sorted(candidates, key=lambda d: eta_s(d, lat, lng))[:5]:
+            if not self.index.try_offer(d.driver_id, rider_id, now):
+                continue                                   # someone else got this driver first
+            if self.index.respond(d.driver_id, rider_id, will_accept(d), now):
+                return d.driver_id
+        return None
+
+
+if __name__ == "__main__":
+    rnd, idx, now = random.Random(1), DriverIndex(), 1000.0
+    city = (12.9716, 77.5946)
+    for k in range(300):
+        idx.update(f"d{k}", city[0] + rnd.uniform(-0.05, 0.05), city[1] + rnd.uniform(-0.05, 0.05), now)
+    idx.update("stale", city[0], city[1], now - 120)       # last ping 2 minutes ago
+
+    disp = Dispatcher(idx)
+    best = disp.match("r0", *city, now=now)
+    assert best is not None and best != "stale"
+    print("closest by ETA:", best, f"{eta_s(idx.drivers[best], *city):.0f} s away")
+
+    declined = disp.match("r1", *city, now=now, will_accept=lambda d: d.driver_id != "d0")
+    assert declined is not None
+
+    # 60 riders request at the same corner at once: no driver may be assigned twice.
+    got: list[str] = []
+    def ride(i: int) -&gt; None:
+        d = disp.match(f"x{i}", city[0] + 0.01, city[1] + 0.01, now)
+        if d:
+            got.append(d)
+    ts = [threading.Thread(target=ride, args=(i,)) for i in range(60)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert len(got) == len(set(got)), "a driver was double-booked"
+    print(f"ok: {len(got)} concurrent matches, all distinct drivers")</code></pre>
+</figure>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 26-31</span></p>
+  <ul>
+    <li><b>Why say this</b>Choosing from a compared list, then a concrete query (rings until 8 candidates) is the senior pattern.</li>
+    <li><b>Draw now</b>A hexagon with its six neighbours; shade the rings 0, 1, 2.</li>
+    <li><b>Seniority signal</b>Staleness by TTL instead of explicit deletes; cells reused for surge.</li>
+    <li><b>Common mistake</b>"Use a quadtree" with no word on how it's updated 375,000 times a second.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: matching without double-booking</h3>
+      <p>Two riders on the same street at the same moment will both see the same closest driver. N3 says only one can get him. I make the reservation an <strong>atomic compare-and-set</strong> on the driver's status: AVAILABLE becomes OFFERED only if it is still AVAILABLE. In Redis that's a small Lua script or <code>SET driver:42:lock rider_7 NX PX 15000</code>. The loser simply moves on to its next candidate.</p>
+      <ul>
+        <li><strong>Offer lease.</strong> OFFERED expires after 15 seconds. If the driver doesn't answer, the lease lapses, the driver is free again, and dispatch offers the next candidate. No cleanup job is needed.</li>
+        <li><strong>Accept is checked too.</strong> An accept only counts if the offer is still live and for this ride; then the trip service moves the ride to ACCEPTED with a versioned update. A late accept gets "offer expired".</li>
+        <li><strong>The durable guard lives in the trip DB.</strong> Redis is soft state: after a failover or a rebuild from pings it can forget that driver 42 is OFFERED or ON_TRIP. So the Redis compare-and-set is only a fast pre-filter. The real rule is a <strong>unique partial index on <code>rides(driver_id)</code> where status is ACCEPTED, ARRIVED or IN_PROGRESS</strong>: a second active ride for the same driver fails the insert. After a geo-index rebuild, I take each driver's busy or free status from the trip DB, not from pings.</li>
+        <li><strong>Greedy vs batched.</strong> Nearest-driver-first is greedy. At scale, real systems collect requests for a second or two and solve a small assignment problem per area, which cuts total pickup time. I'd start greedy and add batching in dense cities.</li>
+      </ul>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 31-35</span></p>
+  <ul>
+    <li><b>Why say this</b>The double-booking race is the correctness core of the question. Name it before you're asked.</li>
+    <li><b>Draw now</b>Two riders, one driver, a lock icon "CAS available → offered (15 s)".</li>
+    <li><b>Seniority signal</b>Leases that expire on their own; batched matching as the next step.</li>
+    <li><b>Common mistake</b>Locking with a database transaction across services, or no lock at all. Or trusting the Redis lock alone: it is not durable.</li>
+  </ul>
+</aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: sharding by city, and what fails</h3>
+      <p>Rides almost never cross cities, so the <strong>city (or a group of H3 cells) is the shard</strong>. Each city's geo index, dispatch and trip shard sit in one region, close to its users. A bad deploy or an outage then hits a few cities, not the world. Big cities split further by H3 parent cell, with a query near a border reading two shards.</p>
+      <p>If a geo-index node dies, I lose only <strong>soft state</strong>: within 4 seconds every driver pings again and the index rebuilds itself. Positions come from the pings; whether a driver is busy comes from the trip DB. I keep a replica anyway so matching doesn't pause, but there's no durability problem. The trip database is the opposite: it's replicated synchronously, because losing a completed trip means losing a payment.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+  <ul>
+    <li><b>Why say this</b>Soft state that rebuilds from the next ping is an elegant answer to "what if the index crashes?".</li>
+    <li><b>Seniority signal</b>Using the city as a blast-radius boundary, not only as a scale unit.</li>
+    <li><b>Common mistake</b>Treating the location index as precious and replicating it synchronously.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Failures, worst first.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Trip DB shard down</th><td>New rides in those cities can't be created</td><td>Synchronous replica and automatic failover; trips in progress continue on the apps and sync afterwards</td></tr>
+            <tr><th scope="row">Geo-index node lost</th><td>Drivers briefly invisible</td><td>Replica takes over; rebuilt from pings within 4-8 s anyway</td></tr>
+            <tr><th scope="row">Gateway node restarts</th><td>Its drivers' sockets drop</td><td>Apps reconnect with jitter; pending offers are re-sent from dispatch state</td></tr>
+            <tr><th scope="row">Event surge (concert ends)</th><td>Thousands of requests in one cell</td><td>Surge pricing reduces demand and pulls in drivers; batched matching; queue requests with an honest ETA</td></tr>
+            <tr><th scope="row">GPS noise or spoofing</th><td>Wrong positions, fraud</td><td>Snap to roads, reject impossible speeds, fraud checks on the location history</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The trade-offs I chose: <strong>freshness over durability</strong> for locations (lossy, in memory); <strong>strong consistency</strong> for assignment and trips, at the cost of a single writer per driver and per ride; <strong>ETA ranking</strong> over distance, which costs a routing call per candidate but avoids sending a driver across a river.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+  <ul>
+    <li><b>Why say this</b>Each failure is answered by the ephemeral / durable split you made at the start.</li>
+    <li><b>Seniority signal</b>The concert-ends case: a demand spike in one cell, handled by pricing as well as by engineering.</li>
+    <li><b>Common mistake</b>Only discussing server failures; forgetting GPS noise and fraud.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up: drivers send a ping every 4 seconds over a WebSocket; the location service overwrites their position in an in-memory H3 index sharded by city and streams the pings to Kafka. A ride request writes a versioned ride row, and dispatch searches rings of cells for free drivers, ranks them by road ETA, reserves one with an atomic compare-and-set and a 15-second lease, and pushes the offer. Location is lossy and rebuilds itself; trips are strongly consistent.</p>
+      <p>Next I'd add batched matching for dense areas, ETA prediction from historical speeds, and pooled rides, which turn matching into a routing problem.</p>
+    </div>
+<aside class="coach" aria-label="Coach note">
+  <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+  <ul>
+    <li><b>Why say this</b>One sentence per path (location, matching) plus the consistency split.</li>
+    <li><b>Common mistake</b>No summary; the interviewer remembers the last 2 minutes best.</li>
+  </ul>
+</aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How does the rider see the driver moving?</summary><div class="ans"><p>Once matched, the stream job subscribes the rider's session to that driver's pings and pushes them over the rider's socket, about every 4 seconds. The app interpolates between points and snaps them to the road, so the car moves smoothly even though updates are sparse.</p></div></details>
+    <details><summary>How would you compute surge pricing?</summary><div class="ans"><p>Every minute or so, a stream job counts open requests and free drivers per H3 cell at a coarse resolution, smooths over neighbouring cells and time, and maps the ratio to a multiplier with caps. The multiplier is attached to the fare quote and locked by the estimate id.</p></div></details>
+    <details><summary>Why not send location every second?</summary><div class="ans"><p>Battery and data on the driver's phone, and 4 times the write load: 1.5 million pings a second. Four seconds is enough for matching. During an active trip we can raise the rate, and the app can send more often when the car turns.</p></div></details>
+    <details><summary>How do you handle a driver near a shard border?</summary><div class="ans"><p>The ring search covers cells from both shards, so dispatch queries both and merges. Assignment still uses one compare-and-set on the driver's own entry, which lives in exactly one shard, so correctness doesn't depend on the border.</p></div></details>
+    <details><summary>What if the driver's phone goes offline mid-trip?</summary><div class="ans"><p>The trip stays IN_PROGRESS in the database. The app buffers pings locally and uploads them when it reconnects, so the route and fare can be computed after the fact. If it stays offline too long, support tooling and the rider's app location fill the gap.</p></div></details>
+    <details><summary>Can you use Redis GEO commands?</summary><div class="ans"><p>Yes: <code>GEOADD</code> and <code>GEOSEARCH</code> store points as geohash scores in a sorted set and do radius queries in O(log N + M). That works well for one city per key. I'd still keep driver status in a separate hash so the compare-and-set on availability is cheap.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We store driver locations in the database."</p><p class="yes">"Live positions are soft state: 300 MB in an in-memory H3 index per city, overwritten 375,000 times a second, with history streamed to Kafka."</p></li>
+    <li><p class="no">"We find the closest driver."</p><p class="yes">"We search rings of H3 cells for about 8 free, fresh drivers and rank them by road ETA from the routing engine."</p></li>
+    <li><p class="no">"We lock the driver while assigning."</p><p class="yes">"Reservation is a compare-and-set from AVAILABLE to OFFERED with a 15-second lease, so it frees itself if the driver ignores it."</p></li>
+    <li><p class="no">"It needs to be scalable globally."</p><p class="yes">"Rides are local, so the city is the shard and the failure domain; a bad region affects a few cities, not all."</p></li>
+    <li><p class="no">"If the location server dies we lose data."</p><p class="yes">"The index rebuilds itself from the next round of pings within 4 seconds; only the trip database needs synchronous replication."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>1.5 million drivers pinging every 4 seconds is 375,000 writes a second, but the live index is only about 300 MB.</li>
+      <li>Positions are soft state in an in-memory H3 cell index sharded by city; every ping also goes to Kafka for tracking, surge and history.</li>
+      <li>A ride request writes a versioned ride row; dispatch searches rings of cells for about 8 free drivers and ranks them by road ETA.</li>
+      <li>The chosen driver is reserved by a compare-and-set with a 15-second lease, so ignored offers free themselves; a unique index on active rides per driver in the trip DB is the durable guard.</li>
+      <li>Trips are strongly consistent and synchronously replicated; the location index can be lost and rebuilds from the next pings.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="file-sync.html"><small>← Previous</small><span class="title">Design cloud file storage and sync</span></a>
+  <a class="next" href="ticket-booking.html"><small>Next →</small><span class="title">Design a ticket booking system</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

@@ -1,0 +1,868 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vector database · System design</title>
+<meta name="description" content="Design a vector database for billion-scale similarity search, answered as you would say it in a 45-minute round: HNSW vs IVF-PQ, recall vs latency, sharding, filtering, upserts and deletes, memory vs disk.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+<style>
+.sd-spine{margin:1.6rem 0 .75rem;padding:14px 18px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--radius);background:var(--surface)}
+.sd-spine ol{margin:.5rem 0 .7rem;padding-left:1.5rem}
+.sd-spine li{margin:.25rem 0}
+.sd-spine .ph{font-size:.72rem;font-weight:600;color:var(--muted);margin-left:.35rem;white-space:nowrap}
+.sd-spine .depth-note{font-size:.9rem;color:var(--muted);margin:0}
+.sd-words{margin:.5rem 0 .6rem;padding:8px 12px;list-style:none;border:1px dashed var(--line-strong);border-radius:var(--radius-sm);font-size:.88rem;color:var(--ink-2)}
+.sd-words li{margin:.2rem 0}
+.sd-words b{color:var(--ink)}
+.sd-words-label{display:block;font-size:.72rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-top:.4rem}
+.depth-rule{display:flex;align-items:center;gap:12px;margin:1.25rem 0 1.5rem;font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.depth-rule::before,.depth-rule::after{content:"";flex:1;border-top:1px dashed var(--line-strong)}
+.nd{font-size:.72rem;font-weight:600;color:var(--gold);background:var(--gold-soft);border-radius:var(--radius-sm);padding:1px 6px}
+.depth-tag{font-size:.68rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border:1px solid var(--line-strong);border-radius:var(--radius-sm);padding:1px 6px;margin-left:.4rem;vertical-align:middle}
+.sd-push{list-style:none;padding:0;margin:0;display:grid;gap:12px}
+.sd-push li{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);padding:12px 16px}
+.sd-push .pq{font-weight:650;margin:0 0 .35rem}
+.sd-push .pa{margin:0;color:var(--ink-2)}
+svg .sd-dot>circle{fill:var(--surface);stroke:var(--line-strong);stroke-width:1.25}
+svg .sd-dot.focal>circle{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.5}
+</style>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Vector database</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · AI-era design 4 of 16</p>
+  <h1>Design a vector database / similarity search at billion scale</h1>
+  <p class="big-idea">Exact search reads 3 TB per query, so you approximate. The design is about <em>which index, how much memory, and how much recall you trade for each millisecond</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: senior</span><span>Uses: <a href="sharding.html">sharding</a>, <a href="replication.html">replication</a>, <a href="kv-store.html">key-value stores</a>, <a href="rag-system.html">RAG</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a vector database. Clients store a billion embeddings with metadata and ask for the 10 nearest neighbours of a query vector, often with a filter, in milliseconds. Vectors are added and deleted all the time.</p>
+    <p class="sd-q-meta">Asked at AI infrastructure and search teams. A storage-engine question with a geometry twist.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know the main index families (graph, inverted-file, quantization) and their memory, speed and recall costs?</li>
+      <li>Can you do the memory math and pick RAM, SSD or both from it?</li>
+      <li>Can you handle the database parts: sharding, filters, upserts and deletes on structures that hate change?</li>
+    </ul>
+  </div>
+</section>
+
+<section class="sd-sec" id="spine" aria-labelledby="h-spine">
+  <div class="sd-spine">
+    <span class="sd-label" id="h-spine">The spine: the 12 lines to actually say, in order</span>
+    <span class="sd-words-label">Words you need first</span>
+    <ul class="sd-words">
+      <li><b>ANN</b>: approximate nearest neighbour: an index that finds about 95% of the true top 10 in milliseconds, instead of scanning everything.</li>
+      <li><b>Recall@10</b>: the share of the true top 10 that the index returns.</li>
+      <li><b>HNSW</b>: a layered graph of neighbours. A query walks greedily toward closer nodes.</li>
+      <li><b>PQ / binary codes</b>: compress each vector into a few bytes (PQ) or 1 bit per dimension, then rescore the best candidates with fuller vectors.</li>
+    </ul>
+    <ol>
+      <li>Scope: a billion 768-dim vectors with metadata, top-10 queries with filters, and live upserts and deletes. <span class="ph">clarify</span></li>
+      <li>Targets: 10,000 queries a second, p99 under 50 ms, recall@10 of at least 0.95. <span class="ph">clarify</span></li>
+      <li>Raw float32 is 3 TB, so exact search reads 3 TB per query. So I use ANN: an index that finds about 95% of the true top 10 in milliseconds. <span class="ph">estimate</span></li>
+      <li>HNSW is a layered neighbour graph that a query walks greedily. Over int8 it needs about 1 TB of RAM per copy: 768 GB of vectors plus 256 GB of graph links. <span class="ph">estimate</span></li>
+      <li>I'll hash-shard into 20 shards of 50 million, about 51 GB each, with 3 replicas. <span class="ph">design</span></li>
+      <li>Writes go to a log first, then to a small growing segment; full segments are sealed and indexed in the background. <span class="ph">design</span></li>
+      <li>A query fans out to all 20 shards; each returns its top-k and the proxy merges them. <span class="ph">design</span></li>
+      <li>HNSW's ef parameter is the recall-versus-latency knob; I tune it to hit 0.95 on a held-out query set. <span class="ph">deep dive</span></li>
+      <li>IVF-PQ or DiskANN cut RAM about 10 times by keeping compressed codes in memory and full vectors on SSD. <span class="ph">deep dive</span></li>
+      <li>Filters go through a planner: very selective ones brute-force the matches, others filter during the graph search. <span class="ph">deep dive</span></li>
+      <li>Deletes are tombstones; compaction rebuilds a segment once enough of it is dead. <span class="ph">deep dive</span></li>
+      <li>Fan-out makes the slowest shard the latency, so I use hedged requests and keep shard p99 well under budget. <span class="ph">trade-offs</span></li>
+    </ol>
+    <p class="depth-note">Everything below the spine is depth. Say the spine first, then open the part the interviewer digs into.</p>
+  </div>
+</section>
+
+<p class="depth-rule">Depth below</p>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Let me pin down the workload. I'll assume clients bring their own embeddings; we don't run the model.</p>
+      <ul class="req">
+        <li><b>F1</b> Collections of vectors with an id and a small metadata payload (tenant, language, date).</li>
+        <li><b>F2</b> Query: top-k nearest by cosine or dot product, with optional metadata filters.</li>
+        <li><b>F3</b> Upsert and delete by id. Changes visible to queries within <strong>about 1 second</strong>.</li>
+        <li><b>F4</b> Many tenants; most are small, a few are huge.</li>
+        <li class="out"><b>—</b> Out of scope: generating embeddings, keyword search, joins.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> Largest collection: <strong>1 billion vectors of 768 dimensions</strong>.</li>
+        <li><b>N2</b> <strong>10,000 queries a second</strong>, <strong>p99 under 50 ms</strong> for k = 10.</li>
+        <li><b>N3</b> <span class="hl">Recall@10 of at least 0.95</span> against exact search.</li>
+        <li><b>N4</b> 5,000 upserts a second; an acknowledged write is never lost.</li>
+      </ul>
+      <p>Recall@10 means: of the true 10 nearest, how many did we return. 0.95 means about 9 or 10 of 10.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Recall is the third axis next to latency and cost. Putting a number on it is what makes the design testable.</li>
+        <li><b>Draw now</b>The triangle: recall, latency, memory. Every choice later moves along it.</li>
+        <li><b>Seniority signal</b>Asking about filters and update rate. Both break the simple answers.</li>
+        <li><b>Common mistake</b>Treating it as a key-value store with "cosine similarity". There's no key to look up.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Memory decides everything</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Memory math first, because it picks the index and the hardware.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>1 B vectors × 768 dims. HNSW with M = 32, so about 64 links of 4 bytes per vector on the bottom layer (upper layers add a few percent). PQ with 96 one-byte codes. Peak 10,000 queries/s. Rough planning numbers.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Raw vectors, float32</td><td>10<sup>9</sup> × 768 × 4 B</td><td>≈ 3.1 TB</td></tr>
+            <tr><td>Exact search, per query</td><td>read every vector</td><td>3 TB read, 1.5 TFLOP</td></tr>
+            <tr><td>Vectors, int8</td><td>10<sup>9</sup> × 768 × 1 B</td><td>768 GB</td></tr>
+            <tr><td>HNSW links</td><td>10<sup>9</sup> × 64 × 4 B</td><td>256 GB</td></tr>
+            <tr class="total"><td>HNSW + int8, one copy</td><td>768 + 256 GB</td><td>≈ 1 TB RAM</td></tr>
+            <tr><td>Per shard of 50 M</td><td>50 M × (768 + 256) B</td><td>≈ 51 GB</td></tr>
+            <tr><td>Shards × replicas</td><td>20 × 3</td><td>60 nodes</td></tr>
+            <tr><td>PQ codes instead</td><td>10<sup>9</sup> × 96 B</td><td>96 GB RAM (+ 3 TB on SSD for re-ranking)</td></tr>
+            <tr><td>Queries per shard replica</td><td>10,000 ÷ 3 (every query hits every shard)</td><td>≈ 3,300 /s</td></tr>
+            <tr><td>Writes per shard</td><td>5,000 ÷ 20</td><td>250 /s</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>So exact search is out: 3 TB per query. HNSW with int8 needs about 1 TB of RAM per copy. That's 20 shards of 51 GB, which fits normal memory-optimised nodes.</p>
+      <p>Compressed codes (PQ) cut RAM to about 100 GB. They cost recall, which we win back by re-ranking from SSD. That's the cost-saving option.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>"3 TB raw, 1 TB as HNSW-int8, 100 GB as PQ" is the table the whole interview hangs on.</li>
+        <li><b>Draw now</b>Three bars: 3 TB, 1 TB, 0.1 TB, labelled raw, HNSW-int8, PQ.</li>
+        <li><b>Seniority signal</b>Counting the graph links, not just the vectors. They're a quarter of the memory.</li>
+        <li><b>Common mistake</b>Forgetting that hash sharding means every query hits every shard, so shard QPS equals total QPS per replica set.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">Upsert, delete, query</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Three calls, batched. Callers can trade recall for speed per query.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>Vector API</figcaption>
+        <pre><code>PUT /v1/collections/docs
+{ "dim": 768, "metric": "cosine", "index": "hnsw", "m": 32, "quantization": "int8",
+  "payload_index": ["tenant", "lang"] }
+
+POST /v1/collections/docs/upsert
+{ "points": [ { "id": "c_19", "vector": [0.013, -0.2, ...], "payload": {"tenant": "t3", "lang": "en"} } ] }
+
+POST /v1/collections/docs/delete      { "ids": ["c_19"] }
+
+POST /v1/collections/docs/query
+{ "vector": [...], "k": 10, "filter": {"tenant": "t3"}, "ef": 128, "consistency": "eventual" }
+HTTP/1.1 200 OK
+{ "hits": [ {"id": "c_7", "score": 0.91, "payload": {...}}, ... ] }</code></pre>
+      </figure>
+      <p>The <code>consistency</code> option: "eventual" may miss writes from the last second. "strong" waits until the shard has applied the log up to the caller's last write.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>Exposing <code>ef</code> per query shows you know recall is tunable at query time, not only at build time.</li>
+        <li><b>Seniority signal</b>Declaring payload indexes up front: filters need their own index.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Segments: the storage unit</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Like an LSM tree, each shard is a set of <strong>segments</strong>. One small growing segment takes writes. Sealed segments are immutable and indexed.</p>
+      <p>At 1 million vectors a seal, a 50-million shard would have 50 small graphs, and searching 50 graphs costs far more than one big one. So compaction merges toward a few large segments per shard, and I track segments searched per query as a latency metric.</p>
+      <figure class="sd-code" data-lang="text">
+        <figcaption>Shard layout</figcaption>
+        <pre><code>shard 07/
+  wal/                      -- the log (Kafka or Pulsar topic, or a Raft log), source of truth
+  growing/                  -- in-memory, takes new writes; small HNSW that supports inserts
+  sealed/seg_0412/          -- immutable, about 1 M vectors each
+      vectors.int8          -- what the index searches
+      vectors.f32           -- full precision, on SSD / object storage, for re-ranking and rebuilds
+      hnsw.graph            -- neighbour lists per layer
+      payload/              -- columns + inverted index per filter field (tenant -&gt; bitmap)
+      deleted.bitmap        -- tombstones
+  meta (etcd)               -- schema, segment list, which node serves which segment</code></pre>
+      </figure>
+      <p>Sealed segment files live in object storage like S3. A query node that dies is replaced by another that loads the same files. Nodes hold no unique data.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>Immutable segments are how you get updates on top of indexes that are slow to change.</li>
+        <li><b>Seniority signal</b>Separating storage (log + object store) from compute (query nodes). That's how Milvus and similar systems scale.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>Writes and reads take different paths. <span class="hl">The log is the source of truth; query nodes are disposable caches of segments.</span></p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">Vector database: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 460" role="img" aria-label="Clients call a proxy. Upserts go to a write-ahead log, which data nodes consume into growing segments and seal into files in object storage. Index builders turn sealed segments into HNSW index files. Queries go from the proxy to query nodes, 20 shards with 3 replicas, which load segments from object storage and tail the log for new writes; each shard returns its top-k and the proxy merges them. Metadata about segments lives in etcd.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 200)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Client</text><text class="sd-ts" x="52" y="40">RAG · recs · search</text></g>
+        <g class="sd-lb" transform="translate(150 200)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">Proxy</text><text class="sd-ts" x="60" y="40">auth · route · merge</text></g>
+        <path class="sd-arrow" d="M120 226 H150"/>
+      </g>
+      <g data-step="2">
+        <g class="sd-queue" transform="translate(330 100)"><rect width="140" height="44" rx="6"/><line x1="112" y1="8" x2="112" y2="36"/><line x1="122" y1="8" x2="122" y2="36"/><line x1="132" y1="8" x2="132" y2="36"/><text class="sd-t" x="56" y="20">WAL</text><text class="sd-ts" x="56" y="35">Kafka · per shard</text></g>
+        <g class="sd-svc" transform="translate(530 96)"><rect width="150" height="52" rx="6"/><text class="sd-t" x="75" y="23">Data nodes</text><text class="sd-ts" x="75" y="40">growing → sealed</text></g>
+        <g class="sd-store" transform="translate(720 160)"><path d="M0 12 V80 A72 12 0 0 0 144 80 V12"/><ellipse cx="72" cy="12" rx="72" ry="12"/><text class="sd-t" x="72" y="46">Object store</text><text class="sd-ts" x="72" y="62">S3 · segment files</text></g>
+        <path class="sd-arrow" d="M270 214 H300 V122 H330"/>
+        <text class="sd-elabel start" x="306" y="172">upsert</text>
+        <path class="sd-arrow async" d="M470 122 H530"/>
+        <path class="sd-arrow async" d="M680 122 H792 V160"/>
+        <text class="sd-elabel mid" x="736" y="116">seal</text>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc" transform="translate(530 30)"><rect width="150" height="44" rx="6"/><text class="sd-t" x="75" y="19">Index builders</text><text class="sd-ts" x="75" y="34">HNSW · compaction</text></g>
+        <path class="sd-arrow async both" d="M680 52 H830 V160"/>
+        <text class="sd-elabel mid" x="756" y="46">read raw, write index</text>
+      </g>
+      <g data-step="4">
+        <g class="sd-svc focal" transform="translate(330 290)"><rect width="190" height="72" rx="6"/><text class="sd-t" x="95" y="26">Query nodes</text><text class="sd-ts" x="95" y="44">20 shards × 3 replicas</text><text class="sd-ts" x="95" y="59">segments in RAM</text></g>
+        <path class="sd-arrow focal" d="M270 238 H290 V316 H330"/>
+        <text class="sd-elabel start" x="216" y="290">fan-out ×20</text>
+        <path class="sd-arrow async" d="M792 264 V336 H520"/>
+        <text class="sd-elabel mid" x="660" y="330">load segments</text>
+        <path class="sd-arrow reply focal" d="M330 346 H68 V252"/>
+        <text class="sd-elabel mid" x="132" y="340">merged top-k</text>
+        <g class="sd-num" transform="translate(135 214)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(290 276)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(425 376)"><circle r="9"/><text>3</text></g>
+        <g class="sd-num" transform="translate(132 360)"><circle r="9"/><text>4</text></g>
+      </g>
+      <g data-step="5">
+        <path class="sd-arrow async" d="M420 144 V290"/>
+        <text class="sd-elabel start" x="426" y="220">tail new writes</text>
+        <g class="sd-store" transform="translate(150 380)"><path d="M0 10 V50 A60 10 0 0 0 120 50 V10"/><ellipse cx="60" cy="10" rx="60" ry="10"/><text class="sd-t" x="60" y="36">Metadata</text><text class="sd-ts" x="60" y="52">etcd · segment map</text></g>
+        <path class="sd-arrow async" d="M210 252 V380"/>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Entry"><b>Entry.</b> A stateless proxy checks auth, finds the collection's shards, and later merges results.</li>
+      <li data-title="Write path"><b>Write path.</b> Upserts are appended to a per-shard log, then acknowledged. Data nodes apply them to a growing segment and seal it at about 1 M vectors into object storage.</li>
+      <li data-title="Index build"><b>Index build.</b> Builders read sealed raw segments, build the HNSW graph, and write index files back. Compaction merges small segments and drops deleted rows.</li>
+      <li data-title="Query path"><b>Query path.</b> (1) The client sends a vector. (2) The proxy fans out to one replica of each of the 20 shards. (3) Each searches its segments and returns its top-k. (4) The proxy merges 20 lists into one top-k.</li>
+      <li data-title="Freshness + metadata"><b>Freshness and metadata.</b> Query nodes also tail the log, so new writes are searchable in about a second. etcd holds which node serves which segment.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async / reply</li><li><i class="focal"></i>hot path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Why hash sharding by id? Load and data spread evenly, and an upsert touches one shard. The cost is fan-out: every query visits all 20.</p>
+      <p>The other option is sharding by cluster, so a query only visits the few shards near it. That saves work but creates hot shards, and rebalancing means re-clustering. I'll take hash sharding.</p>
+      <p>One exception: small tenants. For those I route by tenant id to one shard, so their queries don't fan out at all.</p>
+      <p>Open-source systems that look like this: Milvus (log plus object storage, very close to this picture), Qdrant (Raft per shard, strong filtering), and pgvector when the data fits in one Postgres.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>The sharding choice is the main architectural trade-off. Say both options and pick one.</li>
+        <li><b>Draw now</b>Write path on top, query path below, object store on the right shared by both.</li>
+        <li><b>Seniority signal</b>Tenant-aware routing to avoid fan-out for the long tail of small collections.</li>
+        <li><b>Common mistake</b>Replicating by copying index files between nodes by hand. Rebuild from the log and object store instead.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">Index choice, filters, and updates</h2><span class="phase-time">min 25-38</span></div>
+
+  <div class="beat">
+    <div class="say">
+      <p>Three hard parts: <strong>which index</strong>, <strong>filtered search</strong>, and <strong>upserts and deletes</strong>. Which first? <span class="stage">No preference: start with the index.</span></p>
+      <h3>Deep dive A: HNSW vs IVF-PQ vs disk-based graphs <span class="depth-tag">depth</span></h3>
+      <p><strong>HNSW</strong> is a graph where each vector links to about 32 near neighbours. Upper layers are sparse, for long jumps. A query starts at the top, walks greedily toward the target, then does a wider search on the bottom layer.</p>
+      <p>The bottom-layer search keeps the <code>ef</code> best candidates found so far. Bigger <code>ef</code> means more recall and more distance computations. That's the knob.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-26</span></p>
+      <ul>
+        <li><b>Why say this</b>Explaining HNSW in three sentences, with the ef knob, is usually enough. Don't derive the theory.</li>
+        <li><b>Draw now</b>The layered picture below, with one query path.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="hnsw-title">
+    <p class="sd-fig-title" id="hnsw-title">HNSW: long jumps on sparse layers, a careful search at the bottom</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="HNSW diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 250" role="img" aria-label="Three layers. Layer 2 has 3 nodes, layer 1 has 6, layer 0 has all nodes. A query path starts at the entry node on layer 2, jumps toward the query, drops a layer, moves closer, drops to layer 0, and finishes with a beam search that keeps the ef best candidates.">
+      <g class="sd-zone" transform="translate(16 10)"><rect width="848" height="64" rx="8"/><text x="10" y="18">layer 2 · few nodes</text></g>
+      <g class="sd-zone" transform="translate(16 86)"><rect width="848" height="64" rx="8"/><text x="10" y="18">layer 1</text></g>
+      <g class="sd-zone" transform="translate(16 162)"><rect width="848" height="78" rx="8"/><text x="10" y="18">layer 0 · every vector</text></g>
+      <path class="sd-arrow muted nohead" d="M200 44 H460 M460 44 H700"/>
+      <path class="sd-arrow muted nohead" d="M200 120 H330 M330 120 H460 M460 120 H580 M580 120 H700 M700 120 H800"/>
+      <path class="sd-arrow muted nohead" d="M200 204 H260 M260 204 H330 M330 204 H400 M400 204 H460 M460 204 H520 M520 204 H580 M580 204 H640 M640 204 H700 M700 204 H760 M760 204 H800"/>
+      <g class="sd-dot"><circle cx="200" cy="44" r="7"/><circle cx="460" cy="44" r="7"/><circle cx="700" cy="44" r="7"/></g>
+      <g class="sd-dot"><circle cx="200" cy="120" r="7"/><circle cx="330" cy="120" r="7"/><circle cx="460" cy="120" r="7"/><circle cx="580" cy="120" r="7"/><circle cx="700" cy="120" r="7"/><circle cx="800" cy="120" r="7"/></g>
+      <g class="sd-dot"><circle cx="200" cy="204" r="6"/><circle cx="260" cy="204" r="6"/><circle cx="330" cy="204" r="6"/><circle cx="400" cy="204" r="6"/><circle cx="460" cy="204" r="6"/><circle cx="520" cy="204" r="6"/><circle cx="580" cy="204" r="6"/><circle cx="640" cy="204" r="6"/><circle cx="700" cy="204" r="6"/><circle cx="760" cy="204" r="6"/><circle cx="800" cy="204" r="6"/></g>
+      <path class="sd-arrow focal" d="M200 52 V60 H452"/>
+      <path class="sd-arrow focal" d="M468 52 V112"/>
+      <path class="sd-arrow focal" d="M468 128 V136 H572"/>
+      <path class="sd-arrow focal" d="M588 128 V196"/>
+      <g class="sd-dot focal"><circle cx="580" cy="204" r="7"/></g>
+      <text class="sd-ann" x="596" y="190">query lands here</text>
+      <text class="sd-ann" x="210" y="72">entry point</text>
+      <text class="sd-ann" x="230" y="232">beam search keeps the ef best: ef 64 → about 0.95-0.99 recall</text>
+    </svg>
+    </div>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Here's the bottom-layer search I'd write first. It is most of HNSW's query path.</p>
+      <p><strong>Say-it version first</strong> (in a 45-minute HLD round, describe this in 3 bullets; write it only if asked):</p>
+      <ul>
+        <li>Keep a frontier of nodes to visit, closest first, and a best list of size <code>ef</code>.</li>
+        <li>Pop the closest frontier node; stop when it is worse than the worst in the best list.</li>
+        <li>Otherwise push its unvisited neighbours into both; skip tombstoned ids in the output.</li>
+      </ul>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard version: <code>hnsw_search.py</code> · 23 lines, runnable</figcaption>
+        <pre><code>import heapq
+
+def dist(a, b):
+    return sum((x - y) ** 2 for x, y in zip(a, b))          # squared L2
+
+def search_layer(q, entry, graph, vecs, ef, deleted=frozenset()):
+    """Best-first search on one HNSW layer; graph[i] = neighbour ids. Returns up to ef hits."""
+    d0 = dist(q, vecs[entry])
+    seen, frontier, best = {entry}, [(d0, entry)], [(-d0, entry)]   # min-heap, max-heap
+    while frontier:
+        d, node = heapq.heappop(frontier)
+        if len(best) &gt;= ef and d &gt; -best[0][0]:
+            break                                           # nothing closer left to explore
+        for nb in graph[node]:
+            if nb not in seen:
+                seen.add(nb)
+                dn = dist(q, vecs[nb])
+                if len(best) &lt; ef or dn &lt; -best[0][0]:
+                    heapq.heappush(frontier, (dn, nb))
+                    heapq.heappush(best, (-dn, nb))
+                    if len(best) &gt; ef:
+                        heapq.heappop(best)
+    return sorted((-d, i) for d, i in best if i not in deleted)   # tombstones route, never returned</code></pre>
+      </figure>
+      <p>Now the comparison. These are per-shard behaviours on 50 million vectors, rough ranges from public benchmarks; measure on your data.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <caption>Index families for 1 B × 768 dims. RAM is for one copy of the whole collection.</caption>
+          <thead><tr><th scope="col">Index</th><th scope="col">RAM</th><th scope="col">Latency</th><th scope="col">Recall@10</th><th scope="col">Updates</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Flat (exact)</th><td>3 TB</td><td><span class="mark bad">Seconds</span></td><td>1.0</td><td>Trivial</td></tr>
+            <tr class="pick"><th scope="row">HNSW, int8 vectors</th><td>≈ 1 TB</td><td><span class="mark good">1-5 ms</span></td><td>0.95-0.99</td><td>Inserts fine; deletes need rebuilds</td></tr>
+            <tr><th scope="row">IVF-PQ + re-rank from SSD</th><td><span class="mark good">≈ 0.1 TB</span></td><td>5-20 ms</td><td>0.8-0.9 before, 0.95 after re-rank</td><td>Easy appends; retrain centroids on drift</td></tr>
+            <tr><th scope="row">Binary (1-bit) codes + rescore</th><td><span class="mark good">≈ 0.1 TB</span> (10<sup>9</sup> × 96 B) + int8 or float on SSD</td><td>2-10 ms</td><td>0.6-0.8 alone, 0.95 after oversampled rescore</td><td>Easy; no training. Works best on 768+ dims</td></tr>
+            <tr><th scope="row">DiskANN-style graph on NVMe</th><td><span class="mark good">≈ 0.1 TB</span> + 3 TB SSD</td><td>3-10 ms</td><td>0.95+</td><td>Batched updates</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>I'll take <strong>HNSW over int8</strong> for this collection. At 10,000 queries a second with a 50 ms p99, about 1 TB of RAM per copy is worth paying.</p>
+      <p>If the query rate were 100 a second, I'd pick <strong>IVF-PQ or a DiskANN-style index</strong>. They need about a tenth of the RAM. <span class="nd">only if you can explain it in 2 sentences</span></p>
+      <p>Two sentences for each, in case they ask. IVF splits space into clusters and only scans the nearest few, controlled by <code>nprobe</code>. PQ compresses each vector into 96 one-byte codes, so distances become table lookups.</p>
+      <p>The 2026 lever people ask about is <strong>binary quantization</strong>: 1 bit per dimension, 32 times smaller, 96 GB for the whole billion. I search the bits with fast Hamming distance, take about 4 to 10 times more candidates, and rescore them with int8 or float vectors from SSD. <span class="nd">only if you can explain it in 2 sentences</span> RaBitQ-style codes do the same with better error bounds.</p>
+      <details class="more">
+        <summary>Full runnable file: <code>vecdb.py</code> (254 lines): graph and IVF-PQ segments, tombstones, filters, scatter-gather</summary>
+        <figure class="sd-code" data-lang="python" data-collapse="60">
+          <figcaption>vecdb.py · runnable: <code>python3 vecdb.py</code> (2,400 random vectors, two shards, about 6 s in pure Python)</figcaption>
+          <pre><code>"""A tiny vector database, offline and stdlib only. Sealed segments use a graph index
+(HNSW's bottom layer) or IVF-PQ; a flat growing segment takes new writes. Tombstone deletes,
+upserts, a filter planner (pre-filter brute force vs filtered index search), exact re-ranking,
+and hash-sharded scatter-gather. Measures recall@10 against brute force."""
+from __future__ import annotations
+
+import heapq
+import random
+from dataclasses import dataclass, field
+
+Vec = list[float]
+
+
+WORK = [0]                                                  # distance computations, a latency proxy
+
+
+def l2(a: Vec, b: Vec) -&gt; float:
+    WORK[0] += 1
+    return sum((x - y) ** 2 for x, y in zip(a, b))
+
+
+def kmeans(data: list[Vec], k: int, iters: int, rng: random.Random) -&gt; list[Vec]:
+    cents = [list(v) for v in rng.sample(data, k)]
+    for _ in range(iters):
+        groups: list[list[Vec]] = [[] for _ in range(k)]
+        for v in data:
+            groups[min(range(k), key=lambda c: l2(v, cents[c]))].append(v)
+        for c, g in enumerate(groups):
+            if g:
+                cents[c] = [sum(col) / len(g) for col in zip(*g)]
+    return cents
+
+
+class PQ:
+    """Product quantization: split a D-dim vector into m sub-vectors, store each as the index
+    of its nearest of 16 sub-centroids (4 bits; real systems use 256 = 1 byte). A 768-dim
+    float32 vector (3,072 B) becomes m bytes, e.g. 96 B: a 32x saving."""
+
+    def __init__(self, data: list[Vec], m: int, rng: random.Random, ksub: int = 16) -&gt; None:
+        self.m, self.sub = m, len(data[0]) // m
+        self.books = [kmeans([v[i * self.sub:(i + 1) * self.sub] for v in data], ksub, 4, rng)
+                      for i in range(m)]
+
+    def encode(self, v: Vec) -&gt; bytes:
+        return bytes(min(range(len(book)), key=lambda c: l2(v[i * self.sub:(i + 1) * self.sub], book[c]))
+                     for i, book in enumerate(self.books))
+
+    def table(self, q: Vec) -&gt; list[list[float]]:
+        """Asymmetric distance: precompute q-part to every sub-centroid once per query."""
+        return [[l2(q[i * self.sub:(i + 1) * self.sub], c) for c in book] for i, book in enumerate(self.books)]
+
+    @staticmethod
+    def approx(table: list[list[float]], code: bytes) -&gt; float:
+        return sum(table[i][c] for i, c in enumerate(code))  # m lookups, no float maths on D dims
+
+
+def search_layer(q: Vec, entry: int, graph: dict[int, list[int]], vecs: dict[int, Vec], ef: int,
+                 deleted: frozenset | set = frozenset()) -&gt; list[tuple[float, int]]:
+    """Best-first beam search on one graph layer (the core of HNSW)."""
+    d0 = l2(q, vecs[entry])
+    seen, frontier, best = {entry}, [(d0, entry)], [(-d0, entry)]
+    while frontier:
+        d, node = heapq.heappop(frontier)
+        if len(best) &gt;= ef and d &gt; -best[0][0]:
+            break
+        for nb in graph[node]:
+            if nb not in seen:
+                seen.add(nb)
+                dn = l2(q, vecs[nb])
+                if len(best) &lt; ef or dn &lt; -best[0][0]:
+                    heapq.heappush(frontier, (dn, nb))
+                    heapq.heappush(best, (-dn, nb))
+                    if len(best) &gt; ef:
+                        heapq.heappop(best)
+    return sorted((-d, i) for d, i in best if i not in deleted)
+
+
+@dataclass
+class GraphSegment:
+    """One-layer HNSW-style graph. Real HNSW adds sparser layers on top for long jumps and
+    stores int8 or float16 vectors; the bottom-layer search below is the same."""
+    vecs: dict[int, Vec]
+    m: int = 12
+    graph: dict[int, list[int]] = field(default_factory=dict)
+    entry: int = -1
+    deleted: set[int] = field(default_factory=set)
+
+    @classmethod
+    def build(cls, rows: dict[int, Vec], ef_build: int = 32) -&gt; "GraphSegment":
+        seg = cls(dict(rows))
+        for vid, v in rows.items():
+            if seg.entry &lt; 0:
+                seg.graph[vid], seg.entry = [], vid
+                continue
+            near = search_layer(v, seg.entry, seg.graph, seg.vecs, ef_build)[:seg.m]
+            seg.graph[vid] = [i for _, i in near]
+            for _, i in near:                               # link both ways, prune to 2m
+                seg.graph[i].append(vid)
+                if len(seg.graph[i]) &gt; 2 * seg.m:
+                    seg.graph[i].sort(key=lambda j: l2(seg.vecs[i], seg.vecs[j]))
+                    del seg.graph[i][2 * seg.m:]
+        return seg
+
+    def search(self, q: Vec, k: int, ef: int, allow) -&gt; list[tuple[float, int]]:
+        hits = search_layer(q, self.entry, self.graph, self.vecs, ef, self.deleted)
+        return [(d, i) for d, i in hits if allow(i)][:k]
+
+
+@dataclass
+class IVFPQSegment:
+    """Immutable, built in the background: IVF lists of PQ codes. Deletes are a tombstone set."""
+    cents: list[Vec]
+    lists: list[list[tuple[int, bytes]]]
+    pq: PQ
+    deleted: set[int] = field(default_factory=set)
+
+    @classmethod
+    def build(cls, rows: dict[int, Vec], nlist: int, m: int, rng: random.Random) -&gt; "IVFPQSegment":
+        data = list(rows.values())
+        cents = kmeans(data, nlist, 6, rng)
+        pq = PQ(data, m, rng)
+        lists: list[list[tuple[int, bytes]]] = [[] for _ in range(nlist)]
+        for vid, v in rows.items():
+            lists[min(range(nlist), key=lambda c: l2(v, cents[c]))].append((vid, pq.encode(v)))
+        return cls(cents, lists, pq)
+
+    def search(self, q: Vec, k: int, nprobe: int, allow) -&gt; list[tuple[float, int]]:
+        table = self.pq.table(q)
+        near = heapq.nsmallest(nprobe, range(len(self.cents)), key=lambda c: l2(q, self.cents[c]))
+        return heapq.nsmallest(k, ((PQ.approx(table, code), vid) for c in near
+                                   for vid, code in self.lists[c]
+                                   if vid not in self.deleted and allow(vid)))
+
+
+@dataclass
+class Shard:
+    """One shard = WAL-backed growing segment (exact, flat) + sealed segments (graph or IVF-PQ).
+    Full vectors stay on 'disk' (a dict here) for exact re-ranking of the shortlist."""
+    index: str = "graph"                                    # "graph" (HNSW-style) or "ivfpq"
+    seal_at: int = 600
+    nlist: int = 16
+    m: int = 4
+    growing: dict[int, Vec] = field(default_factory=dict)
+    sealed: list = field(default_factory=list)
+    where: dict[int, object] = field(default_factory=dict)   # id -&gt; segment
+    full: dict[int, Vec] = field(default_factory=dict)
+    meta: dict[int, dict] = field(default_factory=dict)
+    rng: random.Random = field(default_factory=lambda: random.Random(1))
+
+    def upsert(self, vid: int, v: Vec, meta: dict) -&gt; None:
+        self.delete(vid)                                    # upsert = tombstone old + insert new
+        self.growing[vid], self.full[vid], self.meta[vid] = v, v, meta
+        self.where[vid] = None
+        if len(self.growing) &gt;= self.seal_at:
+            if self.index == "graph":
+                seg = GraphSegment.build(self.growing)
+            else:
+                seg = IVFPQSegment.build(self.growing, self.nlist, self.m, self.rng)
+            self.sealed.append(seg)
+            for i in self.growing:
+                self.where[i] = seg
+            self.growing = {}
+
+    def delete(self, vid: int) -&gt; None:
+        if vid not in self.where:
+            return
+        seg = self.where.pop(vid)
+        if seg is None:
+            self.growing.pop(vid, None)
+        else:
+            seg.deleted.add(vid)                            # compaction drops it later
+        self.full.pop(vid, None)
+        self.meta.pop(vid, None)
+
+    def search(self, q: Vec, k: int, effort: int, flt: dict | None) -&gt; list[tuple[float, int]]:
+        """effort = nprobe for IVF-PQ, ef for the graph: the recall vs latency knob."""
+        allow = (lambda i: all(self.meta[i].get(a) == b for a, b in flt.items())) if flt else (lambda i: True)
+        matching = [i for i in self.full if allow(i)] if flt else None
+        if matching is not None and len(matching) &lt;= 0.05 * max(1, len(self.full)):
+            return heapq.nsmallest(k, ((l2(q, self.full[i]), i) for i in matching))  # pre-filter
+        cands = [(l2(q, v), i) for i, v in self.growing.items() if allow(i)]
+        for seg in self.sealed:                             # filtered index search; over-fetch 4x
+            cands += [(l2(q, self.full[i]), i) for _, i in seg.search(q, 4 * k, effort, allow)]
+        return heapq.nsmallest(k, cands)                    # exact distances after re-rank
+
+
+@dataclass
+class Collection:
+    shards: list[Shard]
+
+    def upsert(self, vid: int, v: Vec, meta: dict) -&gt; None:
+        self.shards[hash(vid) % len(self.shards)].upsert(vid, v, meta)
+
+    def delete(self, vid: int) -&gt; None:
+        self.shards[hash(vid) % len(self.shards)].delete(vid)
+
+    def search(self, q: Vec, k: int = 10, effort: int = 4, flt: dict | None = None) -&gt; list[int]:
+        hits = [h for s in self.shards for h in s.search(q, k, effort, flt)]   # scatter-gather
+        return [vid for _, vid in heapq.nsmallest(k, hits)]
+
+    def exact(self, q: Vec, k: int = 10, flt: dict | None = None) -&gt; list[int]:
+        rows = [(l2(q, v), i) for s in self.shards for i, v in s.full.items()
+                if not flt or all(s.meta[i].get(a) == b for a, b in flt.items())]
+        return [i for _, i in heapq.nsmallest(k, rows)]
+
+
+def dataset(n: int, dim: int, rng: random.Random) -&gt; list[Vec]:
+    centers = [[rng.uniform(-10, 10) for _ in range(dim)] for _ in range(40)]
+    return [[x + rng.gauss(0, 5.0) for x in centers[i % 40]] for i in range(n)]
+
+
+if __name__ == "__main__":
+    rng = random.Random(7)
+    data = dataset(2_400, 16, rng)
+    queries = [[x + rng.gauss(0, 1.0) for x in data[rng.randrange(len(data))]] for _ in range(30)]
+    dbs = {}
+    for kind in ("graph", "ivfpq"):
+        db = dbs[kind] = Collection([Shard(index=kind), Shard(index=kind)])
+        for i, v in enumerate(data):
+            db.upsert(i, v, {"tenant": "t%d" % (i % 50), "lang": "en" if i % 2 else "de"})
+
+    def recall(db: Collection, effort: int, flt: dict | None = None) -&gt; float:
+        got = 0
+        for q in queries:
+            truth = set(db.exact(q, 10, flt))
+            got += len(set(db.search(q, 10, effort, flt)) &amp; truth)
+        return got / (10 * len(queries))
+
+    def work(db: Collection, effort: int) -&gt; int:
+        WORK[0] = 0
+        for q in queries:
+            db.search(q, 10, effort)
+        return WORK[0] // len(queries)
+
+    g = [(round(recall(dbs["graph"], ef), 2), work(dbs["graph"], ef)) for ef in (10, 20, 80)]
+    p = [round(recall(dbs["ivfpq"], n), 2) for n in (1, 4, 16)]
+    print("graph ef=10/20/80    recall@10:", [r for r, _ in g], " distances/query:", [w for _, w in g])
+    print("ivfpq nprobe=1/4/16  recall@10:", p, " (brute force: %d distances/query)" % len(data))
+    assert g[0][0] &lt;= g[2][0] and g[2][0] &gt;= 0.9 and g[0][1] &lt; g[2][1]   # recall costs work
+    assert p[0] &lt; p[1] &lt;= p[2] and p[2] &gt;= 0.9
+
+    db = dbs["graph"]
+    rt = recall(db, 80, {"tenant": "t3"})                     # 2% selective: pre-filter brute force
+    rl = recall(db, 80, {"lang": "en"})                       # 50% selective: filtered index search
+    print(f"filtered recall@10  tenant (2%): {rt:.2f}  lang (50%): {rl:.2f}")
+    assert rt == 1.0 and rl &gt;= 0.6
+
+    q = data[5]
+    assert db.search(q, 1, 80)[0] == 5
+    db.delete(5)                                             # tombstone in a sealed segment
+    assert 5 not in db.search(q, 10, 80)
+    db.upsert(5, [x + 50 for x in q], {"tenant": "t5", "lang": "en"})   # re-insert, moved far away
+    assert db.search([x + 50 for x in q], 1, 80)[0] == 5
+    print("ok: graph + IVF-PQ segments, tombstones, upsert, filter planner, scatter-gather")</code></pre>
+        </figure>
+      </details>
+      <p>On its toy data the file prints the knob at work: the graph reaches recall 0.99 at <code>ef</code> 10 with 548 distance computations, and 1.0 at <code>ef</code> 80 with 1,634, against 2,400 for brute force. IVF-PQ goes from 0.82 at <code>nprobe</code> 1 to 0.94 at 16; the last few points are PQ error that more re-ranking fixes.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 26-31</span></p>
+      <ul>
+        <li><b>Why say this</b>Picking one index from the numbers, and saying when you'd switch, is the senior answer.</li>
+        <li><b>If short on time</b>Skip the code. Say: "HNSW in RAM for this QPS; IVF-PQ or DiskANN on SSD if cost matters more than latency".</li>
+        <li><b>Common mistake</b>Saying "HNSW is best" with no memory number. At 1 B vectors memory is the bill.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: filtered search <span class="depth-tag">depth</span></h3>
+      <p>Filters are where simple designs break. Take "tenant = t3", which matches 0.1% of vectors.</p>
+      <p><strong>Post-filtering</strong> searches first, then drops non-matching hits. With 0.1% selectivity, the top 100 likely has zero matches. It fails.</p>
+      <p><strong>Pre-filtering</strong> computes the matching ids from a payload index, then brute-forces only those. 0.1% of 50 million is 50,000 vectors: a few milliseconds. Great when the filter is selective.</p>
+      <p><strong>Filtered graph search</strong> walks HNSW as usual but only accepts matching nodes as results. Great when the filter matches a lot. When it matches little, the walk wanders, so systems add extra links, as in ACORN. <span class="nd">only if you can explain it in 2 sentences</span></p>
+      <p>So a <strong>planner</strong> estimates selectivity from the payload index. Below about 1 to 5%, pre-filter and brute force; above, filtered graph search. My full file does exactly this switch.</p>
+      <p>For multi-tenant data, the best filter is routing. A big tenant gets its own segments or shards, so "tenant = t3" becomes "search only t3's segments".</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 31-35</span></p>
+      <ul>
+        <li><b>Why say this</b>The selectivity planner is the answer interviewers look for. Name all three strategies and when each wins.</li>
+        <li><b>Draw now</b>A line from 0% to 100% selectivity: "brute force the matches" on the left, "filtered HNSW" on the right.</li>
+        <li><b>Seniority signal</b>Turning tenant filters into routing, so they cost nothing.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: upserts, deletes and freshness <span class="depth-tag">depth</span></h3>
+      <p>Graph indexes don't like change, so I don't change them. New writes go to the log, then to a small <strong>growing segment</strong> with its own small HNSW that accepts inserts.</p>
+      <p>At about 1 million vectors the segment is sealed. A builder makes its full index in the background, and query nodes swap it in. At 250 writes a second per shard, that's a seal about every hour.</p>
+      <p>An <strong>upsert</strong> is a delete plus an insert. A <strong>delete</strong> sets a bit in the segment's tombstone bitmap. The graph keeps the node, because removing it would cut paths. Searches walk through it but never return it.</p>
+      <p>When a segment is about 20% deleted, <strong>compaction</strong> rebuilds it without the dead rows, and merges small segments. That bounds wasted memory and keeps recall up.</p>
+      <p>Durability comes from the log: a write is acknowledged once it's in Kafka with 3 replicas. Everything else can be rebuilt from the log and the object store.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+      <ul>
+        <li><b>Why say this</b>"Immutable segments + tombstones + compaction" shows you can reuse storage-engine ideas on a new index.</li>
+        <li><b>Seniority signal</b>Explaining why deleted graph nodes stay as stepping stones.</li>
+        <li><b>Common mistake</b>Rebuilding the whole billion-vector index on a schedule. Segments make rebuilds small.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">What breaks, and what I chose</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">One slow shard</th><td>Every query waits for it: with 20 shards, 18% of queries hit some shard's p99</td><td>Hedged requests to a second replica after the shard's p95; budget shard p99 at about 20 ms</td></tr>
+            <tr><th scope="row">Query node dies</th><td>A third of that shard's capacity gone</td><td>Other replicas serve; a new node loads segments from object storage in minutes</td></tr>
+            <tr><th scope="row">Recall drifts down</th><td>Quietly worse results, no errors</td><td>Nightly job compares sampled queries with exact search; alert under 0.95</td></tr>
+            <tr><th scope="row">Embedding model changes</th><td>Old and new vectors are not comparable</td><td>A new collection, dual-write, backfill, switch an alias; never mix models in one index</td></tr>
+            <tr><th scope="row">Index build falls behind</th><td>Growing segments get big; queries slow</td><td>Autoscale builders; cap growing segment size and push back on writes</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Choices on purpose: <strong>RAM over SSD</strong> for this query rate. <strong>Hash sharding over cluster sharding</strong>, paying for fan-out to avoid hot shards. <strong>Eventual consistency by default</strong>, with a strong option that waits for the log.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>The tail-at-scale number (18%) makes fan-out cost concrete.</li>
+        <li><b>Seniority signal</b>Monitoring recall itself, because a vector index fails silently.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and next steps</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up. A billion vectors as HNSW over int8 is about 1 TB per copy, in 20 hash shards with 3 replicas. Writes go through a log into growing segments, sealed and indexed in the background, with tombstones and compaction.</p>
+      <p>Queries fan out, merge top-k, and use a selectivity planner for filters. Next I'd add a cheaper SSD tier with DiskANN for cold collections, and GPU-built indexes to speed up rebuilds.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>The memory number and the segment idea are what they'll remember.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== PUSHBACK ===================== -->
+<section class="sd-sec" id="push-back" aria-labelledby="h-push">
+  <div class="sd-sec-head"><span class="sd-label">Hold your ground</span><h2 id="h-push">They push back</h2><p>Three challenges to the main choices, each with a two-sentence reply.</p></div>
+  <ul class="sd-push">
+    <li><p class="pq">"Why not just use pgvector in Postgres?"</p><p class="pa">For up to tens of millions of vectors with modest traffic, I would: one system, real transactions, SQL filters. At a billion vectors and 10,000 queries a second I need a terabyte of index spread over 20 shards, which Postgres doesn't shard or fan out for me.</p></li>
+    <li><p class="pq">"Why not just shard by cluster, so each query only hits a few shards?"</p><p class="pa">Real query traffic is skewed, so a few clusters would become hot shards, and re-clustering means moving data. Hash sharding costs fan-out, which I contain with hedged requests and per-shard latency budgets.</p></li>
+    <li><p class="pq">"Why not just use IVF-PQ everywhere? It's ten times cheaper."</p><p class="pa">At this query rate, the re-ranking reads from SSD and the lower base recall make the 50 ms p99 and 0.95 recall harder to hold. For lower-traffic collections I would use it, and the segment design lets each collection pick its own index.</p></li>
+  </ul>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>You changed the embedding model. Now what?</summary><div class="ans"><p>Every vector is invalid, because the new model's space is different. I build a new collection: dual-write new documents to both, backfill-embed the rest in a batch job (1 billion texts at roughly 5,000-20,000 a second per GPU is about 15-55 GPU-hours, so it's planned), shadow-compare recall on the query set, then flip an alias. Old and new vectors are never mixed in one index.</p></div></details>
+    <details><summary>Cosine, dot product or L2: does it matter?</summary><div class="ans"><p>If vectors are normalised to length 1, all three give the same ranking. So I normalise at write time when the metric is cosine, and use dot product internally because it's the cheapest. Unnormalised vectors with dot product are a different metric; most embedding models expect cosine.</p></div></details>
+    <details><summary>How does int8 quantization work, and what does it cost?</summary><div class="ans"><p>Each dimension is mapped from its float range to 256 levels, so a 768-dim vector drops from 3,072 to 768 bytes. Recall usually drops by under a point. I keep float32 copies on SSD and re-score the top candidates with them when the eval shows a loss.</p></div></details>
+    <details><summary>Should we use GPUs for search?</summary><div class="ans"><p>GPUs are great for building indexes and for brute force on large batches of queries. For online queries one at a time, CPU HNSW is usually cheaper per query. I'd use GPUs for index builds and nightly re-clustering first.</p></div></details>
+    <details><summary>How do you test recall in production?</summary><div class="ans"><p>Sample about 1,000 real queries a day, run exact search for them offline on a batch cluster, and compare with what we served. Track recall@10 per collection and per filter type. A drop after a compaction or config change pages the on-call.</p></div></details>
+    <details><summary>How do you do hybrid search with keywords?</summary><div class="ans"><p>Either a sparse vector next to the dense one in the same record, scored together, or a separate BM25 engine fused by reciprocal rank. If the product needs both a lot, an engine that does both in one query avoids keeping two copies in sync, as in the <a href="rag-system.html">RAG design</a>.</p></div></details>
+    <details><summary>A tenant asks for read-your-writes. How?</summary><div class="ans"><p>The write returns its log offset. A query with "strong" consistency carries that offset, and each shard waits until it has applied the log up to it, usually a few hundred milliseconds. Everyone else stays on eventual reads.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We compute cosine similarity against all vectors."</p><p class="yes">"Exact search reads 3 TB per query, so I use HNSW and tune ef to hold recall@10 at 0.95."</p></li>
+    <li><p class="no">"HNSW is the best index."</p><p class="yes">"HNSW over int8 is about 1 TB of RAM per copy; at lower traffic, IVF-PQ or DiskANN do it in about a tenth of the RAM."</p></li>
+    <li><p class="no">"We filter the results by tenant."</p><p class="yes">"A planner picks brute force over the matching ids for selective filters and filtered graph search for broad ones; big tenants get their own segments."</p></li>
+    <li><p class="no">"We update the index when vectors change."</p><p class="yes">"Writes go to a log and a growing segment; sealed segments are immutable, deletes are tombstones, compaction rebuilds."</p></li>
+    <li><p class="no">"It's fast because it's in memory."</p><p class="yes">"Every query fans out to 20 shards, so I budget shard p99 at about 20 ms and hedge slow shards."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>A billion 768-dim vectors are 3 TB raw, so exact search is out; HNSW over int8 is about 1 TB of RAM per copy.</li>
+      <li>20 hash shards of 51 GB with 3 replicas; every query fans out and the proxy merges each shard's top-k.</li>
+      <li>HNSW's ef trades recall for latency; IVF-PQ or DiskANN cut RAM about 10 times when traffic is lower.</li>
+      <li>A selectivity planner brute-forces selective filters and runs filtered graph search for broad ones.</li>
+      <li>Writes go through a log into growing segments; sealed segments are immutable, deletes are tombstones, and compaction rebuilds.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="rag-system.html"><small>← Previous</small><span class="title">Design an enterprise RAG / document Q&amp;A system</span></a>
+  <a class="next" href="ai-agent-platform.html"><small>Next →</small><span class="title">Design an AI agent platform</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

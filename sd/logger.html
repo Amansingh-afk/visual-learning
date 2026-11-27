@@ -1,0 +1,871 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Logging framework · System design</title>
+<meta name="description" content="How to answer the LLD question &#x27;design a logging framework&#x27;: levels, a logger hierarchy as a chain of responsibility, formatters, appenders, an async appender, thread safety, with runnable Python.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Logging framework</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD question 8 of 14</p>
+  <h1>Design a logging framework</h1>
+  <p class="big-idea">A logger is a <em>tree of named loggers that passes each record up to its parents</em>, and every destination is a small, swappable appender; the rest is making the disabled call nearly free and the enabled one never block the request.</p>
+  <div class="hero-meta"><span>60-minute LLD round</span><span>Level: mid to senior</span><span>Uses: <a href="behavioral.html">chain of responsibility</a>, <a href="structural.html">decorator</a>, <a href="concurrency.html">producer-consumer</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design a logging library like log4j or Python's logging module. It should support log levels, multiple outputs such as console and file, and different formats. Then write the code.</p>
+    <p class="sd-q-meta">A favourite because everyone has used one. The trap is building a list of if-statements on level; the strong answer is a logger hierarchy plus appenders, with thread safety and an async path.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you separate <strong>what</strong> is logged (record), <strong>whether</strong> (levels, hierarchy), <strong>how it looks</strong> (formatter) and <strong>where it goes</strong> (appender)?</li>
+      <li>Do you know Chain of Responsibility, Strategy, Decorator and Template Method, and place each one where it belongs?</li>
+      <li>Thread safety and performance: no torn lines, a cheap disabled call, and I/O off the request thread.</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 60-minute LLD round">
+  <span class="sd-label"><span>Time budget</span><span>60 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:10"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">10-20</span></a></li>
+    <li style="--m:5"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">20-25</span></a></li>
+    <li style="--m:20"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">25-45</span></a></li>
+    <li style="--m:7"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Concurrency</span><span class="tb-min">45-52</span></a></li>
+    <li style="--m:5"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">52-57</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">57-60</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Scope and the four questions that change the code</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Before I model anything, let me agree what "logging framework" means here. I'll list what I'd build; tell me what to add or drop.</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> Five ordered levels: DEBUG &lt; INFO &lt; WARN &lt; ERROR &lt; FATAL. A record below the threshold is dropped before any formatting work.</li>
+        <li><b>F2</b> Named loggers in a dotted hierarchy (<code>app</code>, <code>app.db</code>). Set a level on <code>app</code> and every child inherits it unless it sets its own.</li>
+        <li><b>F3</b> Several destinations per logger (console, file, in-memory for tests), each with its own minimum level and format.</li>
+        <li><b>F4</b> Plain-text and JSON formats, with structured context fields such as <code>order_id=42</code>.</li>
+        <li><b>N1</b> Thread-safe: many threads log at once, and no line is ever interleaved with another.</li>
+        <li><b>N2</b> Cheap: a disabled call costs one comparison (about <strong>0.3 µs</strong> in CPython); slow destinations do not block the caller.</li>
+        <li class="out"><b>—</b> Out of scope: config files, log shipping to a central store (that is an HLD question: an agent such as Fluent Bit, then Kafka, then Elasticsearch or Loki), file rotation by date.</li>
+      </ul>
+      <p>Four questions that change the code:</p>
+      <ol>
+        <li><strong>Sync or async?</strong> "Can a slow disk block a request? I'll assume no, so I'll add an async appender."</li>
+        <li><strong>Loss policy</strong>: "If the async buffer is full, may I drop DEBUG and INFO? I'd never drop WARN and above."</li>
+        <li><strong>Runtime changes</strong>: "Can someone raise <code>app.db</code> to DEBUG on a live system? Then levels must be read every call, not baked in."</li>
+        <li><strong>Graded on</strong>: "A runnable Python module with a demo and tests?"</li>
+      </ol>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>The hierarchy (F2) is what separates a real framework from a toy. Put it in the requirements so the design has to serve it.</li>
+        <li><b>Draw now</b>The numbered list, and a small tree: root, app, app.db, app.http.</li>
+        <li><b>Seniority signal</b>Asking about the loss policy. It shows you have watched a logging buffer fill up during an incident.</li>
+        <li><b>Common mistake</b>Asking for QPS and disk sizes. This is LLD; the questions are about threads and blocking.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">Entities and use cases</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The use cases are short: <strong>get a logger by name</strong>, <strong>log at a level</strong>, <strong>attach an appender</strong>, <strong>change a level</strong>. The nouns split cleanly into four jobs:</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Noun</th><th scope="col">Kind</th><th scope="col">Its one job</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Level</th><td>Enum (ordered)</td><td>Compare severities; <code>IntEnum</code> so <code>&gt;=</code> works</td></tr>
+            <tr><th scope="row">LogRecord</th><td>Value object, frozen</td><td>One event: level, logger name, message, time, thread, context. Immutable, so it can cross threads safely</td></tr>
+            <tr><th scope="row">Logger</th><td>Entity (a tree node)</td><td>Decide <em>whether</em> to log, build the record, pass it up the tree</td></tr>
+            <tr><th scope="row">LogManager</th><td>Registry</td><td>One Logger per name; creates missing parents</td></tr>
+            <tr><th scope="row">Formatter</th><td>Interface</td><td><em>How</em> a record looks: text, JSON</td></tr>
+            <tr><th scope="row">Appender</th><td>Abstract class</td><td><em>Where</em> it goes: stream, file, memory, async wrapper</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul class="script">
+        <li>The key split is between <em>whether</em> and <em>where</em>. The logger decides whether; appenders decide where. That's why adding a Kafka destination later touches no logger code.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>Naming the four concerns (whether, what, how, where) gives the interviewer your whole design in one sentence.</li>
+        <li><b>Draw now</b>Six nouns with their kind, and the four verbs under Logger and LogManager.</li>
+        <li><b>Seniority signal</b>Making LogRecord immutable because it crosses into a writer thread.</li>
+        <li><b>Common mistake</b>One <code>Logger</code> class that formats, filters and writes files.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Class diagram, built up in four steps</h2><span class="phase-time">min 10-20</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>I'll draw it in the order I'd explain it: the data, then the logger tree, then destinations, then formats.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">Logging framework: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 520" role="img" aria-label="Class diagram. LogManager composes many Loggers. Each Logger has an optional parent Logger, creates LogRecords that carry a Level, and aggregates many Appenders. Appender is abstract, with StreamAppender and AsyncAppender as subclasses; AsyncAppender also wraps another Appender, which is the Decorator pattern. Every Appender uses a Formatter interface, implemented by TextFormatter and JsonFormatter."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Data"><b>Data.</b> The Level enum and the frozen LogRecord. Nothing else depends on how they are stored.</li>
+      <li data-title="Logger tree"><b>Logger tree.</b> LogManager owns one Logger per name. Each Logger points to its parent: that pointer is the chain a record travels along.</li>
+      <li data-title="Appenders"><b>Appenders.</b> A Logger holds many appenders. Appender is abstract: <code>handle()</code> filters, formats and locks, then calls the subclass's <code>write()</code>. AsyncAppender is an Appender that wraps another one.</li>
+      <li data-title="Formatters"><b>Formatters.</b> Each appender has a Formatter strategy, so "JSON to file, text to console" is configuration, not code.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>◆ composition</li><li>◇ aggregation (has, can be shared)</li><li>△ extends / implements</li><li>→ uses</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Two relationships I'd say out loud. Logger to Appender is <strong>aggregation</strong>, not composition: one file appender can be shared by several loggers and outlives them. And the <strong>parent</strong> arrow from Logger to itself is the chain: a record logged on <code>app.db</code> visits the appenders of <code>app.db</code>, then <code>app</code>, then root, unless a node sets <code>propagate = False</code>.</p>
+      <ul class="script">
+        <li>Levels are checked once, at the logger, using the nearest explicit level up the tree. Appenders can add their own stricter level, which is how "errors also go to a separate file" works.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-20</span></p>
+      <ul>
+        <li><b>Why say this</b>Effective level plus propagation is exactly how log4j, Logback and Python logging behave. Knowing it signals you have configured one in production.</li>
+        <li><b>Draw now</b>Ten boxes in this order; the self-arrow labelled "parent".</li>
+        <li><b>Seniority signal</b>Aggregation vs composition chosen on purpose, with the reason.</li>
+        <li><b>Common mistake</b>A <code>DebugLogger</code>, <code>InfoLogger</code>... subclass per level.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">Patterns, each tied to a requirement</h2><span class="phase-time">min 20-25</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Pattern</th><th scope="col">Requirement it serves</th><th scope="col">Where</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">Chain of Responsibility</th><td>F2: a record goes to this logger's appenders, then its parent's, until the root or <code>propagate = False</code></td><td><code>Logger.log</code> walking <code>parent</code></td></tr>
+            <tr class="pick"><th scope="row">Strategy</th><td>F4: text or JSON per destination</td><td><code>Formatter</code></td></tr>
+            <tr class="pick"><th scope="row">Template Method</th><td>N1: every appender filters, formats and locks the same way; only <code>write()</code> differs</td><td><code>Appender.handle</code> calls abstract <code>write</code></td></tr>
+            <tr class="pick"><th scope="row">Decorator</th><td>N2: make any appender asynchronous without changing it</td><td><code>AsyncAppender(inner)</code></td></tr>
+            <tr><th scope="row">Registry (flyweight)</th><td>Same name returns the same logger object</td><td><code>LogManager.get</code></td></tr>
+            <tr><th scope="row">Singleton</th><td>One manager per process</td><td>Created once in <code>main</code> and passed in; no global <code>get_instance()</code>, so tests build their own</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The textbook version of this question chains one handler per level: an <code>ErrorHandler</code> that passes to a <code>WarnHandler</code>, and so on. I'd mention it and say why I don't use it: real frameworks put the chain on the <strong>logger tree</strong>, which gives per-module levels for free, and a per-level handler is just an appender with a <code>level</code> filter.</p>
+      <ul class="script">
+        <li>I'll put the chain on the logger tree rather than on levels, because that's what lets me turn on DEBUG for app.db alone, during an incident, without touching code.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 20-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Many interviewers expect the per-level chain. Naming it, then improving on it, scores on both knowledge and judgement.</li>
+        <li><b>Seniority signal</b>Spotting Template Method in <code>handle</code>/<code>write</code>; most candidates miss it.</li>
+        <li><b>Common mistake</b>A global singleton logger with a static <code>getInstance()</code>; it makes every test share state.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code: one module, runnable at every step</h2><span class="phase-time">min 25-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Order: <strong>Level and LogRecord → formatters → Appender and two subclasses → AsyncAppender → Logger → LogManager → demo</strong>. I get a record to the console first, then add the hierarchy, then the async path.</p>
+      <ul class="script">
+        <li>First line of <code>log()</code> is the level check, before I build the record or touch the arguments. I also take <code>msg, *args</code> rather than an f-string, so a disabled DEBUG never pays for string formatting.</li>
+      </ul>
+      <p class="core-lead"><strong>Type this first</strong> (71 lines, about 15 minutes). Level, LogRecord, a Logger with a parent chain, one StreamAppender, and the formatter as a plain function. Then I add AsyncAppender as a decorator (about 25 lines) and the registry. Full reference version below.</p>
+      <figure class="sd-code core" data-lang="python">
+        <figcaption>logger_core.py · levels, the tree, one appender · runnable: <code>python3 logger_core.py</code></figcaption>
+        <pre><code>"""Core: levels, a record, a logger tree with a parent chain, one appender, a format function."""
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from enum import IntEnum
+from typing import TextIO
+
+
+class Level(IntEnum):
+    DEBUG = 10
+    INFO = 20
+    WARN = 30
+    ERROR = 40
+
+
+@dataclass(frozen=True)
+class LogRecord:
+    level: Level
+    logger: str
+    message: str
+    created: float
+
+
+def fmt(r: LogRecord) -&gt; str:                          # later: Formatter strategy (text, JSON)
+    return f"{time.strftime('%H:%M:%S', time.localtime(r.created))} {r.level.name} {r.logger}: {r.message}"
+
+
+class StreamAppender:
+    def __init__(self, stream: TextIO) -&gt; None:
+        self.stream, self.lock = stream, threading.Lock()
+
+    def handle(self, r: LogRecord) -&gt; None:
+        line = fmt(r)                                  # format outside the lock
+        with self.lock:                                # one line at a time: no torn output
+            self.stream.write(line + "\n")
+
+
+class Logger:
+    def __init__(self, name: str, parent: "Logger | None", level: Level | None = None) -&gt; None:
+        self.name, self.parent, self.level = name, parent, level
+        self.appenders: list[StreamAppender] = []
+
+    def effective_level(self) -&gt; Level:
+        node = self
+        while node.level is None and node.parent is not None:
+            node = node.parent                         # nearest ancestor with a level
+        return node.level or Level.INFO
+
+    def log(self, level: Level, msg: str) -&gt; None:
+        if level &lt; self.effective_level():             # cheap check first: no formatting
+            return
+        r = LogRecord(level, self.name, msg, time.time())
+        node: Logger | None = self
+        while node is not None:                        # chain of responsibility up the tree
+            for a in node.appenders:
+                a.handle(r)
+            node = node.parent
+        # later: AsyncAppender as a decorator, a registry by dotted name, error handling
+
+
+if __name__ == "__main__":
+    import io
+    root = Logger("root", None, Level.INFO)
+    out = io.StringIO()
+    root.appenders.append(StreamAppender(out))
+    db = Logger("app.db", Logger("app", root))
+    db.log(Level.DEBUG, "hidden")
+    db.log(Level.ERROR, "deadlock")
+    assert out.getvalue().count("\n") == 1 and "ERROR app.db: deadlock" in out.getvalue()
+    print("core ok", file=sys.stdout)</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="60">
+        <figcaption>logkit.py · full reference (registry, formatters, async appender, error handling) · complete and runnable: <code>python3 logkit.py</code></figcaption>
+        <pre><code>"""A small logging framework: levels, a logger hierarchy, formatters, appenders.
+
+Run:  python3 logkit.py
+"""
+from __future__ import annotations
+
+import io
+import json
+import queue
+import sys
+import threading
+import time
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from enum import IntEnum
+from typing import Any, TextIO
+
+
+# ---------- levels and the record (a value object) ----------
+class Level(IntEnum):
+    DEBUG = 10
+    INFO = 20
+    WARN = 30
+    ERROR = 40
+    FATAL = 50
+
+
+@dataclass(frozen=True)
+class LogRecord:
+    level: Level
+    logger: str
+    message: str
+    created: float
+    thread: str
+    context: dict[str, Any] = field(default_factory=dict)
+
+
+# ---------- formatters (strategy) ----------
+class Formatter(ABC):
+    @abstractmethod
+    def format(self, r: LogRecord) -&gt; str: ...
+
+
+class TextFormatter(Formatter):
+    def format(self, r: LogRecord) -&gt; str:
+        ts = time.strftime("%H:%M:%S", time.localtime(r.created))
+        ctx = "".join(f" {k}={v}" for k, v in sorted(r.context.items()))
+        return f"{ts} {r.level.name:&lt;5} [{r.thread}] {r.logger}: {r.message}{ctx}"
+
+
+class JsonFormatter(Formatter):
+    def format(self, r: LogRecord) -&gt; str:
+        return json.dumps({"ts": round(r.created, 3), "level": r.level.name, "logger": r.logger,
+                           "thread": r.thread, "msg": r.message, **r.context}, sort_keys=True)
+
+
+# ---------- appenders (where records go) ----------
+class Appender(ABC):
+    def __init__(self, formatter: Formatter | None = None, level: Level = Level.DEBUG) -&gt; None:
+        self.formatter = formatter or TextFormatter()
+        self.level = level
+        self.errors = 0                        # failed writes, reported through handle_error
+        self._lock = threading.Lock()          # one write at a time: no interleaved lines
+
+    def handle(self, r: LogRecord) -&gt; None:
+        if r.level &lt; self.level:
+            return
+        try:
+            line = self.formatter.format(r)     # format outside the lock: less contention
+            with self._lock:
+                self.write(line)
+        except Exception as exc:                # logging must never crash the caller
+            self.handle_error(r, exc)
+
+    def handle_error(self, r: LogRecord, exc: Exception) -&gt; None:
+        """Like logging.Handler.handleError: count it, tell stderr, carry on."""
+        self.errors += 1
+        try:
+            sys.stderr.write(f"logkit: {type(self).__name__} failed ({exc!r}); "
+                             f"record: {r.level.name} {r.logger}: {r.message}\n")
+        except Exception:
+            pass                                # stderr itself is gone: nothing left to do
+
+    @abstractmethod
+    def write(self, line: str) -&gt; None: ...
+
+    def close(self) -&gt; None:
+        pass
+
+
+class StreamAppender(Appender):
+    def __init__(self, stream: TextIO, **kw: Any) -&gt; None:
+        super().__init__(**kw)
+        self.stream = stream
+
+    def write(self, line: str) -&gt; None:
+        self.stream.write(line + "\n")
+
+
+class MemoryAppender(Appender):
+    """For tests: keeps formatted lines in a list."""
+
+    def __init__(self, **kw: Any) -&gt; None:
+        super().__init__(**kw)
+        self.lines: list[str] = []
+
+    def write(self, line: str) -&gt; None:
+        self.lines.append(line)
+
+
+class AsyncAppender(Appender):
+    """Decorator: the caller only enqueues; one background thread does the slow I/O.
+
+    Bounded queue. When it is full, DEBUG/INFO are dropped and counted;
+    WARN and above wait up to `put_timeout`, then fall back to a synchronous
+    stderr write, so a stuck writer can never hang request threads.
+    """
+
+    _STOP = object()
+
+    def __init__(self, inner: Appender, capacity: int = 10_000, put_timeout: float = 1.0) -&gt; None:
+        super().__init__(level=inner.level)
+        self.inner, self.dropped, self.put_timeout = inner, 0, put_timeout
+        self._closed = False
+        self._q: queue.Queue[Any] = queue.Queue(maxsize=capacity)
+        self._worker = threading.Thread(target=self._drain, name="log-writer", daemon=True)
+        self._worker.start()
+
+    def handle(self, r: LogRecord) -&gt; None:
+        if r.level &lt; self.level:
+            return
+        if self._closed:                        # after close(): write in the caller's thread
+            self.inner.handle(r)
+            return
+        try:
+            if r.level &gt;= Level.WARN:
+                self._q.put(r, timeout=self.put_timeout)
+            else:
+                self._q.put_nowait(r)
+        except queue.Full:
+            if r.level &gt;= Level.WARN:           # never lose it, never block forever
+                self.handle_error(r, RuntimeError("async queue full"))
+            else:
+                with self._lock:
+                    self.dropped += 1
+
+    def write(self, line: str) -&gt; None:        # not used: records go through the queue
+        self.inner.write(line)
+
+    def _drain(self) -&gt; None:
+        while (item := self._q.get()) is not self._STOP:
+            try:                                # the writer thread must survive any error
+                self.inner.handle(item)
+            except Exception as exc:
+                self.handle_error(item, exc)
+
+    def close(self) -&gt; None:
+        self._closed = True
+        self._q.put(self._STOP)                 # flush everything queued, then stop
+        self._worker.join()
+        self.inner.close()
+
+
+# ---------- loggers: a tree, and records travel up it (chain of responsibility) ----------
+class Logger:
+    def __init__(self, name: str, parent: Logger | None, level: Level | None = None) -&gt; None:
+        self.name, self.parent, self.level = name, parent, level
+        self.propagate = True
+        self._appenders: tuple[Appender, ...] = ()     # copy-on-write: readers never lock
+        self._cfg_lock = threading.Lock()              # only writers (config changes) lock
+
+    def add_appender(self, a: Appender) -&gt; None:
+        with self._cfg_lock:
+            self._appenders = self._appenders + (a,)
+
+    def effective_level(self) -&gt; Level:
+        node: Logger | None = self
+        while node is not None:
+            if node.level is not None:
+                return node.level
+            node = node.parent
+        return Level.INFO
+
+    def is_enabled(self, level: Level) -&gt; bool:
+        return level &gt;= self.effective_level()
+
+    def log(self, level: Level, msg: str, *args: Any, **context: Any) -&gt; None:
+        if not self.is_enabled(level):               # cheap check first: no formatting cost
+            return
+        r = LogRecord(level, self.name, msg % args if args else msg, time.time(),
+                      threading.current_thread().name, context)
+        node: Logger | None = self
+        while node is not None:                      # pass the record up the chain
+            for a in node._appenders:
+                a.handle(r)
+            node = node.parent if node.propagate else None
+
+    def debug(self, msg: str, *a: Any, **kw: Any) -&gt; None: self.log(Level.DEBUG, msg, *a, **kw)
+    def info(self, msg: str, *a: Any, **kw: Any) -&gt; None: self.log(Level.INFO, msg, *a, **kw)
+    def warn(self, msg: str, *a: Any, **kw: Any) -&gt; None: self.log(Level.WARN, msg, *a, **kw)
+    def error(self, msg: str, *a: Any, **kw: Any) -&gt; None: self.log(Level.ERROR, msg, *a, **kw)
+    def fatal(self, msg: str, *a: Any, **kw: Any) -&gt; None: self.log(Level.FATAL, msg, *a, **kw)
+
+
+class LogManager:
+    """Registry of loggers by dotted name. One per process in practice, but a plain
+    object, so tests can make their own instead of sharing a global."""
+
+    def __init__(self, root_level: Level = Level.INFO) -&gt; None:
+        self.root = Logger("root", None, root_level)
+        self._loggers: dict[str, Logger] = {}
+        self._lock = threading.Lock()
+
+    def get(self, name: str) -&gt; Logger:
+        with self._lock:                             # two threads asking for "app.db" get one object
+            return self._get_locked(name)
+
+    def _get_locked(self, name: str) -&gt; Logger:      # creates missing parents: "app" before "app.db"
+        if name not in self._loggers:
+            parent_name = name.rpartition(".")[0]
+            parent = self._get_locked(parent_name) if parent_name else self.root
+            self._loggers[name] = Logger(name, parent)
+        return self._loggers[name]
+
+
+if __name__ == "__main__":
+    mgr = LogManager(root_level=Level.INFO)
+    console = StreamAppender(io.StringIO())
+    errors_only = MemoryAppender(level=Level.ERROR, formatter=JsonFormatter())
+    mgr.root.add_appender(console)
+    mgr.root.add_appender(errors_only)
+
+    db = mgr.get("app.db")
+    db.debug("not shown: root level is INFO")
+    db.info("connected to %s", "orders-db", pool=8)
+    mgr.get("app").level = Level.DEBUG               # turn on DEBUG for app.* only
+    db.debug("query took %d ms", 12)
+    db.error("deadlock detected", txn=42)
+
+    out = console.stream.getvalue().splitlines()
+    assert len(out) == 3 and "orders-db pool=8" in out[0] and "DEBUG" in out[1], out
+    assert len(errors_only.lines) == 1 and json.loads(errors_only.lines[0])["txn"] == 42
+    assert mgr.get("app.db") is db and db.parent is mgr.get("app")
+
+    # Async + concurrency: 8 threads x 500 records, no lost or torn lines.
+    sink = MemoryAppender()
+    audit = mgr.get("audit")
+    audit.propagate = False
+    audit.add_appender(AsyncAppender(sink, capacity=100_000))
+
+    def burst(i: int) -&gt; None:
+        for n in range(500):
+            audit.info("event %d", n, worker=i)
+
+    threads = [threading.Thread(target=burst, args=(i,), name=f"w{i}") for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    audit._appenders[0].close()
+    assert len(sink.lines) == 4000 and all(line.count("event") == 1 for line in sink.lines)
+
+    # A broken destination (disk full) never reaches the caller, never stops other appenders,
+    # and never kills the async writer thread.
+    class DiskFull(Appender):
+        def write(self, line: str) -&gt; None:
+            raise OSError(28, "No space left on device")
+
+    sys.stderr = io.StringIO()                       # keep the demo output clean
+    after = MemoryAppender()
+    broken_async = AsyncAppender(DiskFull(), capacity=2, put_timeout=0.05)
+    svc = mgr.get("svc")
+    svc.propagate = False
+    for a in (DiskFull(), broken_async, after):
+        svc.add_appender(a)
+    for n in range(20):
+        svc.error("payment failed %d", n)            # must not raise or hang
+    svc.fatal("shutting down")
+    broken_async.close()
+    sys.stderr = sys.__stderr__
+    assert len(after.lines) == 21 and "FATAL" in after.lines[-1]
+    assert svc._appenders[0].errors == 21 and broken_async.inner.errors &gt;= 1
+
+    print(out[0])
+    print("all checks passed")</code></pre>
+      </figure>
+      <p>Here is how one call travels through it:</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-45</span></p>
+      <ul>
+        <li><b>Why say this</b>Narrate the two cheap-path decisions (level check first, lazy <code>%</code> formatting). They are what an experienced reviewer looks for.</li>
+        <li><b>Seniority signal</b>Formatting outside the appender lock, so the critical section is one <code>write</code>.</li>
+        <li><b>If short on time</b>Skip JsonFormatter and AsyncAppender bodies; keep their signatures and say what they do.</li>
+        <li><b>Common mistake</b><code>print()</code> from many threads and calling it thread-safe.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" aria-labelledby="flow-title">
+    <p class="sd-fig-title" id="flow-title">One call: <code>db.error("deadlock detected")</code></p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Record flow diagram, scrollable">
+      <svg class="sd-diagram" viewBox="0 0 880 300" role="img" aria-label="Flow of one log call. Step 1: the caller calls error on the app.db logger. Step 2: the logger compares ERROR with the effective level, found by walking up to the nearest logger with a level set. Step 3: it builds one immutable LogRecord. Step 4: the record visits the appenders of app.db, then app, then root, following parent links while propagate is true. Step 5: at the root, an async appender puts the record on a bounded queue and returns; a writer thread formats it and writes to the file.">
+        <g class="sd-client" transform="translate(16 40)"><rect width="128" height="52" rx="6"/><text class="sd-t" x="64" y="23">Request thread</text><text class="sd-ts" x="64" y="40">db.error(...)</text></g>
+        <g class="sd-svc focal" transform="translate(192 40)"><rect width="148" height="52" rx="6"/><text class="sd-t" x="74" y="23">Logger app.db</text><text class="sd-ts" x="74" y="40">ERROR ≥ effective?</text></g>
+        <g class="sd-svc" transform="translate(392 40)"><rect width="128" height="52" rx="6"/><text class="sd-t" x="64" y="23">Logger app</text><text class="sd-ts" x="64" y="40">level = DEBUG</text></g>
+        <g class="sd-svc" transform="translate(572 40)"><rect width="128" height="52" rx="6"/><text class="sd-t" x="64" y="23">root</text><text class="sd-ts" x="64" y="40">level = INFO</text></g>
+        <path class="sd-arrow focal" d="M144 66 H192"/>
+        <path class="sd-arrow" d="M340 66 H392"/><text class="sd-elabel mid" x="366" y="58">parent</text>
+        <path class="sd-arrow" d="M520 66 H572"/><text class="sd-elabel mid" x="546" y="58">parent</text>
+        <g class="sd-note" transform="translate(192 112)"><rect width="148" height="22" rx="3"/><text x="8" y="15">LogRecord (frozen)</text></g>
+        <g class="sd-svc" transform="translate(392 152)"><rect width="128" height="44" rx="6"/><text class="sd-t" x="64" y="20">app appenders</text><text class="sd-ts" x="64" y="35">none here</text></g>
+        <g class="sd-svc" transform="translate(572 152)"><rect width="128" height="44" rx="6"/><text class="sd-t" x="64" y="20">Console</text><text class="sd-ts" x="64" y="35">TextFormatter</text></g>
+        <g class="sd-queue" transform="translate(744 152)"><rect width="120" height="44" rx="6"/><line x1="92" y1="8" x2="92" y2="36"/><line x1="102" y1="8" x2="102" y2="36"/><line x1="112" y1="8" x2="112" y2="36"/><text class="sd-t" x="46" y="20">Async</text><text class="sd-ts" x="46" y="35">bounded queue</text></g>
+        <g class="sd-svc" transform="translate(744 232)"><rect width="120" height="44" rx="6"/><text class="sd-t" x="60" y="20">Writer thread</text><text class="sd-ts" x="60" y="35">JSON → errors.log</text></g>
+        <path class="sd-arrow muted" d="M456 92 V152"/>
+        <path class="sd-arrow" d="M636 92 V152"/>
+        <path class="sd-arrow" d="M700 66 H804 V152"/>
+        <path class="sd-arrow async" d="M804 196 V232"/>
+        <g class="sd-num" transform="translate(168 52)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(266 28)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(176 123)"><circle r="9"/><text>3</text></g>
+        <g class="sd-num" transform="translate(366 84)"><circle r="9"/><text>4</text></g>
+        <g class="sd-num" transform="translate(822 214)"><circle r="9"/><text>5</text></g>
+      </svg>
+    </div>
+    <figcaption>The request thread does steps 1-4 and one <code>queue.put</code>. The disk write (5) happens on the writer thread.</figcaption>
+  </figure>
+</section>
+
+<!-- ===================== 6. CONCURRENCY ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">Thread safety, the async path, and the next requirement</h2><span class="phase-time">min 45-52</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I find the shared mutable state and give each piece the smallest lock that works:</p>
+      <ul>
+        <li><strong>The stream</strong>: one lock <em>per appender</em>, held only for <code>write</code>. Formatting happens before taking it. Two appenders never wait on each other.</li>
+        <li><strong>The appender list</strong>: an immutable tuple, replaced on change (copy-on-write). The hot path reads it with no lock; only the rare <code>add_appender</code> locks.</li>
+        <li><strong>The registry</strong>: one lock in <code>LogManager.get</code>, so two threads asking for <code>app.db</code> at once get the same object.</li>
+        <li><strong>The record</strong>: frozen, so handing it to the writer thread needs no copy and no lock.</li>
+        <li><strong>Errors</strong>: logging never crashes the caller. Each appender catches its own exception in <code>handle</code>, counts it and reports to stderr (as Python's <code>Handler.handleError</code> and log4j's <code>ErrorHandler</code> do). The other appenders still run, and the async writer thread survives a full disk.</li>
+      </ul>
+      <ul class="script">
+        <li>A full disk must not become an outage. Each appender catches its own errors, and the writer thread never dies.</li>
+      </ul>
+      <p>The async appender is a bounded <strong>producer-consumer</strong> queue. Bounded matters: an unbounded queue turns a slow disk into an out-of-memory crash. When it is full I <strong>drop DEBUG and INFO and count the drops</strong>, but <strong>WARN and above wait</strong>, up to a short timeout (1 s), and then go synchronously to stderr, so a stuck writer can never hang request threads. Logback's AsyncAppender does much the same: by default it discards TRACE, DEBUG and INFO once less than 20% of the queue is free. <code>close()</code> enqueues a stop marker, so everything queued before it is flushed; I'd register it with <code>atexit</code>.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Next requirement</th><th scope="col">What changes</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">"Ship logs to Kafka"</th><td>A new <code>KafkaAppender.write</code>, wrapped in AsyncAppender. No logger change.</td></tr>
+            <tr><th scope="row">"Rotate the file at 100 MB"</th><td>A <code>RollingFileAppender</code> that checks size in <code>write</code> (already under its lock) and renames <code>app.log</code> to <code>app.log.1</code>.</td></tr>
+            <tr><th scope="row">"Add the request id to every line"</th><td>A <code>contextvars.ContextVar</code> read when building the record (Java calls this MDC). It follows asyncio tasks; for threads or executor jobs, copy the context when submitting work (<code>contextvars.copy_context().run</code>).</td></tr>
+            <tr><th scope="row">"Sample: 1% of DEBUG"</th><td>A <code>Filter</code> interface on Logger and Appender, run after the level check.</td></tr>
+            <tr><th scope="row">"Mask card numbers"</th><td>A formatter decorator that redacts patterns before output.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 45-52</span></p>
+      <ul>
+        <li><b>Why say this</b>"Bounded, and what happens when full" is the question behind every async design. Answer it before you're asked.</li>
+        <li><b>Seniority signal</b>Copy-on-write for read-mostly config; the drop policy by level; flush on shutdown.</li>
+        <li><b>Also mention</b>Python's own <code>QueueHandler</code> + <code>QueueListener</code> and log4j2's async loggers (built on the LMAX Disruptor ring buffer) are the production versions of this.</li>
+        <li><b>Common mistake</b>One global lock around <code>log()</code>: every thread in the process then serialises on logging.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 52-57</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Edge cases I'd name: a <strong>disabled record must not format its arguments</strong> (a test with an object whose <code>__str__</code> fails), <strong>level inheritance</strong> through a missing middle logger, <strong>propagation stopping</strong> at <code>propagate = False</code>, <strong>appender-level filters</strong>, and <strong>flush on close</strong> with a tiny queue. The demo already covers 8 threads × 500 records with none lost or torn.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_logkit.py · <code>python3 -m unittest test_logkit</code></figcaption>
+        <pre><code>import contextlib
+import io
+import unittest
+
+from logkit import Appender, AsyncAppender, Level, LogManager, MemoryAppender, StreamAppender
+
+
+class LogkitTest(unittest.TestCase):
+    def setUp(self) -&gt; None:
+        self.mgr = LogManager(root_level=Level.WARN)
+        self.sink = MemoryAppender()
+        self.mgr.root.add_appender(self.sink)
+
+    def test_below_threshold_is_dropped_before_formatting(self) -&gt; None:
+        class Boom:
+            def __str__(self) -&gt; str:
+                raise AssertionError("formatted a disabled record")
+        self.mgr.get("a").info("value %s", Boom())
+        self.assertEqual(self.sink.lines, [])
+
+    def test_child_inherits_nearest_explicit_level(self) -&gt; None:
+        self.mgr.get("a").level = Level.DEBUG
+        self.assertEqual(self.mgr.get("a.b.c").effective_level(), Level.DEBUG)
+        self.assertEqual(self.mgr.get("x").effective_level(), Level.WARN)
+
+    def test_record_reaches_every_ancestor_until_propagate_false(self) -&gt; None:
+        mid = MemoryAppender()
+        self.mgr.get("a").add_appender(mid)
+        self.mgr.get("a.b").error("e1")
+        self.mgr.get("a").propagate = False
+        self.mgr.get("a.b").error("e2")
+        self.assertEqual(len(mid.lines), 2)
+        self.assertEqual(len(self.sink.lines), 1)
+
+    def test_appender_level_filters_independently(self) -&gt; None:
+        errors = MemoryAppender(level=Level.ERROR)
+        self.mgr.root.add_appender(errors)
+        self.mgr.get("a").warn("w")
+        self.assertEqual((len(self.sink.lines), len(errors.lines)), (1, 0))
+
+    def test_async_close_flushes_everything(self) -&gt; None:
+        buf = io.StringIO()
+        a = AsyncAppender(StreamAppender(buf), capacity=10)
+        log = self.mgr.get("q")
+        log.propagate = False
+        log.add_appender(a)
+        for i in range(50):
+            log.error("n=%d", i)          # ERROR waits when full, never drops
+        a.close()
+        self.assertEqual(len(buf.getvalue().splitlines()), 50)
+        self.assertEqual(a.dropped, 0)
+
+    def test_failing_appender_never_reaches_the_caller(self) -&gt; None:
+        class Broken(Appender):
+            def write(self, line: str) -&gt; None:
+                raise OSError("disk full")
+        broken = Broken()
+        self.mgr.root._appenders = (broken, self.sink)   # broken one first
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.mgr.get("a").error("still logged")      # must not raise
+        self.assertEqual(broken.errors, 1)
+        self.assertEqual(len(self.sink.lines), 1)        # later appenders still run
+        self.assertIn("disk full", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 52-57</span></p>
+      <ul>
+        <li><b>Why say this</b>The <code>Boom</code> test proves the cheap path in one line. Interviewers remember it.</li>
+        <li><b>If no time</b>Say the five cases; show the two asserts in the demo.</li>
+        <li><b>Common mistake</b>Testing by reading the console with your eyes. Use a MemoryAppender.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up</h2><span class="phase-time">min 57-60</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>All four requirements run. Loggers form a tree and pass records to their parents; appenders are a template with one abstract write; formats are strategies; the async appender is a decorator over a bounded queue that drops only low levels. Next I'd add filters and a context variable for request ids.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 57-60</span></p>
+      <ul>
+        <li><b>Why say this</b>Tick F1-F4 and N1-N2 off the list from minute 2.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why not just use one global lock in the logger?</summary><div class="ans"><p>It is correct but serialises every thread on every log call, including the ones going to different files. I lock per appender and only around the write, so the critical section is one system call and unrelated destinations never contend.</p></div></details>
+    <details><summary>What if the process crashes with records still in the async queue?</summary><div class="ans"><p>They are lost; that's the price of async. I flush on normal shutdown with <code>atexit</code>, and I'd route FATAL synchronously to stderr before the process exits. If losing even one audit record is unacceptable, audit logs go through a durable path, such as a local file with fsync or a Kafka producer with <code>acks=all</code>, not the debug logger.</p></div></details>
+    <details><summary>How do you change a level at runtime without a restart?</summary><div class="ans"><p>Levels are read on every call through <code>effective_level()</code>, so setting <code>manager.get("app.db").level = DEBUG</code> takes effect on the next call. A real framework exposes that through an admin endpoint or a watched config file. If the tree walk ever shows up in a profile, I'd cache the effective level and clear the cache when any level changes, which is what Python's logging does.</p></div></details>
+    <details><summary>How would you make it work with asyncio?</summary><div class="ans"><p>The logger itself is fine to call from a coroutine because the hot path never blocks: the async appender is a <code>put_nowait</code> on a queue. Context such as a request id goes in a <code>ContextVar</code>, which follows each task, whereas a thread-local would leak between tasks on the same thread.</p></div></details>
+    <details><summary>Structured logging: why JSON?</summary><div class="ans"><p>Because the reader is a machine. With <code>order_id=42</code> as a field, Elasticsearch or Loki can filter and aggregate on it without regex parsing. I keep the message constant ("payment failed") and put variables in fields, which also keeps cardinality low for log-based metrics.</p></div></details>
+    <details><summary>How do you stop sensitive data reaching the logs?</summary><div class="ans"><p>Two layers: a redacting formatter decorator that masks known patterns such as card numbers and tokens, and a rule that secrets are wrapped in a type whose <code>__repr__</code> prints <code>***</code>. Pattern masking alone always misses something, so the type wrapper is the real defence.</p></div></details>
+  </div>
+</section>
+
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"I'll have an if-else on the level that prints to console or file."</p><p class="yes">"The logger decides whether; appenders decide where; formatters decide how. Each is its own class."</p></li>
+    <li><p class="no">"I'll chain a DebugHandler, InfoHandler and ErrorHandler."</p><p class="yes">"The chain runs up the logger tree, which gives per-module levels; a per-level handler is just an appender with a level filter."</p></li>
+    <li><p class="no">"Logging is fast, so it doesn't matter."</p><p class="yes">"A disabled call is one comparison, about 0.3 µs; enabled records go through a bounded queue to a writer thread."</p></li>
+    <li><p class="no">"The queue is unbounded so we never lose logs."</p><p class="yes">"The queue is bounded; when full I drop DEBUG and INFO and count the drops, and WARN and above wait briefly, then go to stderr."</p></li>
+    <li><p class="no">"The Logger is a singleton with getInstance()."</p><p class="yes">"One LogManager per process, created in main and passed in, so each test builds its own."</p></li>
+  </ul>
+</section>
+
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Four concerns, four types: Logger decides whether, LogRecord is what, Formatter is how, Appender is where.</li>
+      <li>Loggers form a dotted tree; the effective level is the nearest one set, and records propagate up to the root: Chain of Responsibility.</li>
+      <li>Appender.handle filters, formats outside the lock and then calls the abstract write: Template Method; formats are Strategies.</li>
+      <li>AsyncAppender is a Decorator over a bounded queue and one writer thread; when full it drops DEBUG and INFO, and WARN and up wait briefly, then fall back to stderr; an appender error never reaches the caller.</li>
+      <li>Per-appender locks, a copy-on-write appender tuple, a locked registry and frozen records make it thread-safe without a global lock.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="snake-ladder.html"><small>← Previous</small><span class="title">Machine coding: snake and ladder / tic-tac-toe</span></a>
+  <a class="next" href="pub-sub.html"><small>Next →</small><span class="title">Design an in-memory pub-sub / message queue</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: data
+  var level = box({ x: 20, y: 20, w: 180, name: 'Level', kind: 'enum', fields: ['DEBUG = 10', 'INFO = 20', 'WARN = 30', 'ERROR = 40', 'FATAL = 50'], step: 1 });
+  var rec = box({ x: 20, y: 200, w: 180, name: 'LogRecord', stereo: '«value object»', fields: ['level: Level', 'logger: str', 'message: str', 'created: float', 'thread: str', 'context: dict'], step: 1 });
+  SD.relate(svg, rec, level, { kind: 'assoc', from: 'top', to: 'bottom', step: 1 });
+  // Step 2: logger tree
+  var mgr = box({ x: 260, y: 20, w: 250, name: 'LogManager', fields: ['root: Logger', '-loggers: dict[str, Logger]'], methods: ['+get(name) Logger'], step: 2 });
+  var lg = box({ x: 260, y: 170, w: 250, name: 'Logger', focal: true, fields: ['name: str', 'level: Level | None', 'parent: Logger | None', 'propagate: bool', '-appenders: tuple[Appender]'], methods: ['+log(level, msg, *args, **ctx)', '+is_enabled(level) bool', '+effective_level() Level', '+add_appender(a)', '+debug/info/warn/error/fatal(msg)'], step: 2 });
+  SD.relate(svg, mgr, lg, { kind: 'compose', from: 'bottom', to: 'top', m2: '*', step: 2 });
+  SD.relate(svg, lg, lg, { kind: 'assoc', from: 'bottom', ft: 0.25, to: 'bottom', tt: 0.12, via: [[322.5, 420], [290, 420]], label: 'parent', step: 2 });
+  SD.relate(svg, lg, rec, { kind: 'depend', from: 'left', ft: 0.3, to: 'right', tt: (lg.y + lg.h * 0.3 - rec.y) / rec.h, label: 'creates', step: 2 });
+  // Step 3: appenders
+  var app = box({ x: 580, y: 170, w: 280, name: 'Appender', kind: 'abstract', fields: ['level: Level', 'formatter: Formatter', '-lock: Lock'], methods: ['+handle(record)', '#write(line)  «abstract»'], step: 3 });
+  var stream = box({ x: 560, y: 380, w: 140, name: 'StreamAppender', fields: ['stream: TextIO'], methods: ['#write(line)'], step: 3 });
+  var asy = box({ x: 720, y: 380, w: 140, name: 'AsyncAppender', fields: ['-inner: Appender', '-q: Queue (bounded)', 'dropped: int'], methods: ['+close()'], step: 3 });
+  SD.relate(svg, lg, app, { kind: 'aggregate', from: 'right', ft: 0.35, to: 'left', tt: (lg.y + lg.h * 0.35 - 170) / app.h, m2: '*', step: 3 });
+  SD.relate(svg, stream, app, { kind: 'inherit', from: 'top', to: 'bottom', tt: (630 - 580) / 280, step: 3 });
+  SD.relate(svg, asy, app, { kind: 'inherit', from: 'top', ft: 0.3, to: 'bottom', tt: (762 - 580) / 280, step: 3 });
+  SD.relate(svg, asy, app, { kind: 'aggregate', from: 'right', ft: 0.3, to: 'right', tt: 0.8, via: [[872, 380 + asy.h * 0.3], [872, 170 + app.h * 0.8]], step: 3 });
+  // Step 4: formatters
+  var fmt = box({ x: 560, y: 20, w: 170, name: 'Formatter', kind: 'interface', methods: ['+format(record) str'], step: 4 });
+  var txt = box({ x: 756, y: 20, w: 110, name: 'TextFormatter', step: 4 });
+  var js = box({ x: 756, y: 64, w: 110, name: 'JsonFormatter', step: 4 });
+  SD.relate(svg, app, fmt, { kind: 'assoc', from: 'top', ft: (645 - 580) / 280, to: 'bottom', tt: (645 - 560) / 170, step: 4 });
+  SD.relate(svg, txt, fmt, { kind: 'implement', from: 'left', to: 'right', tt: (txt.cy - fmt.y) / fmt.h, step: 4 });
+  SD.relate(svg, js, fmt, { kind: 'implement', from: 'left', to: 'right', tt: (js.cy - fmt.y) / fmt.h, step: 4 });
+})();
+</script>
+</body>
+</html>

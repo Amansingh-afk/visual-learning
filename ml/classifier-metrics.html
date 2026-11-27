@@ -1,0 +1,719 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Classifier metrics · Visual ML notes</title>
+<meta name="description" content="Confusion matrix, accuracy, precision, recall, F1, the decision threshold, ROC curves and AUC, with a live threshold slider.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+  .cm { border-collapse: separate; border-spacing: 4px; width: auto; margin: 12px 0 0; font-size: 0.88rem; }
+  .cm th, .cm td { border: 0; padding: 6px 10px; text-align: center; }
+  .cm th { background: none; color: var(--muted); font-weight: 600; }
+  .cm td { border-radius: var(--radius-sm); min-width: 7.5rem; border: 1px solid var(--line); }
+  .cm td b { display: block; font-family: var(--mono); font-size: 1.15rem; color: var(--ink); }
+  .cm td small { color: var(--ink-2); }
+  .cm .ok { background: var(--green-soft); }
+  .cm .bad { background: var(--red-soft); }
+  .cm-wrap { overflow-x: auto; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="index.html" aria-current="page">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Machine learning</a></li>
+    <li aria-current="page">Classifier metrics</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Machine learning · Topic 10 of 16 · Gradient descent &amp; classification</p>
+  <h1>Confusion matrix, precision/recall &amp; ROC</h1>
+  <p class="big-idea">A classifier can be wrong in two different ways: <em>a false alarm, or a miss</em>. Good evaluation counts them separately, and the threshold decides which one you get more of.</p>
+  <div class="hero-meta"><span>About 20 minutes</span><span>Needs: what a probability is; logistic regression helps</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>A smoke alarm. Set it very sensitive and it screams at burnt toast: lots of false alarms, but it never misses a real fire. Set it very relaxed and it stays quiet at toast, but it might sleep through a fire. There is no setting that is perfect at both. You choose based on which mistake hurts more.</p>
+  </div>
+  <p>A classifier gives each example a score. We pick a cut-off, the <span class="t">threshold</span>: above it we say "positive" (fire, sick, spam), below it "negative". Then every example lands in one of four boxes.</p>
+  <ul>
+    <li>A <strong>real fire, alarm rings</strong>: <span class="t">true positive</span> (TP).</li>
+    <li><strong>Burnt toast, alarm rings</strong>: <span class="t">false positive</span> (FP), a false alarm.</li>
+    <li>A <strong>real fire, alarm silent</strong>: <span class="t">false negative</span> (FN), a miss.</li>
+    <li><strong>No fire, alarm silent</strong>: <span class="t">true negative</span> (TN).</li>
+    <li>These four counts in a 2 × 2 table form the <span class="t">confusion matrix</span>. Every other number on this page is built from them.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Slide the threshold and watch the four boxes trade places</h3>
+    <p>200 people get a risk score. Sick people (positives) are stacked above the line, healthy people (negatives) below. Everyone right of the orange threshold is flagged positive. The right panel is the ROC curve (ROC stands for "receiver operating characteristic", an old radar term; read it as "hit rate against false-alarm rate"). The orange dot is your current threshold. "How well scores separate" is the distance between the centres of the sick and healthy score humps.</p>
+  </div>
+  <div class="viz-grid">
+    <div class="viz-stage"><svg id="v1-svg" role="img" aria-label="Two histograms of scores: positives above the axis, negatives below, with a movable threshold line."></svg></div>
+    <div class="viz-stage"><svg id="v1-roc" role="img" aria-label="ROC curve: true positive rate against false positive rate, with the current threshold marked and the area under the curve shaded."></svg></div>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-red"><span class="swatch dot"></span><span class="c-muted">actual positives (sick)</span></li>
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">actual negatives (healthy)</span></li>
+    <li class="c-accent"><span class="swatch"></span><span class="c-muted">threshold / current ROC point</span></li>
+    <li class="c-green"><span class="swatch"></span><span class="c-muted">ROC curve, area = AUC</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control grow">
+      <label for="v1-t">Threshold <span class="m"><i>t</i></span></label>
+      <input type="range" id="v1-t" min="0" max="10" step="0.1" value="5">
+      <output id="v1-t-out" for="v1-t"></output>
+    </div>
+    <div class="control grow">
+      <label for="v1-d">How well scores separate</label>
+      <input type="range" id="v1-d" min="-2" max="6" step="0.5" value="2.5">
+      <output id="v1-d-out" for="v1-d"></output>
+    </div>
+    <div class="control grow">
+      <label for="v1-prev">Share of positives</label>
+      <input type="range" id="v1-prev" min="0.05" max="0.5" step="0.05" value="0.5">
+      <output id="v1-prev-out" for="v1-prev"></output>
+    </div>
+  </div>
+  <div class="cm-wrap" aria-live="polite">
+    <table class="cm" aria-label="Confusion matrix">
+      <thead><tr><th></th><th scope="col">Predicted negative</th><th scope="col">Predicted positive</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Actual negative</th><td class="ok"><b id="v1-tn">0</b><small>TN, correctly left alone</small></td><td class="bad"><b id="v1-fp">0</b><small>FP, false alarm</small></td></tr>
+        <tr><th scope="row">Actual positive</th><td class="bad"><b id="v1-fn">0</b><small>FN, missed</small></td><td class="ok"><b id="v1-tp">0</b><small>TP, caught</small></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Accuracy</span><span class="v" id="v1-acc">0</span></div>
+    <div class="readout"><span class="k">Precision</span><span class="v" id="v1-prec">0</span></div>
+    <div class="readout"><span class="k">Recall (TPR)</span><span class="v" id="v1-rec">0</span></div>
+    <div class="readout"><span class="k">F1</span><span class="v" id="v1-f1">0</span></div>
+    <div class="readout"><span class="k">FPR</span><span class="v" id="v1-fpr">0</span></div>
+    <div class="readout accent"><span class="k">AUC</span><span class="v" id="v1-auc">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Lower the bar.</strong> Drag the threshold from 5 down to 3. Recall climbs toward 100% (no misses) while precision falls (more false alarms). The orange dot slides up and right along the ROC curve.</span><button class="btn small" type="button" data-try="low">Set it up</button></li>
+    <li><span><strong>Raise the bar.</strong> Threshold 7: almost every flag is right (high precision), but most sick people are missed (low recall).</span><button class="btn small" type="button" data-try="high">Set it up</button></li>
+    <li><span><strong>Rare disease.</strong> Make only 5% of people sick. "Call everyone healthy" now scores 95% accuracy. Watch precision collapse, while the ROC curve barely changes.</span><button class="btn small" type="button" data-try="rare">Set it up</button></li>
+    <li><span><strong>Coin flip.</strong> Separation 0: sick and healthy get the same scores. The ROC curve hugs the diagonal and AUC is near 0.5.</span><button class="btn small" type="button" data-try="random">Set it up</button></li>
+    <li><span><strong>Perfect and backwards.</strong> Separation 6 gives AUC = 1. Separation −2 gives an AUC well below 0.5: the scores are upside down, so flipping them would help.</span><button class="btn small" type="button" data-try="perfect">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> scores are drawn (seeded, so the same every time) from two bell curves with spread 1.2 and centres 5 ∓ separation/2, clipped to 0–10. Total 200 people. "Flag" means score ≥ <i>t</i>. AUC is computed by counting every (positive, negative) pair.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Count the four boxes.</strong> Move the threshold and people cross from "not flagged" to "flagged". Positives crossing become TP instead of FN. Negatives crossing become FP instead of TN.</li>
+    <li><strong>Accuracy.</strong> It asks "what share is right overall?": <span class="m">(TP + TN) / <i>N</i></span>. It hides <em>which</em> mistakes you make.</li>
+    <li><strong>Precision.</strong> It asks "of the people I flagged, how many were really positive?": <span class="m">TP / (TP + FP)</span>. False alarms hurt it.</li>
+    <li><strong>Recall.</strong> It asks "of the real positives, how many did I catch?": <span class="m">TP / (TP + FN)</span>. Misses hurt it. It is also called <span class="t">sensitivity</span> or the <span class="t">true positive rate</span>.</li>
+    <li><strong>F1.</strong> It squeezes precision and recall into one number that is high only when both are high. Precision 1 with recall 0 has a plain average of 0.5, but F1 = 0: a model that catches nobody gets no credit.</li>
+    <li><strong>The trade.</strong> Lowering the threshold flags more people. Recall can only go up or stay. False positives can only go up or stay. Precision usually falls, but not always smoothly.</li>
+  </ol>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>With a rare positive class, a model that always says "negative" gets high accuracy and zero recall. If 1% are positive, that useless model is 99% accurate. Always compare with this <span class="t">majority-class baseline</span>.</p>
+  </div>
+</section>
+
+<!-- ============ VIZ 2: worked students ============ -->
+<section class="story" aria-labelledby="s-roc">
+  <h2 id="s-roc"><span class="num">03</span>The ROC curve and AUC, by hand</h2>
+  <p>One threshold gives one confusion matrix. The <span class="t">ROC curve</span> shows every threshold at once. Sort everyone by score, highest first, and walk down the list. Each positive you pass is a hit: step up. Each negative is a false alarm: step right. A good model climbs steeply before it moves right.</p>
+  <p>The two axes are rates. The <span class="t">true positive rate</span> (TPR) is recall. The <span class="t">false positive rate</span> (FPR) is the share of negatives wrongly flagged, <span class="m">FP / (FP + TN)</span>. It equals 1 − <span class="t">specificity</span>, where specificity <span class="m">TN / (FP + TN)</span> is the share of negatives correctly left alone.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Walk the threshold down eight students</h3>
+    <p>The pass/fail logistic model from the previous topic gave these probabilities of passing. Pass is the positive class. The grid on the right compares every passer with every non-passer: a tick means the passer got the higher score.</p>
+  </div>
+  <div class="viz-grid">
+    <div class="viz-stage"><svg id="v2-svg" role="img" aria-label="Eight students placed on a probability line with a threshold, and the ROC staircase they produce."></svg></div>
+    <div class="viz-stage"><svg id="v2-pairs" role="img" aria-label="A 4 by 4 grid comparing each passing student's score with each failing student's score. 14 of the 16 pairs are ticks."></svg></div>
+  </div>
+  <div class="controls">
+    <div class="control grow">
+      <label for="v2-t">Threshold <span class="m"><i>t</i></span></label>
+      <input type="range" id="v2-t" min="0" max="1" step="0.01" value="0.5">
+      <output id="v2-t-out" for="v2-t"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">TP / FP / FN / TN</span><span class="v" id="v2-cm">0</span></div>
+    <div class="readout"><span class="k">Precision</span><span class="v" id="v2-prec">0</span></div>
+    <div class="readout"><span class="k">Recall</span><span class="v" id="v2-rec">0</span></div>
+    <div class="readout"><span class="k">F1</span><span class="v" id="v2-f1">0</span></div>
+    <div class="readout accent"><span class="k">(FPR, TPR)</span><span class="v" id="v2-pt">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>The default ½.</strong> Students 5, 6, 7 are flagged. TP = 3, FP = 0, FN = 1, TN = 4. Precision 1, recall 0.75, F1 ≈ 0.857.</span><button class="btn small" type="button" data-try2="half">Set it up</button></li>
+    <li><span><strong>A lenient 0.2.</strong> Now six students are flagged. Every passer is caught (recall 1) but two non-passers sneak in (precision ≈ 0.67, F1 = 0.80).</span><button class="btn small" type="button" data-try2="low">Set it up</button></li>
+    <li><span><strong>Count the ticks.</strong> 14 of the 16 pairs are ticks, so AUC = 14/16 = 0.875. It is the same as the area under the staircase.</span><button class="btn small" type="button" data-try2="auc">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Scores:</strong> non-passers S1 0.49, S2 0.08, S3 0.10, S4 0.43; passers S5 0.996, S6 0.97, S7 0.71, S8 0.23. A student is flagged when score ≥ <i>t</i>.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-auc">
+  <h3 id="s-auc">What AUC means</h3>
+  <p>The <span class="t">AUC</span> is the area under the ROC curve. It has a neat meaning: pick one positive and one negative at random. AUC is the chance that the positive gets the higher score. So 1 means a perfect ranking, 0.5 means random guessing, and below 0.5 means the scores point the wrong way. It does not depend on any threshold.</p>
+  <p><strong>Tiny example.</strong> Scores P<sub>1</sub> 0.9, N<sub>1</sub> 0.7, P<sub>2</sub> 0.6, N<sub>2</sub> 0.2. Pairs: (P<sub>1</sub>, N<sub>1</sub>) ✓, (P<sub>1</sub>, N<sub>2</sub>) ✓, (P<sub>2</sub>, N<sub>1</sub>) ✗, (P<sub>2</sub>, N<sub>2</sub>) ✓. AUC = 3/4 = 0.75. The staircase visits (0, 0), (0, ½), (½, ½), (½, 1), (1, 1), and its area is ½ × ½ + ½ × 1 = 0.75. Same answer.</p>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>When positives are very rare, ROC can look great while precision is poor. FPR divides by the huge number of negatives, so many false alarms still look like a small rate. Use a <span class="t">precision–recall curve</span> instead in that case.</p>
+  </div>
+  <h3>Evaluating fairly</h3>
+  <ol class="steps">
+    <li><strong>Split first.</strong> Divide the data into a <span class="t">training set</span> (fit the model), a <span class="t">validation set</span> (choose the threshold and settings) and a <span class="t">test set</span> (check the final choice once). A <span class="t">stratified split</span> keeps the class shares similar in each part.</li>
+    <li><strong>No peeking.</strong> Fit preprocessing, such as feature means and spreads for standardising, on training data only. Using all the data <span class="t">leaks</span> information.</li>
+    <li><strong>Touch the test set once.</strong> Never pick the threshold or model by the best test score.</li>
+  </ol>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">04</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Confusion matrix</dt><dd>2 × 2 table of TN, FP, FN, TP: actual class against predicted class.</dd></div>
+    <div><dt>True positive (TP)</dt><dd>Actually positive, predicted positive.</dd></div>
+    <div><dt>False positive (FP)</dt><dd>Actually negative, predicted positive: a false alarm.</dd></div>
+    <div><dt>False negative (FN)</dt><dd>Actually positive, predicted negative: a miss.</dd></div>
+    <div><dt>True negative (TN)</dt><dd>Actually negative, predicted negative.</dd></div>
+    <div><dt>Accuracy</dt><dd>(TP + TN) / <i>N</i>: share of all predictions that are right.</dd></div>
+    <div><dt>Precision</dt><dd>TP / (TP + FP): of those flagged, the share that are really positive.</dd></div>
+    <div><dt>Recall / sensitivity / TPR</dt><dd>TP / (TP + FN): of real positives, the share found.</dd></div>
+    <div><dt>F1 score</dt><dd>Harmonic mean of precision and recall: 2PR / (P + R).</dd></div>
+    <div><dt>Specificity</dt><dd>TN / (FP + TN): of real negatives, the share correctly left alone.</dd></div>
+    <div><dt>False positive rate (FPR)</dt><dd>FP / (FP + TN) = 1 − specificity.</dd></div>
+    <div><dt>Decision threshold</dt><dd>The cut-off <i>t</i>: predict positive when score ≥ <i>t</i>.</dd></div>
+    <div><dt>Majority-class baseline</dt><dd>The accuracy of always predicting the most common class.</dd></div>
+    <div><dt>Imbalanced data</dt><dd>One class is much rarer than the other. Accuracy becomes misleading.</dd></div>
+    <div><dt>ROC curve</dt><dd>TPR against FPR as the threshold sweeps from "flag nobody" (0, 0) to "flag everybody" (1, 1).</dd></div>
+    <div><dt>AUC</dt><dd>Area under the ROC curve = P(random positive scores above random negative).</dd></div>
+    <div><dt>Precision–recall curve</dt><dd>Precision against recall over all thresholds; better for rare positives.</dd></div>
+    <div><dt>Training / validation / test set</dt><dd>Fit / tune / final check. The test set is used once.</dd></div>
+    <div><dt>Stratified split</dt><dd>A split that keeps class proportions the same in each part.</dd></div>
+    <div><dt>Data leakage</dt><dd>Letting information from validation or test data influence training, for example through preprocessing.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">05</span>The maths, gently</h2>
+  <h3>The four headline numbers</h3>
+  <div class="math left">Accuracy = (TP + TN) / <i>N</i><br>Precision = TP / (TP + FP)<br>Recall = TP / (TP + FN)<br>F1 = 2 · Precision · Recall / (Precision + Recall)</div>
+  <dl class="where">
+    <div><dt>TP, FP, FN, TN</dt><dd>the four counts of the confusion matrix</dd></div>
+    <div><dt><i>N</i></dt><dd>the total number of examples, TP + FP + FN + TN</dd></div>
+  </dl>
+  <p>If a denominator is 0 the metric is undefined. For example, flag nobody and precision has nothing to divide by.</p>
+  <p><strong>Why a harmonic mean?</strong> An ordinary average of precision 1 and recall 0 is 0.5, which flatters a useless model. The harmonic mean is 2 × 1 × 0 / (1 + 0) = 0. It is pulled toward the smaller of the two.</p>
+  <p><strong>Worked:</strong> at <i>t</i> = 0.5 the students give TP = 3, FP = 0, FN = 1, TN = 4. Accuracy 7/8, precision 3/3 = 1, recall 3/4 = 0.75, F1 = 2(1)(0.75)/1.75 ≈ 0.857. At <i>t</i> = 0.2: TP = 4, FP = 2, FN = 0, TN = 2. Accuracy 6/8, precision 4/6 ≈ 0.67, recall 1, F1 = 2(0.667)(1)/1.667 = 0.80.</p>
+
+  <h3>The ROC axes and AUC</h3>
+  <div class="math left">TPR = TP / (TP + FN),&nbsp;&nbsp; FPR = FP / (FP + TN)<br>AUC = (number of (positive, negative) pairs where the positive scores higher) / (<i>n</i><sub>+</sub> × <i>n</i><sub>−</sub>)</div>
+  <dl class="where">
+    <div><dt>TPR</dt><dd>true positive rate: share of positives flagged (recall)</dd></div>
+    <div><dt>FPR</dt><dd>false positive rate: share of negatives flagged</dd></div>
+    <div><dt><i>n</i><sub>+</sub>, <i>n</i><sub>−</sub></dt><dd>numbers of positives and negatives; a tied pair counts as ½</dd></div>
+  </dl>
+  <p>For the students, <i>n</i><sub>+</sub> = <i>n</i><sub>−</sub> = 4, so there are 16 pairs. The three high passers beat all four non-passers (12 pairs). The passer with 0.23 beats only 0.08 and 0.10 (2 pairs). AUC = 14/16 = 0.875.</p>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">06</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>Precision = TP/(TP + FP): "of those flagged, how many are right". Recall = TP/(TP + FN): "of real positives, how many found".</li>
+      <li>Lower threshold: recall up, false alarms up, precision usually down.</li>
+      <li>Beware accuracy on imbalanced data: compare with the majority-class baseline.</li>
+      <li>ROC plots TPR against FPR over all thresholds, from (0, 0) to (1, 1). The diagonal is random guessing.</li>
+      <li>AUC = chance a random positive outscores a random negative. 0.5 random, 1 perfect. Count pairs to get it by hand.</li>
+      <li>Fit preprocessing on training data only; use the test set once. For rare positives prefer a precision–recall curve.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">07</span>Go deeper</h2>
+  <p>The ROC curve and the headline metrics worked through by hand, every formula in one place, and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" role="group" id="ws1" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: draw the ROC curve and find the AUC</h4>
+      <p>The eight students from the <a href="#viz2">threshold walk</a> above, with the model's predicted pass probabilities as scores. Passers (positives): 0.996, 0.97, 0.71, 0.23. Non-passers (negatives): 0.49, 0.43, 0.10, 0.08.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="ROC axes: false positive rate across, true positive rate up. The staircase drawn so far, the current point, and at the end the shaded area under it."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Sorted, highest first: P 0.996, P 0.97, P 0.71, N 0.49, N 0.43, P 0.23, N 0.10, N 0.08. &nbsp;<i>n</i><sub>+</sub> = 4, <i>n</i><sub>−</sub> = 4. Start at (FPR, TPR) = (0, 0).</div>
+          <p class="step-why">With the threshold above every score, nobody is flagged, so both rates are 0. Each positive we pass will add 1/4 to TPR, each negative 1/4 to FPR.</p></li>
+        <li><div class="step-work">Lower <i>t</i> to 0.71: three positives flagged. TPR = 3/4 = 0.75, FPR = 0. Point (0, 0.75).</div>
+          <p class="step-why">Passing 0.996 gives (0, 0.25) and 0.97 gives (0, 0.5); we group consecutive same-class steps into one move. Three hits in a row: the curve climbs straight up. A good ranking does exactly this.</p></li>
+        <li><div class="step-work">Lower <i>t</i> to 0.43: two negatives flagged too. FPR = 2/4 = 0.5. Point (0.5, 0.75).</div>
+          <p class="step-why">Two false alarms: the curve moves right without rising.</p></li>
+        <li><div class="step-work">Lower <i>t</i> to 0.23: the last positive. TPR = 4/4 = 1. Point (0.5, 1).</div>
+          <p class="step-why">The weak passer is finally caught, but only after two non-passers. That late hit is what costs area.</p></li>
+        <li><div class="step-work">Lower <i>t</i> to 0.08: the last two negatives. FPR = 1. Point (1, 1).</div>
+          <p class="step-why">Flag everyone and both rates are 1. Every ROC curve ends here.</p></li>
+        <li><div class="step-work">Area under the staircase = 0.5 × 0.75 + 0.5 × 1 = 0.375 + 0.5 = 0.875.</div>
+          <p class="step-why">The staircase is two rectangles: width 0.5 at height 0.75, then width 0.5 at height 1.</p></li>
+        <li><div class="step-work">Check by pairs: the 3 top passers beat all 4 non-passers (12 pairs); 0.23 beats 0.10 and 0.08 (2 pairs). AUC = 14/16 = 0.875.</div>
+          <p class="step-why">Same answer. AUC is the chance that a random passer outscores a random non-passer.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" role="group" data-auto aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: the four metrics at two thresholds</h4>
+      <p>Same eight students. Flag a student when score ≥ <i>t</i>. Try <i>t</i> = 0.5, then <i>t</i> = 0.2.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work"><i>t</i> = 0.5: flagged 0.996, 0.97, 0.71. &nbsp;TP = 3, FP = 0, FN = 1 (0.23), TN = 4.</div>
+          <p class="step-why">We sorted everyone into the four boxes: flagged or not, passer or not.</p></li>
+        <li><div class="step-work">Accuracy = (3 + 4)/8 = 0.875. &nbsp;Precision = 3/(3 + 0) = 1. &nbsp;Recall = 3/(3 + 1) = 0.75.</div>
+          <p class="step-why">No false alarms, so precision is perfect. One passer was missed, so recall is not.</p></li>
+        <li><div class="step-work">F1 = 2 × 1 × 0.75 / (1 + 0.75) = 1.5 / 1.75 ≈ 0.857.</div>
+          <p class="step-why">F1 is the <strong>harmonic mean</strong> of P and R: 2 / (1/P + 1/R), which works out to 2PR / (P + R). It punishes whichever of the two is small, so it sits closer to the smaller number (here 0.857, below the plain average 0.875).</p></li>
+        <li><div class="step-work"><i>t</i> = 0.2: flagged also 0.49, 0.43 and 0.23. &nbsp;TP = 4, FP = 2, FN = 0, TN = 2.</div>
+          <p class="step-why">A lenient threshold catches the weak passer but lets two non-passers in.</p></li>
+        <li><div class="step-work">Accuracy = 6/8 = 0.75. &nbsp;Precision = 4/6 ≈ 0.667. &nbsp;Recall = 4/4 = 1.</div>
+          <p class="step-why">Recall rose to 1 and precision fell. That is the threshold trade in one line.</p></li>
+        <li><div class="step-work">F1 = 2 × 0.667 × 1 / (0.667 + 1) = 0.80.</div>
+          <p class="step-why">F1 went down a little (0.857 to 0.80). Which threshold is "better" depends on whether a miss or a false alarm costs more.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Accuracy</h4>
+      <div class="math">Accuracy = (TP + TN) / <i>N</i></div>
+      <dl class="where">
+        <div><dt>TP, TN</dt><dd>true positives and true negatives: the correct answers</dd></div>
+        <div><dt><i>N</i></dt><dd>all examples, TP + FP + FN + TN</dd></div>
+      </dl>
+      <p class="use-when">the classes are roughly balanced and both mistakes cost the same.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Precision</h4>
+      <div class="math">Precision = TP / (TP + FP)</div>
+      <dl class="where">
+        <div><dt>FP</dt><dd>false positives: false alarms</dd></div>
+      </dl>
+      <p class="use-when">false alarms are expensive ("of those flagged, how many are right?").</p>
+    </li>
+    <li class="formula-card">
+      <h4>Recall (TPR, sensitivity)</h4>
+      <div class="math">Recall = TPR = TP / (TP + FN)</div>
+      <dl class="where">
+        <div><dt>FN</dt><dd>false negatives: real positives you missed</dd></div>
+      </dl>
+      <p class="use-when">misses are expensive ("of the real positives, how many did I find?").</p>
+    </li>
+    <li class="formula-card">
+      <h4>F1 score</h4>
+      <div class="math left">F1 = 2 · Precision · Recall<br>&nbsp;&nbsp;&nbsp;&nbsp;/ (Precision + Recall)</div>
+      <dl class="where">
+        <div><dt>F1</dt><dd>harmonic mean: high only when both are high</dd></div>
+      </dl>
+      <p class="use-when">you want one number that balances precision and recall.</p>
+    </li>
+    <li class="formula-card">
+      <h4>False positive rate and specificity</h4>
+      <div class="math left">FPR = FP / (FP + TN)<br>Specificity = TN / (FP + TN) = 1 − FPR</div>
+      <dl class="where">
+        <div><dt>FP + TN</dt><dd>all real negatives</dd></div>
+      </dl>
+      <p class="use-when">you draw an ROC curve (FPR across, TPR up).</p>
+    </li>
+    <li class="formula-card">
+      <h4>AUC by counting pairs</h4>
+      <div class="math left">AUC = (number of (positive, negative)<br>&nbsp;&nbsp;&nbsp;&nbsp;pairs where the positive scores higher)<br>&nbsp;&nbsp;&nbsp;&nbsp;/ (<i>n</i><sub>+</sub> × <i>n</i><sub>−</sub>)</div>
+      <dl class="where">
+        <div><dt><i>n</i><sub>+</sub>, <i>n</i><sub>−</sub></dt><dd>number of positives and negatives</dd></div>
+        <div><dt>tie</dt><dd>a tied pair counts as ½</dd></div>
+      </dl>
+      <p class="use-when">you want a threshold-free score of how well the model ranks (Example 1).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Threshold rule</h4>
+      <div class="math"><i>ŷ</i> = 1 &nbsp;if&nbsp; score ≥ <i>t</i></div>
+      <dl class="where">
+        <div><dt><i>t</i></dt><dd>threshold: lower it to flag more (recall up, false alarms up)</dd></div>
+      </dl>
+      <p class="use-when">you turn scores into decisions and must trade misses against false alarms.</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"99% accuracy means a great model"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>High accuracy proves the model works.</p></div>
+        <div class="mistake-right"><p>If 1% are positive, "always say negative" is 99% accurate and has recall 0. Always compare with this majority-class baseline, and look at recall and precision.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"F1 is the average of precision and recall"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Precision 1 and recall 0 give F1 = 0.5.</p></div>
+        <div class="mistake-right"><p>F1 is the harmonic mean: 2 × 1 × 0 / (1 + 0) = 0. A model that catches nobody gets no credit.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Lowering the threshold always lowers precision"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Precision falls steadily as you flag more people.</p></div>
+        <div class="mistake-right"><p>Recall can only rise, but precision can bounce. For the students it goes 1, 1, 1, 0.75, 0.6, then <em>up</em> to 0.667 when the weak passer is flagged.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Precision for the eight students as one to eight are flagged: 1, 1, 1, 0.75, 0.6, 0.667, 0.571, 0.5. It dips at five and rises again at six."></svg>
+        <figcaption>Precision after flagging the top 1, 2, …, 8 students.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"A high AUC means few false alarms"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>A great ROC curve means flagged cases are mostly real.</p></div>
+        <div class="mistake-right"><p>With 10 positives and 1000 negatives, TPR 0.9 and FPR 0.05 look fine, but that is 9 hits and 50 false alarms: precision 9/59 ≈ 0.15. For rare positives use a precision–recall curve.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Tune the threshold on the test set"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Try thresholds on the test data and keep the best score.</p></div>
+        <div class="mistake-right"><p>Then the test score is no longer a fair estimate. Choose thresholds and settings on a validation set, and use the test set once at the end.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="logistic-regression.html"><span class="lead-kicker">Look back</span><span class="lead-title">Logistic regression &amp; GDA</span><span class="lead-why">Where the eight students' scores came from.</span></a></li>
+    <li><a class="lead-card" href="bias-variance.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Bias-variance, overfitting &amp; cross-validation</span><span class="lead-why">How to split data and validate fairly, so these metrics mean something.</span></a></li>
+    <li><a class="lead-card" href="lagrange-kkt.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Constrained optimization, Lagrange &amp; KKT</span><span class="lead-why">The maths needed for the next classifier, the support vector machine.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="logistic-regression.html"><small>← Previous</small><span class="title">Logistic regression &amp; GDA</span></a>
+  <a class="next" href="lagrange-kkt.html"><small>Next →</small><span class="title">Constrained optimization, Lagrange &amp; KKT</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /** Metrics from labels (1 = positive) and scores at threshold t (flag when score >= t). */
+  function confusion(scores, labels, t) {
+    var c = { tp: 0, fp: 0, fn: 0, tn: 0 };
+    for (var i = 0; i < scores.length; i++) {
+      var f = scores[i] >= t;
+      if (labels[i]) { if (f) c.tp++; else c.fn++; } else { if (f) c.fp++; else c.tn++; }
+    }
+    c.n = scores.length;
+    c.acc = (c.tp + c.tn) / c.n;
+    c.prec = c.tp + c.fp ? c.tp / (c.tp + c.fp) : NaN;
+    c.rec = c.tp + c.fn ? c.tp / (c.tp + c.fn) : NaN;
+    c.f1 = isFinite(c.prec) && isFinite(c.rec) && c.prec + c.rec > 0 ? 2 * c.prec * c.rec / (c.prec + c.rec) : NaN;
+    c.fpr = c.fp + c.tn ? c.fp / (c.fp + c.tn) : NaN;
+    return c;
+  }
+  /** ROC staircase points [[fpr, tpr], ...] from all thresholds (tied scores move together). */
+  function rocPoints(scores, labels) {
+    var idx = V.range(scores.length).sort(function (a, b) { return scores[b] - scores[a]; });
+    var P = 0, N = 0; labels.forEach(function (l) { if (l) P++; else N++; });
+    var tp = 0, fp = 0, pts = [[0, 0]];
+    for (var k = 0; k < idx.length; k++) {
+      if (labels[idx[k]]) tp++; else fp++;
+      if (k + 1 < idx.length && scores[idx[k + 1]] === scores[idx[k]]) continue;
+      pts.push([fp / N, tp / P]);
+    }
+    return pts;
+  }
+  /** AUC by counting pairs (ties count one half). */
+  function aucPairs(scores, labels) {
+    var good = 0, tot = 0;
+    for (var i = 0; i < scores.length; i++) if (labels[i]) for (var j = 0; j < scores.length; j++) if (!labels[j]) {
+      tot++; good += scores[i] > scores[j] ? 1 : scores[i] === scores[j] ? 0.5 : 0;
+    }
+    return good / tot;
+  }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
+  function f3(x) { return isFinite(x) ? V.fmt(x, 3) : 'undefined (0 ÷ 0)'; }
+
+  /** Draw ROC axes, curve and point into plot P (square). */
+  function makeRoc(svg) {
+    var P = V.plot(svg, { w: 340, h: 340, m: { t: 16, r: 16, b: 40, l: 44 }, x: [0, 1], y: [0, 1] });
+    var area = V.svg('path', { 'class': 'fs-green' }, P.layer('area'));
+    V.axes(P.layer('axes', true), P.xs, P.ys, { xTicks: 4, yTicks: 4, xLabel: 'FPR', yLabel: 'TPR (recall)' });
+    V.svg('line', { x1: P.xs(0), y1: P.ys(0), x2: P.xs(1), y2: P.ys(1), 'class': 'leader' }, P.layer('diag'));
+    V.svg('text', { x: P.xs(0.62), y: P.ys(0.52), 'class': 'ann', text: 'random' }, P.layer('diag'));
+    var line = V.svg('path', { 'class': 'curve s-green' }, P.layer('curve'));
+    var dot = V.svg('circle', { r: 7, 'class': 'f-accent s-surface', 'stroke-width': 2 }, P.layer('dot', true));
+    return {
+      P: P,
+      draw: function (pts, cur) {
+        var px = pts.map(function (p) { return [P.xs(p[0]), P.ys(p[1])]; });
+        // staircase: horizontal then vertical between consecutive points
+        var st = [px[0]];
+        for (var i = 1; i < px.length; i++) { st.push([px[i][0], px[i - 1][1]]); st.push(px[i]); }
+        line.setAttribute('d', V.path(st));
+        area.setAttribute('d', V.path(st) + 'L' + P.xs(1) + ',' + P.ys(0) + 'L' + P.xs(0) + ',' + P.ys(0) + 'Z');
+        V.attr(dot, { cx: P.xs(cur[0]), cy: P.ys(cur[1]) });
+      }
+    };
+  }
+
+  /* ================= VIZ 1 ================= */
+  var NTOT = 200, SD = 1.2;
+  var rng = V.rng(2024), ZP = [], ZN = [];
+  for (var i = 0; i < NTOT; i++) { ZP.push(V.gauss(rng)); ZN.push(V.gauss(rng)); }
+  var s1 = { t: 5, d: 2.5, prev: 0.5, scores: [], labels: [] };
+  function build1() {
+    var np = Math.round(s1.prev * NTOT), nn = NTOT - np;
+    s1.scores = []; s1.labels = [];
+    for (var k = 0; k < np; k++) { s1.scores.push(V.clamp(5 + s1.d / 2 + SD * ZP[k], 0, 10)); s1.labels.push(1); }
+    for (k = 0; k < nn; k++) { s1.scores.push(V.clamp(5 - s1.d / 2 + SD * ZN[k], 0, 10)); s1.labels.push(0); }
+    s1.roc = rocPoints(s1.scores, s1.labels);
+    s1.auc = aucPairs(s1.scores, s1.labels);
+  }
+  var svg1 = V.$('#v1-svg');
+  var P1 = V.plot(svg1, { w: 640, h: 340, m: { t: 24, r: 16, b: 40, l: 44 }, x: [0, 10], y: [-40, 40] });
+  var shade1 = V.svg('rect', { 'class': 'fs-accent', 'fill-opacity': 0.6 }, P1.layer('shade'));
+  V.axes(P1.layer('axes', true), P1.xs, P1.ys, { xTicks: 10, yTicks: 4, grid: false, xLabel: 'risk score', fmtY: function (v) { return V.num(Math.abs(v)); } });
+  var bars1 = P1.layer('bars');
+  V.svg('line', { x1: P1.x0, x2: P1.x1, y1: P1.ys(0), y2: P1.ys(0), 'class': 'ax' }, P1.layer('base'));
+  var tLine = V.svg('line', { 'class': 'curve s-accent' }, P1.layer('tline', true));
+  var lab = P1.layer('lab', true);
+  var labs = { tp: null, fn: null, fp: null, tn: null };
+  Object.keys(labs).forEach(function (k) { labs[k] = V.svg('text', { 'class': 'lbl', 'text-anchor': 'middle' }, lab); });
+  V.svg('text', { x: P1.x0 + 6, y: P1.y1 + 2, 'class': 'lbl-muted', text: 'sick (positives) ↑' }, lab);
+  V.svg('text', { x: P1.x0 + 6, y: P1.y0 - 6, 'class': 'lbl-muted', text: 'healthy (negatives) ↓' }, lab);
+  var roc1 = makeRoc(V.$('#v1-roc'));
+  var BW = 0.25;
+
+  function draw1() {
+    var t = s1.t, c = confusion(s1.scores, s1.labels, t);
+    var nb = Math.round(10 / BW), hp = new Array(nb).fill(0), hn = new Array(nb).fill(0);
+    s1.scores.forEach(function (s, i) { var b = Math.min(nb - 1, Math.floor(s / BW)); if (s1.labels[i]) hp[b]++; else hn[b]++; });
+    var mx = Math.max(10, Math.max.apply(null, hp), Math.max.apply(null, hn));
+    P1.ys = V.scale([-mx * 1.15, mx * 1.15], [P1.y0, P1.y1]);
+    V.axes(P1.layer('axes', true), P1.xs, P1.ys, { xTicks: 10, yTicks: 4, grid: false, xLabel: 'risk score', fmtY: function (v) { return V.num(Math.abs(v)); } });
+    V.clear(bars1);
+    for (var b = 0; b < nb; b++) {
+      var x0 = P1.xs(b * BW) + 1, wpx = P1.xs(BW) - P1.xs(0) - 2, flagged = b * BW >= t - 1e-9;
+      if (hp[b]) V.svg('rect', { x: x0, width: wpx, y: P1.ys(hp[b]), height: P1.ys(0) - P1.ys(hp[b]), 'class': 'f-red', 'fill-opacity': flagged ? 0.9 : 0.3 }, bars1);
+      if (hn[b]) V.svg('rect', { x: x0, width: wpx, y: P1.ys(0), height: P1.ys(-hn[b]) - P1.ys(0), 'class': 'f-blue', 'fill-opacity': flagged ? 0.9 : 0.3 }, bars1);
+    }
+    var tx = P1.xs(t);
+    V.attr(shade1, { x: tx, y: P1.y1, width: Math.max(0, P1.x1 - tx), height: P1.y0 - P1.y1 });
+    V.attr(tLine, { x1: tx, x2: tx, y1: P1.y1 - 8, y2: P1.y0 });
+    var ly = P1.ys(mx * 0.85), ny = P1.ys(-mx * 0.85) + 4;
+    V.attr(labs.tp, { x: Math.min(tx + 36, P1.x1 - 24), y: ly, text: 'TP ' + c.tp });
+    V.attr(labs.fn, { x: Math.max(tx - 36, P1.x0 + 24), y: ly, text: 'FN ' + c.fn });
+    V.attr(labs.fp, { x: Math.min(tx + 36, P1.x1 - 24), y: ny, text: 'FP ' + c.fp });
+    V.attr(labs.tn, { x: Math.max(tx - 36, P1.x0 + 24), y: ny, text: 'TN ' + c.tn });
+    roc1.draw(s1.roc, [c.fpr, c.rec]);
+    V.text('#v1-tp', c.tp); V.text('#v1-fp', c.fp); V.text('#v1-fn', c.fn); V.text('#v1-tn', c.tn);
+    V.text('#v1-acc', V.pct(c.acc, 1));
+    V.text('#v1-prec', isFinite(c.prec) ? V.pct(c.prec, 1) : 'undefined (0 ÷ 0)');
+    V.text('#v1-rec', V.pct(c.rec, 1));
+    V.text('#v1-f1', f3(c.f1));
+    V.text('#v1-fpr', V.pct(c.fpr, 1));
+    V.text('#v1-auc', V.fmt(s1.auc, 3));
+    var base = Math.max(c.tp + c.fn, c.fp + c.tn) / c.n;
+    var el = V.$('#v1-verdict'), msg, cls = '';
+    if (Math.abs(s1.auc - 0.5) < 0.06) { msg = 'AUC ≈ 0.5: the scores carry almost no information. Every threshold sits near the diagonal, like guessing.'; cls = 'bad'; }
+    else if (s1.auc < 0.5) { msg = 'AUC below 0.5: positives tend to get LOWER scores than negatives. The ranking is upside down.'; cls = 'bad'; }
+    else if (c.acc <= base + 1e-9) { msg = 'Accuracy ' + V.pct(c.acc, 1) + ' is no better than the "always say ' + (c.tp + c.fn > c.fp + c.tn ? 'positive' : 'negative') + '" baseline of ' + V.pct(base, 1) + '. Look at recall and precision instead.'; cls = 'bad'; }
+    else if (c.rec > 0.95 && c.prec < 0.8) msg = 'Almost no misses, but ' + plural(c.fp, 'false alarm') + '. Good when missing a positive is the costly mistake.';
+    else if (isFinite(c.prec) && c.prec > 0.95 && c.rec < 0.8) msg = 'Flags are almost always right, but ' + plural(c.fn, 'positive') + ' missed. Good when false alarms are the costly mistake.';
+    else { msg = 'A balance: ' + plural(c.fp, 'false alarm') + ' and ' + plural(c.fn, 'miss', 'misses') + '. The baseline "always the majority class" would score ' + V.pct(base, 1) + ' accuracy.'; cls = 'good'; }
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  var t1 = V.bindSlider('#v1-t', { out: '#v1-t-out', fmt: function (v) { return V.fmt(v, 1); }, onInput: function (v) { s1.t = v; draw1(); } });
+  var d1 = V.bindSlider('#v1-d', { out: '#v1-d-out', fmt: function (v) { return V.fmt(v, 1); }, onInput: function (v) { s1.d = v; build1(); draw1(); } });
+  var p1 = V.bindSlider('#v1-prev', { out: '#v1-prev-out', fmt: function (v) { return V.pct(v); }, onInput: function (v) { s1.prev = v; build1(); draw1(); } });
+  V.drag(tLine, {
+    svg: svg1, label: 'Threshold line. Drag, or use left and right arrow keys.', keyStep: P1.xs(0.1) - P1.xs(0),
+    getPos: function () { return { x: P1.xs(s1.t), y: 0 }; },
+    onMove: function (p) { var v = V.clamp(Math.round(P1.xs.invert(p.x) * 10) / 10, 0, 10); t1.set(v); }
+  });
+  tLine.setAttribute('stroke-width', 4);
+  var TRY1 = { low: [3, 2.5, 0.5], high: [7, 2.5, 0.5], rare: [5, 2.5, 0.05], random: [5, 0, 0.5], perfect: [5, 6, 0.5] };
+  V.$$('[data-try]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var p = TRY1[btn.getAttribute('data-try')];
+      s1.t = p[0]; s1.d = p[1]; s1.prev = p[2];
+      t1.set(p[0], true); d1.set(p[1], true); p1.set(p[2], true);
+      build1(); draw1();
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  build1(); draw1();
+
+  /* ================= VIZ 2: eight students ================= */
+  var SC = [0.49, 0.08, 0.10, 0.43, 0.996, 0.97, 0.71, 0.23], LB = [0, 0, 0, 0, 1, 1, 1, 1];
+  var svg2 = V.$('#v2-svg');
+  // left: number line on top, ROC below (one svg)
+  var W = 400, H = 440;
+  V.attr(svg2, { viewBox: '0 0 ' + W + ' ' + H });
+  var nl = V.scale([0, 1], [30, W - 20]);
+  var g2 = V.svg('g', {}, svg2);
+  V.svg('line', { x1: nl(0), x2: nl(1), y1: 60, y2: 60, 'class': 'ax' }, g2);
+  [0, 0.25, 0.5, 0.75, 1].forEach(function (v) { V.svg('line', { x1: nl(v), x2: nl(v), y1: 104, y2: 109, 'class': 'ax' }, g2); });
+  V.svg('line', { x1: nl(0), x2: nl(1), y1: 106, y2: 106, 'class': 'grid' }, g2);
+  [0, 0.25, 0.5, 0.75, 1].forEach(function (v) { V.svg('text', { x: nl(v), y: 122, 'class': 'tick', 'text-anchor': 'middle', text: V.num(v) }, g2); });
+  var dots2 = SC.map(function (s, i) {
+    var up = LB[i] === 1, gg = V.svg('g', {}, g2);
+    // spread overlapping labels
+    var c = V.svg('circle', { cx: nl(s), cy: 60, r: 6, 'class': up ? 'f-red' : 'f-blue' }, gg);
+    V.svg('text', { x: nl(s), y: up ? 46 - ((i === 5) ? 14 : 0) : 82 + ((i === 2) ? 14 : 0), 'class': 'lbl-sm', 'text-anchor': 'middle', text: String(i + 1) }, gg);
+    return c;
+  });
+  V.svg('text', { x: 30, y: 18, 'class': 'lbl-muted', text: 'passers above, non-passers below' }, g2);
+  var tl2 = V.svg('line', { y1: 24, y2: 106, 'class': 'curve s-accent' }, g2);
+  var rocSvgG = V.svg('svg', { x: 30, y: 136, width: 300, height: 300, viewBox: '0 0 340 340' }, svg2);
+  var roc2 = makeRoc(rocSvgG);
+  var pts2 = rocPoints(SC, LB);
+
+  // pair grid
+  var svgP = V.$('#v2-pairs');
+  V.attr(svgP, { viewBox: '0 0 300 320' });
+  var pos = [4, 5, 6, 7], neg = [0, 1, 2, 3], cs = 52, ox = 80, oy = 70;
+  V.svg('text', { x: ox + cs * 2, y: 20, 'class': 'lbl-muted', 'text-anchor': 'middle', text: 'non-passers (negatives)' }, svgP);
+  V.svg('text', { x: 16, y: oy + cs * 2, 'class': 'lbl-muted', 'text-anchor': 'middle', transform: 'rotate(-90 16 ' + (oy + cs * 2) + ')', text: 'passers (positives)' }, svgP);
+  var good = 0;
+  neg.forEach(function (n, c) { V.svg('text', { x: ox + c * cs + cs / 2, y: oy - 10, 'class': 'lbl-sm', 'text-anchor': 'middle', text: SC[n] }, svgP); });
+  pos.forEach(function (p, r) {
+    V.svg('text', { x: ox - 8, y: oy + r * cs + cs / 2 + 4, 'class': 'lbl-sm', 'text-anchor': 'end', text: SC[p] }, svgP);
+    neg.forEach(function (n, c) {
+      var ok = SC[p] > SC[n]; if (ok) good++;
+      V.svg('rect', { x: ox + c * cs + 2, y: oy + r * cs + 2, width: cs - 4, height: cs - 4, rx: 4, 'class': ok ? 'fs-green s-green' : 'fs-red s-red', 'stroke-width': 1 }, svgP);
+      V.svg('text', { x: ox + c * cs + cs / 2, y: oy + r * cs + cs / 2 + 6, 'class': 'lbl', 'text-anchor': 'middle', text: ok ? '✓' : '✗' }, svgP);
+    });
+  });
+  V.svg('text', { x: ox + cs * 2, y: oy + cs * 4 + 30, 'class': 'lbl', 'text-anchor': 'middle', text: 'AUC = ' + good + '/16 = ' + V.fmt(good / 16, 3) }, svgP);
+
+  function draw2(t) {
+    var c = confusion(SC, LB, t);
+    V.attr(tl2, { x1: nl(t), x2: nl(t) });
+    dots2.forEach(function (d, i) { d.setAttribute('fill-opacity', SC[i] >= t ? 1 : 0.3); });
+    roc2.draw(pts2, [c.fpr, c.rec]);
+    V.text('#v2-cm', c.tp + ' / ' + c.fp + ' / ' + c.fn + ' / ' + c.tn);
+    V.text('#v2-prec', f3(c.prec));
+    V.text('#v2-rec', f3(c.rec));
+    V.text('#v2-f1', f3(c.f1));
+    V.text('#v2-pt', '(' + V.fmt(c.fpr, 2) + ', ' + V.fmt(c.rec, 2) + ')');
+    var flagged = SC.map(function (s, i) { return s >= t ? i + 1 : null; }).filter(function (x) { return x; });
+    V.text('#v2-verdict', flagged.length ? 'Flagged as pass: students ' + flagged.join(', ') + '. Accuracy ' + (c.tp + c.tn) + '/8.' : 'Nobody is flagged: the ROC point sits at (0, 0) and precision is undefined.');
+  }
+  var t2 = V.bindSlider('#v2-t', { out: '#v2-t-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: draw2 });
+  var TRY2 = { half: 0.5, low: 0.2, auc: 0.5 };
+  V.$$('[data-try2]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      t2.set(TRY2[btn.getAttribute('data-try2')]);
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw2(t2.get());
+})();
+/* ================= GO DEEPER: ROC stepper and precision picture ================= */
+(function () {
+  'use strict';
+  var SC = [0.49, 0.08, 0.10, 0.43, 0.996, 0.97, 0.71, 0.23], LB = [0, 0, 0, 0, 1, 1, 1, 1];
+  var order = V.range(SC.length).sort(function (a, b) { return SC[b] - SC[a]; });
+  // staircase after flagging the top k students
+  var pts = [[0, 0]], tp = 0, fp = 0, prec = [];
+  order.forEach(function (k) { if (LB[k]) tp++; else fp++; pts.push([fp / 4, tp / 4]); prec.push(tp / (tp + fp)); });
+  /* ---- Example 1: ROC staircase ---- */
+  var svg = V.$('#ws1-svg');
+  var P = V.plot(svg, { w: 320, h: 230, m: { t: 24, r: 14, b: 34, l: 40 }, x: [0, 1], y: [0, 1] });
+  V.axes(P.layer('axes', true), P.xs, P.ys, { xTicks: 4, yTicks: 4, xLabel: 'FPR', yLabel: 'TPR' });
+  var area = V.svg('path', { 'class': 'fs-green' }, P.layer('area'));
+  V.svg('line', { x1: P.xs(0), y1: P.ys(0), x2: P.xs(1), y2: P.ys(1), 'class': 'curve thin dotted s-muted' }, P.layer('diag'));
+  var stair = V.svg('path', { 'class': 'curve s-blue' }, P.layer('stair'));
+  var dot = V.svg('circle', { r: 6, 'class': 'f-accent' }, P.layer('dot', true));
+  var K = [0, 3, 5, 6, 8, 8, 8];           // students flagged after each step
+  var TH = ['above 1', '0.71', '0.43', '0.23', '0.08', '0.08', '0.08'];
+  function draw(i) {
+    var p = pts.slice(0, K[i] + 1), cur = p[p.length - 1];
+    V.attr(stair, { d: V.path(p.map(function (q) { return [P.xs(q[0]), P.ys(q[1])]; })) });
+    V.attr(dot, { cx: P.xs(cur[0]), cy: P.ys(cur[1]) });
+    if (i >= 5) {
+      var a = pts.map(function (q) { return [P.xs(q[0]), P.ys(q[1])]; });
+      a.push([P.xs(1), P.ys(0)]);
+      V.attr(area, { d: V.path(a) + 'Z', visibility: null });
+    } else V.attr(area, { visibility: 'hidden' });
+    V.text('#ws1-cap', 't = ' + TH[i] + ', point (FPR, TPR) = (' + V.fmt(cur[0], 2) + ', ' + V.fmt(cur[1], 2) + ')' + (i >= 5 ? ', AUC = 0.875' : ''));
+  }
+  V.stepper('#ws1', { onStep: draw });
+
+  /* ---- Mistake picture: precision as more students are flagged ---- */
+  var m = V.$('#mk1-svg');
+  V.attr(m, { viewBox: '0 0 420 170' });
+  var xs = V.scale([0.5, 8.5], [40, 410]), ys = V.scale([0.4, 1.05], [140, 12]);
+  V.svg('line', { 'class': 'ax', x1: 40, x2: 410, y1: 140, y2: 140 }, m);
+  V.svg('line', { 'class': 'ax', x1: 40, x2: 40, y1: 12, y2: 140 }, m);
+  [0.5, 0.75, 1].forEach(function (v) { V.svg('text', { x: 34, y: ys(v) + 4, 'text-anchor': 'end', 'class': 'tick', text: V.fmt(v, 2) }, m); });
+  V.svg('path', { 'class': 'curve thin s-blue', d: V.path(prec.map(function (v, k) { return [xs(k + 1), ys(v)]; })) }, m);
+  prec.forEach(function (v, k) {
+    V.svg('circle', { cx: xs(k + 1), cy: ys(v), r: k === 5 ? 6 : 4, 'class': k === 5 ? 'f-accent' : 'f-blue' }, m);
+    V.svg('text', { x: xs(k + 1), y: 158, 'text-anchor': 'middle', 'class': 'tick', text: String(k + 1) }, m);
+  });
+  V.svg('text', { x: xs(6), y: ys(prec[5]) - 12, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'up: ' + V.fmt(prec[5], 3) }, m);
+})();
+</script>
+</body>
+</html>

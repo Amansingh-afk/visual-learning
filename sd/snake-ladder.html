@@ -1,0 +1,838 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snake and ladder / tic-tac-toe · System design</title>
+<meta name="description" content="How to run a 90-minute machine-coding round on snake and ladder (and tic-tac-toe): a board that validates itself, injectable dice, house rules as strategies and a decorator, deterministic tests, an O(1) tic-tac-toe win check, and complete runnable Python.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">Snake and ladder / tic-tac-toe</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD question 7 of 14</p>
+  <h1>Machine coding: snake and ladder / tic-tac-toe</h1>
+  <p class="big-idea">The game logic is easy. The round is graded on <em>working, readable code delivered on time, with randomness you can control in tests and house rules you can swap without editing the game</em>.</p>
+  <div class="hero-meta"><span>90-minute machine-coding round</span><span>Level: SDE-1 to senior</span><span>Uses: <a href="behavioral.html">strategy, decorator</a>, <a href="solid.html">SOLID</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Write a working snake and ladder game. The board has 100 squares with snakes and ladders; two or more players take turns rolling a die; the first to reach 100 wins. You have 90 minutes; we'll run it and then ask for changes.</p>
+    <p class="sd-q-meta">The most common machine-coding prompt, with tic-tac-toe as its sibling. Both are below; the approach is the same.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Does it run, end to end, in time? Can they read it in five minutes?</li>
+      <li>Is randomness injected so the game is testable and replayable?</li>
+      <li>When they say "now a six gives an extra turn" or "now overshooting bounces back", is it a new class or an edit to the game loop?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 90-minute machine-coding round">
+  <span class="sd-label"><span>Time budget</span><span>90 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:5"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">10-15</span></a></li>
+    <li style="--m:5"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">15-20</span></a></li>
+    <li style="--m:45"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">20-65</span></a></li>
+    <li style="--m:10"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Extensions</span><span class="tb-min">65-75</span></a></li>
+    <li style="--m:10"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">75-85</span></a></li>
+    <li style="--m:5"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Demo</span><span class="tb-min">85-90</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Rules to pin down before typing</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Before I code, let me pin down the rules people play differently, because each one is a branch in the code: the finish, sixes, and what the board allows.</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> A board of N squares (100 by default) with snakes (down) and ladders (up), given as input.</li>
+        <li><b>F2</b> Two or more players take turns; each rolls one six-sided die and moves; landing on a snake head or ladder foot jumps.</li>
+        <li><b>F3</b> Overshooting the last square: the move is wasted (default) or bounces back. Configurable.</li>
+        <li><b>F4</b> Optional: a six gives another roll, at most two extra rolls in a row, so a third six ends the turn.</li>
+        <li><b>F5</b> The first player to land exactly on N wins; the game reports every move.</li>
+        <li><b>N1</b> Deterministic tests: dice are injected. Invalid boards are rejected when built.</li>
+        <li class="out"><b>—</b> Out of scope: a UI, networked play, saving games. Input is in code or a simple config.</li>
+      </ul>
+      <p>Questions: "Can a snake's tail land on a ladder, so jumps chain? I'll forbid chains: it's ambiguous and allows cycles." "Console output, or is a move log enough? I'll return Move objects and print them in main."</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Each house rule you name now becomes a strategy later. You are designing while asking.</li>
+        <li><b>Draw now</b>Nothing fancy: the rule list. In machine coding, the code is the diagram.</li>
+        <li><b>Seniority signal</b>Rejecting invalid boards (chains, jumps on square 1 or N) up front.</li>
+        <li><b>Common mistake</b>Fifteen minutes of questions. Five, then code.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">Entities, and what will change</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Class</th><th scope="col">Kind</th><th scope="col">Responsibility</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Jump</th><td>Value object</td><td>start → end; it's a snake if end &lt; start. One class, not Snake and Ladder</td></tr>
+            <tr><th scope="row">Board</th><td>Entity</td><td>Size and jumps; validates itself once; answers <code>jump_at(square)</code> in O(1)</td></tr>
+            <tr><th scope="row">Player</th><td>Entity</td><td>Name and position</td></tr>
+            <tr><th scope="row">Dice</th><td>Interface</td><td>RandomDice (seeded) for play, ScriptedDice for tests and replays</td></tr>
+            <tr><th scope="row">MoveRule</th><td>Interface</td><td>Where a roll takes you; whether you roll again</td></tr>
+            <tr><th scope="row">Game</th><td>Controller</td><td>Turn order, applying a roll, detecting the winner, the move log</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul class="script">
+        <li>Snakes and ladders are the same thing with a different sign, so it's one Jump class with a derived kind. Two classes with identical code would be the first smell they'd point at.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>Merging Snake and Ladder shows you model behaviour, not words in the prompt.</li>
+        <li><b>Seniority signal</b>Naming the two things that will change (dice, rules) before writing a line.</li>
+        <li><b>Common mistake</b>A Cell class for each of 100 squares. A dict from square to jump is all the board needs.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Class diagram, built up in four steps</h2><span class="phase-time">min 10-15</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>Five minutes on the diagram at most in machine coding. Board and values, the game, dice, then rules.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">Snake and ladder: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 540" role="img" aria-label="Class diagram. Board composes many Jumps. Game uses a Board, composes Players and a log of Moves, and uses a Dice interface implemented by RandomDice and ScriptedDice, and a MoveRule interface implemented by ExactFinish, BounceBack and SixGivesExtraTurn, which also wraps another MoveRule as a decorator."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Board and values"><b>Board and values.</b> Board owns its Jumps and checks them once: on the board, not on square 1 or N, no two from the same square, no chains. Player and Move are plain data.</li>
+      <li data-title="Game"><b>Game.</b> A deque of players is the turn order: rotate to pass the turn, don't rotate for an extra roll.</li>
+      <li data-title="Dice"><b>Dice.</b> Injected. RandomDice takes a seed, so any game can be replayed; ScriptedDice plays a fixed list of rolls.</li>
+      <li data-title="Rules"><b>Rules.</b> The finish rule is a strategy. "Six gives an extra turn" is a decorator around any finish rule.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>◆ composition</li><li>◇ aggregation (decorator wraps)</li><li>△ implements</li><li>→ uses</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>The decorator is the neat part: <code>SixGivesExtraTurn(BounceBack())</code> combines two house rules without a class per combination. Three finish rules and two extra-turn rules are five small classes instead of six combination classes, and the gap grows with every new rule. Each layer answers what it owns and asks the one inside for the rest:</p>
+      <dl class="sd-kv">
+        <dt>target(98, 4)</dt><dd>SixGivesExtraTurn passes it to BounceBack, which answers 98</dd>
+        <dt>extra_turn(6, 0)</dt><dd>SixGivesExtraTurn answers yes; for any other roll it asks the inner rule</dd>
+      </dl>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-15</span></p>
+      <ul>
+        <li><b>Why say this</b>A decorator that stacks rules is the extension answer they're looking for, shown before they ask.</li>
+        <li><b>Draw now</b>Six boxes and arrows; skip fields. Then start typing.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">Patterns, each tied to a rule that changes</h2><span class="phase-time">min 15-20</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Pattern</th><th scope="col">Change it absorbs</th><th scope="col">Here</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">Strategy</th><td>Two dice, a loaded die for testing, a replay from a log</td><td>Dice</td></tr>
+            <tr class="pick"><th scope="row">Strategy</th><td>Exact finish vs bounce back</td><td>MoveRule</td></tr>
+            <tr class="pick"><th scope="row">Decorator</th><td>"A six rolls again" on top of any finish rule</td><td>SixGivesExtraTurn</td></tr>
+            <tr><th scope="row">Observer</th><td>Console printer, a UI, a stats collector</td><td>Not needed: <code>play_turn</code> returns a Move; callers print it</td></tr>
+            <tr><th scope="row">Factory</th><td>Boards from a config file</td><td>A <code>Board.from_config</code> classmethod if asked</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>A number for the guard: on this standard board with exact finish, one player needs about 60 rolls on average, median 47, and the 95th percentile is 146 (20,000 seeded simulations). So <code>play()</code> refuses to run past 10,000 turns: a misconfigured board fails loudly instead of looping forever.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 15-20</span></p>
+      <ul>
+        <li><b>Why say this</b>Three patterns, each with the sentence "this is the change it absorbs".</li>
+        <li><b>Seniority signal</b>Returning Move values instead of printing inside the game: the core is testable and the UI is swappable.</li>
+        <li><b>Common mistake</b><code>random.randint</code> called inside <code>play_turn</code>: untestable without monkeypatching.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code: a vertical slice first, then widen</h2><span class="phase-time">min 20-65</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Plan: by minute 35, Board + Game + ScriptedDice with one rule play a full game. Then validation, RandomDice, BounceBack and the decorator. I run the file after every class.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="60">
+        <figcaption>snake_ladder.py · complete and runnable: <code>python3 snake_ladder.py</code></figcaption>
+        <pre><code>"""Snake and ladder, machine-coding style: a complete answer in one file.
+
+Run:  python3 snake_ladder.py
+"""
+from __future__ import annotations
+
+import random
+from abc import ABC, abstractmethod
+from collections import deque
+from dataclasses import dataclass, field
+from enum import Enum
+
+
+# ---------- errors, enums, value objects ----------
+class GameError(Exception):
+    pass
+
+
+class GameStatus(Enum):
+    NOT_STARTED = "not started"
+    IN_PROGRESS = "in progress"
+    FINISHED = "finished"
+
+
+class JumpKind(Enum):
+    SNAKE = "snake"
+    LADDER = "ladder"
+
+
+@dataclass(frozen=True)
+class Jump:
+    start: int
+    end: int
+
+    @property
+    def kind(self) -&gt; JumpKind:
+        return JumpKind.LADDER if self.end &gt; self.start else JumpKind.SNAKE
+
+
+@dataclass
+class Player:
+    name: str
+    position: int = 0                    # 0 = off the board, before square 1
+
+
+@dataclass(frozen=True)
+class Move:
+    """One turn, for the log and for observers."""
+    player: str
+    roll: int
+    start: int
+    end: int
+    jump: JumpKind | None
+    extra_turn: bool
+
+
+# ---------- the board: validates itself once ----------
+class Board:
+    def __init__(self, size: int, jumps: list[Jump]) -&gt; None:
+        if size &lt; 4:
+            raise GameError("board too small")
+        self.size = size
+        self._jumps: dict[int, Jump] = {}
+        for j in jumps:
+            if not (1 &lt; j.start &lt; size and 1 &lt;= j.end &lt;= size) or j.start == j.end:
+                raise GameError(f"jump {j} is off the board or on start/finish")
+            if j.start in self._jumps:
+                raise GameError(f"two jumps start at {j.start}")
+            self._jumps[j.start] = j
+        for j in self._jumps.values():
+            if j.end in self._jumps:                  # no chains, so no cycles either
+                raise GameError(f"jump {j} lands on another jump")
+
+    def jump_at(self, square: int) -&gt; Jump | None:
+        return self._jumps.get(square)
+
+
+# ---------- extension points ----------
+class Dice(ABC):
+    @abstractmethod
+    def roll(self) -&gt; int: ...
+
+
+class RandomDice(Dice):
+    def __init__(self, count: int = 1, faces: int = 6, seed: int | None = None) -&gt; None:
+        self.count, self.faces, self._rng = count, faces, random.Random(seed)
+
+    def roll(self) -&gt; int:
+        return sum(self._rng.randint(1, self.faces) for _ in range(self.count))
+
+
+class ScriptedDice(Dice):
+    """For tests and for replaying a game."""
+
+    def __init__(self, rolls: list[int]) -&gt; None:
+        self._rolls = deque(rolls)
+
+    def roll(self) -&gt; int:
+        return self._rolls.popleft()
+
+
+class MoveRule(ABC):
+    """Strategy for the house rules that people argue about."""
+
+    @abstractmethod
+    def target(self, position: int, roll: int, size: int) -&gt; int: ...
+
+    def extra_turn(self, roll: int, sixes_so_far: int) -&gt; bool:
+        return False
+
+
+class ExactFinish(MoveRule):
+    """Overshooting the last square wastes the turn."""
+
+    def target(self, position: int, roll: int, size: int) -&gt; int:
+        return position + roll if position + roll &lt;= size else position
+
+
+class BounceBack(MoveRule):
+    """Overshoot by k and you bounce back k squares from the end."""
+
+    def target(self, position: int, roll: int, size: int) -&gt; int:
+        t = position + roll
+        return t if t &lt;= size else size - (t - size)
+
+
+@dataclass
+class SixGivesExtraTurn(MoveRule):
+    """Decorates another rule: a six rolls again, up to `max_sixes` in a row."""
+    inner: MoveRule = field(default_factory=ExactFinish)
+    max_sixes: int = 2
+
+    def target(self, position: int, roll: int, size: int) -&gt; int:
+        return self.inner.target(position, roll, size)
+
+    def extra_turn(self, roll: int, sixes_so_far: int) -&gt; bool:
+        mine = roll == 6 and sixes_so_far &lt; self.max_sixes
+        return mine or self.inner.extra_turn(roll, sixes_so_far)   # delegate: decorators compose
+
+
+# ---------- the game ----------
+class Game:
+    def __init__(self, board: Board, players: list[str], dice: Dice,
+                 rule: MoveRule | None = None) -&gt; None:
+        if len(players) &lt; 2 or len(set(players)) != len(players):
+            raise GameError("need at least two players with distinct names")
+        self.board, self.dice, self.rule = board, dice, rule or ExactFinish()
+        self._turns: deque[Player] = deque(Player(p) for p in players)
+        self.status = GameStatus.NOT_STARTED
+        self.winner: str | None = None
+        self.log: list[Move] = []
+        self._sixes = 0
+
+    @property
+    def current(self) -&gt; Player:
+        return self._turns[0]
+
+    def play_turn(self) -&gt; Move:
+        if self.status is GameStatus.FINISHED:
+            raise GameError("game over")
+        self.status = GameStatus.IN_PROGRESS
+        p = self.current
+        roll = self.dice.roll()
+        start = p.position
+        landed = self.rule.target(start, roll, self.board.size)
+        jump = self.board.jump_at(landed)
+        p.position = jump.end if jump else landed
+        extra = self.rule.extra_turn(roll, self._sixes)
+        move = Move(p.name, roll, start, p.position, jump.kind if jump else None, extra)
+        self.log.append(move)
+        if p.position == self.board.size:
+            self.status, self.winner = GameStatus.FINISHED, p.name
+        elif extra:
+            self._sixes += 1                           # same player again
+        else:
+            self._sixes = 0
+            self._turns.rotate(-1)                     # next player
+        return move
+
+    def play(self, max_turns: int = 10_000) -&gt; str:
+        while self.status is not GameStatus.FINISHED:
+            if len(self.log) &gt;= max_turns:
+                raise GameError("no winner within the turn limit")
+            self.play_turn()
+        assert self.winner is not None
+        return self.winner
+
+
+STANDARD_JUMPS = [Jump(*p) for p in [
+    (4, 14), (9, 31), (20, 38), (28, 84), (40, 59), (51, 67), (63, 81), (71, 91),    # ladders
+    (17, 7), (54, 34), (62, 19), (64, 60), (87, 24), (93, 73), (95, 75), (99, 78),   # snakes
+]]
+
+
+if __name__ == "__main__":
+    board = Board(100, STANDARD_JUMPS)
+    g = Game(board, ["asha", "ben"], ScriptedDice([3, 6, 5, 1]))
+    m1 = g.play_turn()                          # asha 0 -&gt; 3
+    m2 = g.play_turn()                          # ben 0 -&gt; 6
+    m3 = g.play_turn()                          # asha 3 -&gt; 8
+    m4 = g.play_turn()                          # ben 6 -&gt; 7
+    assert [(m.start, m.end) for m in (m1, m2, m3, m4)] == [(0, 3), (0, 6), (3, 8), (6, 7)]
+
+    g2 = Game(board, ["asha", "ben"], ScriptedDice([4, 2]))
+    assert g2.play_turn().jump is JumpKind.LADDER and g2.log[-1].end == 14
+
+    g3 = Game(Board(10, [Jump(8, 3)]), ["a", "b"], ScriptedDice([6, 1, 6, 4]),
+              SixGivesExtraTurn(BounceBack()))
+    assert g3.play_turn().extra_turn and g3.current.name == "a"       # a: 0 -&gt; 6, rolls again
+    assert g3.play_turn().end == 7 and g3.current.name == "b"         # a: 6 -&gt; 7
+    g3.play_turn()                                                    # b: 0 -&gt; 6, extra turn
+    assert g3.play_turn().end == 10 and g3.winner == "b"              # b: 6 -&gt; 10, wins
+
+    for bad in ([Jump(1, 20)], [Jump(30, 40), Jump(40, 2)], [Jump(50, 101)]):
+        try:
+            Board(100, bad)
+            raise AssertionError("should have failed")
+        except GameError:
+            pass
+
+    wins = {"asha": 0, "ben": 0, "chen": 0}
+    for seed in range(300):
+        wins[Game(board, list(wins), RandomDice(seed=seed)).play()] += 1
+    assert sum(wins.values()) == 300
+    print("300 seeded games:", wins)
+    print("all checks passed")</code></pre>
+      </figure>
+      <p>The turn logic in <code>play_turn</code> is six steps, in order: roll, apply the rule, apply a jump, log the move, check for a win, then pass the turn or keep it. The demo's 300 seeded three-player games are a smoke test: every game ends, and wins split roughly evenly (95, 108, 97).</p>
+      <h3>The sibling: tic-tac-toe with an O(1) win check</h3>
+      <p>If the prompt is tic-tac-toe, the same structure applies, and the one trick worth showing is the win check. Instead of rescanning rows, columns and diagonals after each move, O(n), I keep a running sum per line: +1 for X, −1 for O. A line wins when its sum reaches +n or −n, so each move is O(1). Undo just subtracts.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>tic_tac_toe.py · complete and runnable: <code>python3 tic_tac_toe.py</code></figcaption>
+        <pre><code>"""Tic-tac-toe on an n x n board with an O(1) win check: the second classic.
+
+Run:  python3 tic_tac_toe.py
+"""
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass
+from enum import Enum
+
+
+class MoveError(Exception):
+    pass
+
+
+class Mark(Enum):
+    X = 1
+    O = -1
+
+
+class Outcome(Enum):
+    IN_PROGRESS = "in progress"
+    X_WINS = "X wins"
+    O_WINS = "O wins"
+    DRAW = "draw"
+
+
+@dataclass(frozen=True)
+class Move:
+    mark: Mark
+    row: int
+    col: int
+
+
+class TicTacToe:
+    """Each line keeps a running sum: +1 per X, -1 per O. A line wins at +n or -n.
+
+    That makes every move O(1) instead of rescanning the board (O(n) per move).
+    """
+
+    def __init__(self, n: int = 3) -&gt; None:
+        if n &lt; 3:
+            raise ValueError("n must be at least 3")
+        self.n = n
+        self._cells: list[list[Mark | None]] = [[None] * n for _ in range(n)]
+        self._rows, self._cols = [0] * n, [0] * n
+        self._diag = self._anti = 0
+        self._moves: list[Move] = []
+        self.turn = Mark.X
+        self.outcome = Outcome.IN_PROGRESS
+        self._lock = threading.Lock()          # two clients may submit at once in an online game
+
+    def play(self, mark: Mark, row: int, col: int) -&gt; Outcome:
+        with self._lock:
+            if self.outcome is not Outcome.IN_PROGRESS:
+                raise MoveError("game is over")
+            if mark is not self.turn:
+                raise MoveError(f"not {mark.name}'s turn")
+            if not (0 &lt;= row &lt; self.n and 0 &lt;= col &lt; self.n):
+                raise MoveError("off the board")
+            if self._cells[row][col] is not None:
+                raise MoveError("cell taken")
+            self._cells[row][col] = mark
+            self._moves.append(Move(mark, row, col))
+            v, n = mark.value, self.n
+            self._rows[row] += v
+            self._cols[col] += v
+            if row == col:
+                self._diag += v
+            if row + col == n - 1:
+                self._anti += v
+            if n * v in (self._rows[row], self._cols[col], self._diag, self._anti):
+                self.outcome = Outcome.X_WINS if mark is Mark.X else Outcome.O_WINS
+            elif len(self._moves) == n * n:
+                self.outcome = Outcome.DRAW
+            self.turn = Mark.O if mark is Mark.X else Mark.X
+            return self.outcome
+
+    def undo(self) -&gt; None:
+        with self._lock:
+            if not self._moves:
+                raise MoveError("nothing to undo")
+            m = self._moves.pop()
+            v, n = m.mark.value, self.n
+            self._cells[m.row][m.col] = None
+            self._rows[m.row] -= v
+            self._cols[m.col] -= v
+            if m.row == m.col:
+                self._diag -= v
+            if m.row + m.col == n - 1:
+                self._anti -= v
+            self.turn, self.outcome = m.mark, Outcome.IN_PROGRESS
+
+    def render(self) -&gt; str:
+        return "\n".join("".join(c.name if c else "." for c in row) for row in self._cells)
+
+
+if __name__ == "__main__":
+    g = TicTacToe()
+    for mark, r, c in [(Mark.X, 0, 0), (Mark.O, 1, 1), (Mark.X, 0, 1), (Mark.O, 2, 2)]:
+        g.play(mark, r, c)
+    assert g.play(Mark.X, 0, 2) is Outcome.X_WINS
+    print(g.render())
+    g.undo()
+    assert g.outcome is Outcome.IN_PROGRESS and g.turn is Mark.X
+
+    d = TicTacToe()
+    order = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 0), (1, 2), (2, 1), (2, 0), (2, 2)]
+    for i, (r, c) in enumerate(order):
+        result = d.play(Mark.X if i % 2 == 0 else Mark.O, r, c)
+    assert result is Outcome.DRAW
+
+    big = TicTacToe(5)
+    for i in range(4):
+        big.play(Mark.X, i, 4 - i)
+        big.play(Mark.O, i, 0 if i else 1)
+    assert big.play(Mark.X, 4, 0) is Outcome.X_WINS                  # anti-diagonal
+
+    # 10 threads all try to play X in the centre on move 1: exactly one succeeds.
+    race = TicTacToe()
+    ok: list[int] = []
+
+    def try_centre(i: int) -&gt; None:
+        try:
+            race.play(Mark.X, 1, 1)
+            ok.append(i)
+        except MoveError:
+            pass
+
+    threads = [threading.Thread(target=try_centre, args=(i,)) for i in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(ok) == 1 and race.turn is Mark.O
+    print("all checks passed")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 20-65</span></p>
+      <ul>
+        <li><b>Why say this</b>A running program at minute 35 means everything after is improvement, not rescue.</li>
+        <li><b>Seniority signal</b>Validation in the Board constructor, a deque for turns, frozen Move values, a turn guard.</li>
+        <li><b>If short on time</b>Skip the decorator and BounceBack; describe them. A complete simple game beats a half-built clever one.</li>
+        <li><b>Common mistake</b>A <code>while True</code> with <code>input()</code> in the core class: it can't be tested or reused.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. EXTENSIONS ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">The changes they will ask for</h2><span class="phase-time">min 65-75</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>In machine coding the interviewer usually adds requirements now. Each one maps to one place:</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">They ask</th><th scope="col">What I change</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">"Overshooting bounces back"</th><td>Pass <code>BounceBack()</code>. Already written; no edit.</td></tr>
+            <tr><th scope="row">"A third six also cancels the turn's moves"</th><td>Today the third six only ends the turn (<code>max_sixes = 2</code>). The stricter variant adds a forfeit flag that resets the position to where the turn began, in the decorator only</td></tr>
+            <tr><th scope="row">"Two dice"</th><td><code>RandomDice(count=2)</code>. Already a parameter.</td></tr>
+            <tr><th scope="row">"Play until all but one finish"</th><td>Game removes finished players from the deque and records ranks; end when one is left</td></tr>
+            <tr><th scope="row">"Crocodile squares send you back 5"</th><td>A Jump with end = start − 5 already works; a new SquareEffect interface if effects grow</td></tr>
+            <tr><th scope="row">"Replay a game"</th><td>Store the seed, or the roll list, and play it through ScriptedDice</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><strong>Concurrency.</strong> A local game is single-threaded, and I'd say so rather than add locks for show. Online, two clients can submit moves at once, so a game needs one lock (or one actor) and a turn check: the tic-tac-toe class shows it. <code>play</code> takes the lock, rejects a move from the wrong player, and the demo has 10 threads racing for the centre square on move 1: exactly one wins and the turn passes to O.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 65-75</span></p>
+      <ul>
+        <li><b>Why say this</b>"Already written, no edit" twice in a row is the best outcome of this phase.</li>
+        <li><b>Seniority signal</b>Knowing when not to add locks, and exactly what changes when the game goes online.</li>
+        <li><b>Common mistake</b>Adding an if-branch for each new rule inside <code>play_turn</code>.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 75-85</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>With scripted dice every rule is an exact test: overshoot wasted, overshoot bounced, a snake and a ladder, three sixes in a row pass the turn, no move after the game ends, invalid boards and duplicate names. Two tic-tac-toe tests cover turn order, a column win and bad cells.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_snake_ladder.py · <code>python3 -m unittest test_snake_ladder</code></figcaption>
+        <pre><code>import unittest
+
+from snake_ladder import (BounceBack, Board, ExactFinish, Game, GameError, GameStatus, Jump,
+                          JumpKind, ScriptedDice, SixGivesExtraTurn)
+from tic_tac_toe import Mark, MoveError, Outcome, TicTacToe
+
+
+def game(rolls: list[int], rule=None, jumps=()) -&gt; Game:
+    return Game(Board(10, list(jumps)), ["a", "b"], ScriptedDice(rolls), rule)
+
+
+class SnakeLadderTest(unittest.TestCase):
+    def test_exact_finish_wastes_an_overshoot(self) -&gt; None:
+        g = game([6, 1, 6, 1], ExactFinish())
+        for _ in range(3):
+            g.play_turn()                     # a: 6, b: 1, a: 12 &gt; 10 so stays at 6
+        self.assertEqual(g.log[-1].end, 6)
+
+    def test_bounce_back_reflects_off_the_end(self) -&gt; None:
+        g = game([6, 1, 6], BounceBack())
+        for _ in range(3):
+            g.play_turn()                     # a: 6 + 6 = 12, bounces to 8
+        self.assertEqual(g.log[-1].end, 8)
+
+    def test_snake_bites_and_ladder_climbs(self) -&gt; None:
+        g = game([3, 5], jumps=[Jump(3, 9), Jump(5, 2)])
+        self.assertIs(g.play_turn().jump, JumpKind.LADDER)
+        self.assertEqual(g.play_turn().end, 2)
+
+    def test_three_sixes_in_a_row_end_the_turn(self) -&gt; None:
+        g = Game(Board(100, []), ["a", "b"], ScriptedDice([6, 6, 6, 1]), SixGivesExtraTurn(max_sixes=2))
+        for _ in range(3):
+            g.play_turn()
+        self.assertEqual(g.current.name, "b")
+
+    def test_decorators_stack_and_delegate(self) -&gt; None:
+        class OneGivesExtraTurn(SixGivesExtraTurn):          # a second house rule, for the test
+            def extra_turn(self, roll: int, sixes_so_far: int) -&gt; bool:
+                return roll == 1 or self.inner.extra_turn(roll, sixes_so_far)
+        rule = OneGivesExtraTurn(inner=SixGivesExtraTurn(inner=BounceBack()))
+        self.assertTrue(rule.extra_turn(1, 0))                # outer rule
+        self.assertTrue(rule.extra_turn(6, 0))                # inner rule still applies
+        self.assertFalse(rule.extra_turn(3, 0))
+        self.assertEqual(rule.target(98, 4, 100), 98)         # BounceBack at the core: 102 -&gt; 98
+
+    def test_game_over_rejects_more_turns(self) -&gt; None:
+        g = game([10])
+        self.assertEqual(g.play(), "a")
+        self.assertIs(g.status, GameStatus.FINISHED)
+        with self.assertRaises(GameError):
+            g.play_turn()
+
+    def test_invalid_setups(self) -&gt; None:
+        with self.assertRaises(GameError):
+            Board(10, [Jump(5, 5)])
+        with self.assertRaises(GameError):
+            Game(Board(10, []), ["a", "a"], ScriptedDice([]))
+
+
+class TicTacToeTest(unittest.TestCase):
+    def test_column_win_and_turn_order(self) -&gt; None:
+        g = TicTacToe()
+        with self.assertRaises(MoveError):
+            g.play(Mark.O, 0, 0)
+        for mark, r, c in [(Mark.X, 0, 1), (Mark.O, 0, 0), (Mark.X, 1, 1), (Mark.O, 2, 2)]:
+            g.play(mark, r, c)
+        self.assertIs(g.play(Mark.X, 2, 1), Outcome.X_WINS)
+
+    def test_taken_cell_and_off_board(self) -&gt; None:
+        g = TicTacToe()
+        g.play(Mark.X, 0, 0)
+        with self.assertRaises(MoveError):
+            g.play(Mark.O, 0, 0)
+        with self.assertRaises(MoveError):
+            g.play(Mark.O, 3, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 75-85</span></p>
+      <ul>
+        <li><b>Why say this</b>Scripted dice turn "random game" into "exact spec". It's the payoff of injecting them.</li>
+        <li><b>If short on time</b>The demo's asserts are tests too. Point at them and list the rest.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Demo and wrap-up</h2><span class="phase-time">min 85-90</span></div>
+  <div class="beat">
+    <div class="say">
+      <p class="stage">Run both files and the tests in front of them, then summarise.</p>
+      <ul class="script">
+        <li>It runs end to end and the tests pass. The board validates itself, dice are injected so every game is replayable, the finish rule is a strategy and extra turns are a decorator, so the rules they've asked for so far were parameters, not edits. Tic-tac-toe uses running line sums for an O(1) win check and a lock with a turn check for online play.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 85-90</span></p>
+      <ul>
+        <li><b>Why say this</b>Machine coding ends with a live run. Leave five minutes for it; a crash here costs more than a missing feature.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Why forbid a jump that lands on another jump?</summary><div class="ans"><p>It's ambiguous: do you follow the chain or stop? And chains allow cycles, a ladder from 30 to 40 and a snake from 40 to 30, which would loop forever. Rejecting them in the Board constructor means the game never has to check. If they want chains, I'd follow them with a visited set to break cycles.</p></div></details>
+    <details><summary>How would you test that RandomDice is fair?</summary><div class="ans"><p>Roll it 60,000 times with a seed and check each face's count is near 10,000 with a chi-squared test; at 5 degrees of freedom, a statistic under about 11.07 passes at the 5% level. But mostly I trust <code>random.Random</code> and test the game with ScriptedDice, which is what matters.</p></div></details>
+    <details><summary>How do you make the tic-tac-toe AI unbeatable?</summary><div class="ans"><p>Minimax with alpha-beta pruning over the game tree: on 3×3 there are at most 9! = 362,880 move sequences, so it's instant. The AI is another Player implementation that picks a move; the board class doesn't change. For larger boards, depth-limited search with a heuristic.</p></div></details>
+    <details><summary>What changes for an online multiplayer version?</summary><div class="ans"><p>The game becomes server-side state per game id. Moves arrive with the player id and the move number they expect; the server checks turn and number under the game's lock and rejects stale moves. Clients get the resulting Move by WebSocket. Dice roll on the server, never the client, so nobody can cheat.</p></div></details>
+    <details><summary>Why a deque for turns instead of an index?</summary><div class="ans"><p>The current player is <code>turns[0]</code>, passing the turn is <code>rotate(-1)</code>, and removing a finished player is a remove without index arithmetic. An index works too, but every removal has to adjust it, which is where off-by-one bugs live.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"I'll make a Snake class and a Ladder class."</p><p class="yes">"One Jump class; a snake is a jump whose end is below its start."</p></li>
+    <li><p class="no">"The game calls random.randint for each roll."</p><p class="yes">"Dice are injected: seeded for play, scripted for tests, so every game is replayable."</p></li>
+    <li><p class="no">"For the six rule I'll add an if in play_turn."</p><p class="yes">"Extra turns are a decorator around any finish rule, so SixGivesExtraTurn(BounceBack()) needs no new code."</p></li>
+    <li><p class="no">"After each move I check all rows, columns and diagonals."</p><p class="yes">"Each line keeps a running sum, so a win is detected in O(1) per move."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Five minutes of rules, five of entities, five of diagram, and a running game by minute 35.</li>
+      <li>One Jump class for snakes and ladders, and a Board that rejects chains and bad squares when it's built.</li>
+      <li>Dice are injected and the finish rule is a strategy; extra turns on a six are a decorator around any rule.</li>
+      <li>play_turn returns a Move, the turn order is a deque, and a 10,000-turn guard stops bad boards looping.</li>
+      <li>Tic-tac-toe keeps running line sums for an O(1) win check, and a lock plus a turn check for online play.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="rate-limiter-lld.html"><small>← Previous</small><span class="title">Implement rate limiters</span></a>
+  <a class="next" href="logger.html"><small>Next →</small><span class="title">Design a logging framework</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: board and values
+  var jump = box({ x: 20, y: 20, w: 200, name: 'Jump', stereo: '«value object»', fields: ['start: int', 'end: int'], methods: ['+kind JumpKind'], step: 1 });
+  var board = box({ x: 20, y: 170, w: 200, name: 'Board', fields: ['size: int', '-jumps: dict[int, Jump]'], methods: ['+jump_at(square) Jump | None'], step: 1 });
+  var player = box({ x: 20, y: 310, w: 200, name: 'Player', fields: ['name: str', 'position: int'], step: 1 });
+  var move = box({ x: 20, y: 410, w: 200, name: 'Move', stereo: '«value object»', fields: ['player: str', 'roll: int', 'start, end: int', 'jump: JumpKind | None'], step: 1 });
+  SD.relate(svg, board, jump, { kind: 'compose', from: 'top', to: 'bottom', m2: '*', step: 1 });
+  // Step 2: game
+  var game = box({ x: 290, y: 20, w: 290, name: 'Game', focal: true, fields: ['-board: Board', '-dice: Dice', '-rule: MoveRule', '-turns: deque[Player]', 'status: GameStatus', 'winner: str | None', 'log: list[Move]'], methods: ['+play_turn() Move', '+play(max_turns) str', '+current Player'], step: 2 });
+  SD.relate(svg, game, board, { kind: 'assoc', from: 'left', ft: 199 / game.h, to: 'right', tt: 49 / board.h, step: 2 });
+  SD.relate(svg, game, player, { kind: 'compose', from: 'bottom', ft: 20 / 290, via: [[310, 345]], to: 'right', tt: 35 / player.h, m2: '*', step: 2 });
+  SD.relate(svg, game, move, { kind: 'compose', from: 'bottom', ft: 40 / 290, via: [[330, 467]], to: 'right', tt: 57 / move.h, m2: '*', step: 2 });
+  // Step 3: dice
+  var dice = box({ x: 640, y: 20, w: 220, name: 'Dice', kind: 'interface', methods: ['+roll() int'], step: 3 });
+  var rnd = box({ x: 640, y: 130, w: 105, name: 'RandomDice', fields: ['count, faces', 'seed'], methods: ['+roll()'], step: 3 });
+  var scr = box({ x: 755, y: 130, w: 105, name: 'ScriptedDice', fields: ['rolls: deque'], methods: ['+roll()'], step: 3 });
+  SD.relate(svg, game, dice, { kind: 'assoc', from: 'right', ft: 38 / game.h, to: 'left', tt: 38 / dice.h, step: 3 });
+  SD.relate(svg, rnd, dice, { kind: 'implement', from: 'top', to: 'bottom', tt: 52.5 / 220, step: 3 });
+  SD.relate(svg, scr, dice, { kind: 'implement', from: 'top', to: 'bottom', tt: 167.5 / 220, step: 3 });
+  // Step 4: rules
+  var rule = box({ x: 640, y: 250, w: 220, name: 'MoveRule', kind: 'interface', methods: ['+target(pos, roll, size) int', '+extra_turn(roll, sixes) bool'], step: 4 });
+  var exact = box({ x: 480, y: 400, w: 120, name: 'ExactFinish', methods: ['+target(...)'], step: 4 });
+  var bounce = box({ x: 610, y: 400, w: 120, name: 'BounceBack', methods: ['+target(...)'], step: 4 });
+  var six = box({ x: 740, y: 400, w: 130, name: 'SixGivesExtraTurn', stereo: '«decorator»', fields: ['inner: MoveRule', 'max_sixes: int'], methods: ['+extra_turn(...)'], step: 4 });
+  SD.relate(svg, game, rule, { kind: 'assoc', from: 'right', ft: 180 / game.h, via: [[610, 200], [610, 296]], to: 'left', tt: 46 / rule.h, step: 4 });
+  SD.relate(svg, exact, rule, { kind: 'implement', from: 'top', via: [[540, 370], [655, 370]], to: 'bottom', tt: 15 / 220, step: 4 });
+  SD.relate(svg, bounce, rule, { kind: 'implement', from: 'top', ft: 90 / 120, to: 'bottom', tt: 60 / 220, step: 4 });
+  SD.relate(svg, six, rule, { kind: 'implement', from: 'top', ft: 35 / 130, to: 'bottom', tt: 135 / 220, step: 4 });
+  SD.relate(svg, six, rule, { kind: 'aggregate', from: 'top', ft: 95 / 130, to: 'bottom', tt: 195 / 220, label: 'wraps', step: 4 });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,795 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Probability &amp; Bayes · Visual ML notes</title>
+<meta name="description" content="Events, conditional probability, total probability, Bayes' rule, random variables, expectation, variance and the Gaussian, explained with a crowd of 1000 people and a bell curve.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+  .readouts.wide { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="index.html" aria-current="page">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Machine learning</a></li>
+    <li aria-current="page">Probability &amp; Bayes</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Machine learning · Topic 3 of 16 · Foundations</p>
+  <h1>Probability, conditioning &amp; Bayes</h1>
+  <p class="big-idea">New evidence does not replace what you believed. It <em>shrinks the world to the cases that fit the evidence</em>, and you recount inside that smaller world.</p>
+  <div class="hero-meta"><span>About 25 minutes</span><span>Needs: fractions and percentages</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>A town of 1000 people. A rare illness affects 2% of them, so 20 people. A test catches 90% of sick people. But it also wrongly flags 5% of healthy people. Your test comes back positive. Are you probably sick? Line up everyone who tested positive and count. Only 18 of them are sick; 49 are healthy people with a false alarm. So a positive result means about 27%, not 90%.</p>
+  </div>
+  <p>That counting trick is Bayes' rule. Classifiers in machine learning do the same thing: they ask "given these features, how likely is each class?"</p>
+  <ul>
+    <li><strong>How common the illness is before any test</strong> is the <span class="t">prior</span>: your belief before evidence, P(sick) = 2%.</li>
+    <li><strong>How the test behaves for sick people</strong> is the <span class="t">likelihood</span>: P(positive | sick) = 90%. The bar "|" reads "given".</li>
+    <li><strong>"I tested positive, now what?"</strong> is the <span class="t">posterior</span>: P(sick | positive), the updated belief.</li>
+    <li><strong>Lining up only the positives</strong> is <span class="t">conditioning</span>: knowing an event happened shrinks the world to that event.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Count the crowd: how likely is "sick" after a positive test?</h3>
+    <p>Each square is one person in a town of 1000. Red squares are sick, blue are healthy. A filled square tested positive; a faint square tested negative. The bar underneath keeps only the positives.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="Grid of 1000 people coloured by illness and test result, and a bar splitting the positive tests into truly sick and false alarms."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-red"><span class="swatch dot"></span><span class="c-muted">sick, tested positive</span></li>
+    <li class="c-red"><span class="swatch dash"></span><span class="c-muted">sick, missed (faint)</span></li>
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">healthy, false alarm</span></li>
+    <li class="c-blue"><span class="swatch dash"></span><span class="c-muted">healthy, correctly negative (faint)</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control grow"><label for="v1-prior">Prior: share sick</label><input type="range" id="v1-prior" min="0.1" max="99.9" step="0.1" value="2"><output id="v1-prior-out" for="v1-prior"></output></div>
+    <div class="control grow"><label for="v1-sens">Catches sick (sensitivity)</label><input type="range" id="v1-sens" min="1" max="100" step="1" value="90"><output id="v1-sens-out" for="v1-sens"></output></div>
+    <div class="control grow"><label for="v1-fpr">False alarms on healthy</label><input type="range" id="v1-fpr" min="0" max="50" step="0.5" value="5"><output id="v1-fpr-out" for="v1-fpr"></output></div>
+    <div class="btn-row">
+      <button class="btn primary" type="button" id="v1-again">Positive again: test a second time</button>
+      <button class="btn" type="button" id="v1-reset">Reset</button>
+    </div>
+  </div>
+  <div class="readouts wide" aria-live="polite">
+    <div class="readout"><span class="k">expected sick &amp; positive (per 1000)</span><span class="v" id="v1-tp">0</span></div>
+    <div class="readout"><span class="k">expected healthy &amp; positive (per 1000)</span><span class="v" id="v1-fp">0</span></div>
+    <div class="readout"><span class="k">P(positive)</span><span class="v" id="v1-pe">0</span></div>
+    <div class="readout accent"><span class="k">P(sick | positive)</span><span class="v" id="v1-post">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>The surprise.</strong> Prior 2%, catches 90%, false alarms 5%. Of 67 positives, only 18 are sick: about 27%.</span><button class="btn small" type="button" data-try="base">Set it up</button></li>
+    <li><span><strong>Test again.</strong> From that setup, press "Positive again". Your 27% becomes the new prior, and a second positive lifts it to about 87%.</span><button class="btn small" type="button" data-try="base2">Set it up</button></li>
+    <li><span><strong>A very good test, a rare illness.</strong> Prior 1%, catches 99%, false alarms 1%. Still only 50%: there are as many false alarms as true cases.</span><button class="btn small" type="button" data-try="good">Set it up</button></li>
+    <li><span><strong>A common illness.</strong> Raise the prior to 30% with the first test. Now a positive means about 89%. The same test, a different world.</span><button class="btn small" type="button" data-try="common">Set it up</button></li>
+    <li><span><strong>A useless test.</strong> Make false alarms equal the catch rate (say 50% and 50%). The posterior equals the prior: the evidence tells you nothing.</span><button class="btn small" type="button" data-try="useless">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> 1000 people. The grid and the bar labels round to whole people. The "expected … per 1000" readouts keep the exact average counts, which can have decimals (for example 9.9). The percentages use exact numbers: P(sick | +) = P(+ | sick) P(sick) / [P(+ | sick) P(sick) + P(+ | healthy) P(healthy)].</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Split the world by the cause.</strong> Everyone is either sick or healthy. These two groups don't overlap and together cover everyone. That is a <span class="t">partition</span>.</li>
+    <li><strong>Apply the test to each group.</strong> 90% of the 20 sick test positive: 18. 5% of the 980 healthy test positive: 49.</li>
+    <li><strong>Add up the evidence.</strong> All positives: 18 + 49 = 67. As a probability, P(positive) = 0.9 × 0.02 + 0.05 × 0.98 = 0.067. This is the <span class="t">law of total probability</span>.</li>
+    <li><strong>Shrink the world and recount.</strong> Inside the 67 positives, 18 are sick: 18 / 67 ≈ 0.269. This is the posterior.</li>
+    <li><strong>Bayes flips the condition.</strong> P(+ | sick) = 90%, but P(sick | +) = 27%. These are different questions with different answers.</li>
+    <li><strong>Why so low?</strong> The prior is small. Even a small false-alarm rate on 980 healthy people swamps the 20 sick ones. A small prior needs strong evidence.</li>
+  </ol>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th></th><th class="num">Test positive</th><th class="num">Test negative</th><th class="num">Total</th></tr></thead>
+      <tbody>
+        <tr><td>Sick</td><td class="num">18</td><td class="num">2</td><td class="num">20</td></tr>
+        <tr><td>Healthy</td><td class="num">49</td><td class="num">931</td><td class="num">980</td></tr>
+        <tr><td><strong>Total</strong></td><td class="num">67</td><td class="num">933</td><td class="num">1000</td></tr>
+      </tbody>
+      <caption>Prior 2%, catches 90%, false alarms 5%. P(sick | positive) = 18 / 67 ≈ 0.269.</caption>
+    </table>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-ind">
+  <h2 id="s-ind"><span class="num">03</span>Independence and its traps</h2>
+  <p>Two events are <span class="t">independent</span> when knowing one happened does not change the chance of the other: <span class="m">P(A ∩ B) = P(A) P(B)</span>. Here ∩ means "both happen".</p>
+  <ul>
+    <li><strong>Disjoint is not independent.</strong> Disjoint events cannot happen together. So if one happens, the other surely did not. That is strong dependence.</li>
+    <li><strong>Equal chances say nothing.</strong> Three coin tosses. A = "at least two heads", B = "first toss is heads". Both have probability 1/2. But <span class="m">P(A ∩ B) = 3/8 ≠ 1/4</span>, so they are dependent: a first head makes "two heads" likelier (P(A | B) = 3/4).</li>
+    <li><strong>Dependent overall, independent given the cause.</strong> 1 coin in 100 is biased (heads 90% of the time). Two tosses of a random coin are slightly dependent: a first head hints the coin is biased. But once you know which coin it is, the tosses are independent. This is <span class="t">conditional independence</span>, and it is exactly the "naive" assumption of Naive Bayes.</li>
+  </ul>
+  <div class="callout term">
+    <span class="callout-label">A classic</span>
+    <p>Three doors, one prize. You pick door 1. The host, who knows where the prize is, opens an empty door 3. How likely was "host opens 3" under each cause? If the prize is behind 1, the host can open 2 or 3, so he picks 3 half the time: 1/2. If it is behind 2, door 3 is his only choice: 1. If it is behind 3, he would never open it: 0. Each door had prior 1/3. Total P(opens 3) = 1/6 + 1/3 = 1/2. So P(prize behind 2 | opens 3) = (1 × 1/3) / (1/2) = 2/3. Switching wins two times in three.</p>
+  </div>
+</section>
+
+<!-- ============ VIZ 2: Gaussian ============ -->
+<section class="story" aria-labelledby="s-rv">
+  <h2 id="s-rv"><span class="num">04</span>Random numbers and the bell curve</h2>
+  <p>A <span class="t">random variable</span> turns each outcome into a number, like "number of heads in 3 tosses". Its long-run average is the <span class="t">expectation</span> E[X]. Its typical squared distance from that average is the <span class="t">variance</span>.</p>
+  <p>For quantities that can be any number (heights, measurement errors) we use a <span class="t">probability density</span>. The most common one is the bell-shaped <span class="t">Gaussian</span> (or normal). Its centre is μ ("mu") and its width is σ ("sigma"). Probability is the <em>area</em> under the curve, not its height.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Slide and squeeze the bell; measure an area</h3>
+    <p>Set the centre μ and width σ. Drag the two handles on the axis to choose a range. The shaded area is the probability of landing in that range.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Gaussian bell curve with adjustable mean and standard deviation and a shaded area between two draggable handles."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">density f(x)</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">range handles and shaded area</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control grow"><label for="v2-mu">Centre <span class="m"><i>μ</i></span></label><input type="range" id="v2-mu" min="-3" max="3" step="0.1" value="0"><output id="v2-mu-out" for="v2-mu"></output></div>
+    <div class="control grow"><label for="v2-sig">Width <span class="m"><i>σ</i></span></label><input type="range" id="v2-sig" min="0.25" max="3" step="0.05" value="1"><output id="v2-sig-out" for="v2-sig"></output></div>
+    <div class="btn-row">
+      <button class="btn small" type="button" data-k="1">μ ± 1σ</button>
+      <button class="btn small" type="button" data-k="2">μ ± 2σ</button>
+      <button class="btn small" type="button" data-k="3">μ ± 3σ</button>
+    </div>
+  </div>
+  <div class="readouts wide" aria-live="polite">
+    <div class="readout"><span class="k">range [a, b]</span><span class="v" id="v2-ab">0</span></div>
+    <div class="readout accent"><span class="k">P(a ≤ X ≤ b) = area</span><span class="v" id="v2-p">0</span></div>
+    <div class="readout"><span class="k">peak height f(μ)</span><span class="v" id="v2-peak">0</span></div>
+    <div class="readout"><span class="k">variance σ²</span><span class="v" id="v2-var">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>68–95–99.7.</strong> Press μ ± 1σ, then 2σ, then 3σ. The areas are about 0.683, 0.954 and 0.997, whatever μ and σ are.</span><button class="btn small" type="button" data-try2="rule">Set it up</button></li>
+    <li><span><strong>A density taller than 1.</strong> Squeeze σ to 0.3. The peak reaches about 1.33. That is fine: height is not probability; only area is.</span><button class="btn small" type="button" data-try2="tall">Set it up</button></li>
+    <li><span><strong>Wide and low.</strong> Set σ = 3. The bell flattens so the total area can stay exactly 1.</span><button class="btn small" type="button" data-try2="wide">Set it up</button></li>
+    <li><span><strong>One single point.</strong> Drag both handles together. The area shrinks to 0: for a density, P(X = x) = 0 for any one exact x.</span><button class="btn small" type="button" data-try2="point">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Curve:</strong> <span class="m">f(<i>x</i>) = (1 / √(2π<i>σ</i><sup>2</sup>)) · exp(−(<i>x</i> − <i>μ</i>)<sup>2</sup> / (2<i>σ</i><sup>2</sup>))</span>. Areas use the normal cumulative distribution, computed with a standard approximation accurate to about 10<sup>−7</sup>.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-ev">
+  <h3 id="s-ev">Same average, different risk</h3>
+  <p>A train always takes 40 minutes. A cab takes 30 minutes 80% of the time and 70 minutes 20% of the time. The cab's average is 30 × 0.8 + 70 × 0.2 = 38 minutes, faster than the train. But its variance is 0.8 × (30 − 38)<sup>2</sup> + 0.2 × (70 − 38)<sup>2</sup> = 51.2 + 204.8 = 256, so its <span class="t">standard deviation</span> σ is 16 minutes. The train's is 0. If you must not be late, the average alone does not tell the whole story.</p>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">05</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Sample space Ω</dt><dd>The set of all possible outcomes. Three coin tosses: 8 outcomes, HHH to TTT.</dd></div>
+    <div><dt>Event</dt><dd>A set of outcomes, such as "at least two heads".</dd></div>
+    <div><dt>Probability P</dt><dd>Gives each event a number from 0 to 1, with P(Ω) = 1, and adds up over non-overlapping events.</dd></div>
+    <div><dt>Equally likely outcomes</dt><dd>Then P(A) = (outcomes in A) / (all outcomes). P(HHH or TTT) = 2/8.</dd></div>
+    <div><dt>Conditional probability P(A | B)</dt><dd>Chance of A once you know B happened: P(A ∩ B) / P(B).</dd></div>
+    <div><dt>Multiplication rule</dt><dd>P(A ∩ B) = P(A | B) P(B) = P(B | A) P(A).</dd></div>
+    <div><dt>Partition</dt><dd>Events that don't overlap and together cover everything: exactly one of them happens.</dd></div>
+    <div><dt>Complement B<sup>c</sup></dt><dd>"B does not happen". {B, B<sup>c</sup>} is the simplest partition.</dd></div>
+    <div><dt>Law of total probability</dt><dd>P(A) = Σ P(A | B<sub><i>i</i></sub>) P(B<sub><i>i</i></sub>) over a partition.</dd></div>
+    <div><dt>Independent events</dt><dd>P(A ∩ B) = P(A) P(B): one tells you nothing about the other.</dd></div>
+    <div><dt>Disjoint events</dt><dd>Cannot happen together. Not the same as independent.</dd></div>
+    <div><dt>Bayes' rule</dt><dd>P(B | A) = P(A | B) P(B) / P(A). It flips which way the condition goes.</dd></div>
+    <div><dt>Prior, likelihood, posterior</dt><dd>Belief before evidence; how likely the evidence is under each cause; belief after evidence. Posterior ∝ likelihood × prior (∝ means "is proportional to": equal up to a fixed scaling).</dd></div>
+    <div><dt>Sensitivity, false-positive rate</dt><dd>For a test: P(positive | sick), and P(positive | healthy).</dd></div>
+    <div><dt>Conditional independence</dt><dd>Independent once a hidden cause is known, even if dependent overall.</dd></div>
+    <div><dt>Naive Bayes assumption</dt><dd>Features are independent given the class: P(x<sub>1</sub>, …, x<sub><i>n</i></sub> | y) = Π P(x<sub><i>i</i></sub> | y).</dd></div>
+    <div><dt>Random variable X</dt><dd>A rule that turns each outcome into a number.</dd></div>
+    <div><dt>PDF (density)</dt><dd>For continuous X: probability is the area under f between two values. Total area 1. Height can exceed 1.</dd></div>
+    <div><dt>Expectation E[X]</dt><dd>The long-run average: Σ x p(x), or ∫ x f(x) dx.</dd></div>
+    <div><dt>Linearity of expectation</dt><dd>E[aX + bY + c] = aE[X] + bE[Y] + c, always, even for dependent X and Y.</dd></div>
+    <div><dt>Variance Var(X)</dt><dd>Average squared distance from the mean: E[X<sup>2</sup>] − (E[X])<sup>2</sup>.</dd></div>
+    <div><dt>Standard deviation σ</dt><dd>√Var(X), in the same units as X.</dd></div>
+    <div><dt>Gaussian 𝒩(μ, σ<sup>2</sup>)</dt><dd>The bell curve with centre μ and variance σ<sup>2</sup>.</dd></div>
+    <div><dt>68–95–99.7 rule</dt><dd>A Gaussian lands within 1, 2, 3 σ of μ with probability about 0.683, 0.954, 0.997.</dd></div>
+  </dl>
+  <details class="more">
+  <summary>You will meet later: 5 more terms</summary>
+  <dl class="terms">
+    <div><dt>PMF</dt><dd>Probability mass function, for discrete X: p(x) = P(X = x), adding up to 1.</dd></div>
+    <div><dt>Indicator</dt><dd>A 0/1 variable for an event A. Its mean is P(A).</dd></div>
+    <div><dt>Multivariate Gaussian 𝒩(μ, Σ)</dt><dd>The bell in many dimensions, with a mean vector μ and a covariance matrix Σ. Its contours are ellipses.</dd></div>
+    <div><dt>Bernoulli, Binomial, Exponential</dt><dd>One 0/1 trial (mean p); number of successes in n trials (mean np); waiting time (mean 1/λ).</dd></div>
+    <div><dt>Generative classifier</dt><dd>Models P(x | y) and P(y), then uses Bayes' rule to get P(y | x). Naive Bayes and GDA work this way.</dd></div>
+  </dl>
+  </details>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">06</span>The maths, gently</h2>
+
+  <h3>Conditioning and Bayes' rule</h3>
+  <div class="math">P(A | B) = P(A ∩ B) / P(B),&nbsp;&nbsp;&nbsp; P(B<sub><i>i</i></sub> | A) = P(A | B<sub><i>i</i></sub>) P(B<sub><i>i</i></sub>) / Σ<sub><i>j</i></sub> P(A | B<sub><i>j</i></sub>) P(B<sub><i>j</i></sub>)</div>
+  <dl class="where">
+    <div><dt>A</dt><dd>the evidence (a positive test)</dd></div>
+    <div><dt>B<sub><i>i</i></sub></dt><dd>the possible causes, a partition (sick, healthy)</dd></div>
+    <div><dt>P(B<sub><i>i</i></sub>)</dt><dd>the prior of each cause</dd></div>
+    <div><dt>P(A | B<sub><i>i</i></sub>)</dt><dd>the likelihood of the evidence under that cause</dd></div>
+    <div><dt>Σ<sub><i>j</i></sub></dt><dd>add over all causes; the bottom is P(A), by total probability</dd></div>
+    <div><dt>P(B<sub><i>i</i></sub> | A)</dt><dd>the posterior</dd></div>
+  </dl>
+  <p>Worked: 1 coin in 100 is biased (heads with probability 0.9), the rest are fair. You see 3 heads in a row. Numerator: 0.9<sup>3</sup> × 0.01 = 0.00729. Denominator: 0.00729 + 0.5<sup>3</sup> × 0.99 = 0.13104. Posterior ≈ 0.056. Three heads only lift "biased" from 1% to 5.6%. After 8 heads it passes one half (≈ 0.527); after 10 it is ≈ 0.783.</p>
+
+  <h3>Expectation and variance</h3>
+  <div class="math">E[X] = Σ<sub><i>x</i></sub> <i>x</i> · p(<i>x</i>),&nbsp;&nbsp; Var(X) = E[(X − E[X])<sup>2</sup>] = E[X<sup>2</sup>] − (E[X])<sup>2</sup>,&nbsp;&nbsp; Var(<i>a</i>X + <i>c</i>) = <i>a</i><sup>2</sup> Var(X)</div>
+  <dl class="where">
+    <div><dt>p(<i>x</i>)</dt><dd>the PMF: chance that X equals <i>x</i></dd></div>
+    <div><dt>E[X<sup>2</sup>]</dt><dd>Σ <i>x</i><sup>2</sup> p(<i>x</i>), the average of the squares</dd></div>
+    <div><dt><i>a</i>, <i>c</i></dt><dd>fixed numbers: shifting by <i>c</i> doesn't change spread; scaling by <i>a</i> multiplies variance by <i>a</i><sup>2</sup></dd></div>
+  </dl>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>heads <i>x</i></th><th class="num">0</th><th class="num">1</th><th class="num">2</th><th class="num">3</th></tr></thead>
+      <tbody><tr><td>p(<i>x</i>)</td><td class="num">1/8</td><td class="num">3/8</td><td class="num">3/8</td><td class="num">1/8</td></tr></tbody>
+      <caption>Three fair tosses. E[X] = (0 + 3 + 6 + 3)/8 = 3/2. E[X<sup>2</sup>] = (0 + 3 + 12 + 9)/8 = 3. Var(X) = 3 − 9/4 = 3/4. This is Binomial(3, ½): mean np = 3/2, variance np(1 − p) = 3/4.</caption>
+    </table>
+  </div>
+
+  <h3>The Gaussian density</h3>
+  <div class="math">f(<i>x</i>) = (1 / √(2π<i>σ</i><sup>2</sup>)) · exp( −(<i>x</i> − <i>μ</i>)<sup>2</sup> / (2<i>σ</i><sup>2</sup>) )</div>
+  <dl class="where">
+    <div><dt><i>μ</i></dt><dd>the mean: centre of the bell</dd></div>
+    <div><dt><i>σ</i><sup>2</sup>, <i>σ</i></dt><dd>the variance and the standard deviation (width)</dd></div>
+    <div><dt>exp(<i>t</i>)</dt><dd>e<sup><i>t</i></sup>, with e ≈ 2.718</dd></div>
+    <div><dt>1 / √(2π<i>σ</i><sup>2</sup>)</dt><dd>a constant that makes the total area exactly 1</dd></div>
+  </dl>
+  <p>Take the log and the bell becomes a downward parabola: <span class="m">log f(<i>x</i>) = −½ log(2π<i>σ</i><sup>2</sup>) − (<i>x</i> − <i>μ</i>)<sup>2</sup> / (2<i>σ</i><sup>2</sup>)</span>. That squared term is why Gaussian noise leads to squared-error loss (topic 4).</p>
+
+  <h3>Many dimensions</h3>
+  <p>In 2-D the bell becomes a hill. Its contour lines (lines of equal height) are ellipses, and topic 2's covariance matrix Σ sets their shape: the ellipses line up with the eigenvectors of Σ. This is the <span class="t">multivariate Gaussian</span> 𝒩(μ, Σ). Its formula is <span class="m">f(x) = exp(−½ (x − μ)<sup>T</sup>Σ<sup>−1</sup>(x − μ)) / ((2π)<sup><i>d</i>/2</sup> |Σ|<sup>1/2</sup>)</span>, where <i>d</i> is the number of features and |Σ| is the determinant of Σ. You will not need it until topic 9.</p>
+
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>P(A | B) is not P(B | A). "90% of sick people test positive" is not "90% of positive people are sick". And a density value is not a probability: only areas are.</p>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">07</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li><span class="m">P(A | B) = P(A ∩ B) / P(B)</span>: conditioning shrinks the world to B.</li>
+      <li>Total probability: <span class="m">P(A) = Σ P(A | B<sub><i>i</i></sub>) P(B<sub><i>i</i></sub>)</span>.</li>
+      <li>Bayes: posterior ∝ likelihood × prior (∝: "proportional to"). A small prior needs strong evidence.</li>
+      <li>Disjoint ≠ independent. Naive Bayes assumes features are independent <em>given the class</em>.</li>
+      <li>E is linear; <span class="m">Var(X) = E[X<sup>2</sup>] − (E[X])<sup>2</sup></span>; <span class="m">Var(<i>a</i>X + <i>c</i>) = <i>a</i><sup>2</sup>Var(X)</span>.</li>
+      <li>Gaussian: probability = area; 68–95–99.7 within 1, 2, 3 σ; its log is a negative quadratic.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">08</span>Go deeper</h2>
+  <p>Bayes' rule worked by hand twice, one line at a time, then every formula in one place and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" role="group" id="ws1" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: a positive test for a rare illness</h4>
+      <p>1000 people. P(sick) = 0.02. The test catches 90% of sick people, P(+ | sick) = 0.9, and wrongly flags 5% of healthy people, P(+ | healthy) = 0.05. You test positive. How likely are you to be sick?</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="A grid of 1000 dots, one per person. Red dots are sick people, blue dots healthy ones. Solid dots tested positive; faint dots tested negative."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Prior: 0.02 × 1000 = 20 sick, &nbsp;0.98 × 1000 = 980 healthy.</div>
+          <p class="step-why">Before any test, we split the town by the cause. Sick and healthy do not overlap and cover everyone: a partition.</p></li>
+        <li><div class="step-work">Sick and positive: 0.9 × 20 = 18. &nbsp;Healthy and positive: 0.05 × 980 = 49.</div>
+          <p class="step-why">We applied the test to each group using its likelihood. Notice that the false alarms outnumber the true cases.</p></li>
+        <li><div class="step-work">P(+) = 0.9 × 0.02 + 0.05 × 0.98 = 0.018 + 0.049 = 0.067 &nbsp;(67 people).</div>
+          <p class="step-why">Law of total probability: add the positives from every cause. This is the bottom of Bayes' rule.</p></li>
+        <li><div class="step-work">P(sick | +) = 0.018 / 0.067 = 18 / 67 ≈ 0.269.</div>
+          <p class="step-why">We shrank the world to the 67 positives and counted the sick ones inside it. About 27%, not 90%.</p></li>
+        <li><div class="step-work">Second positive test, new prior 0.269: &nbsp;0.9 × 0.269 / (0.9 × 0.269 + 0.05 × 0.731) ≈ 0.242 / 0.278 ≈ 0.869.</div>
+          <p class="step-why">Today's posterior is tomorrow's prior. Among the 67, 16.2 sick and 2.45 healthy would test positive again, so the belief jumps to about 87%.</p></li>
+        <li><div class="step-work">P(+ | sick) = 0.9, &nbsp;but P(sick | +) ≈ 0.269 after one test.</div>
+          <p class="step-why">Bayes flips the condition. The two numbers answer different questions, and the small prior is what drags the second one down.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" role="group" id="ws2" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: is this coin biased?</h4>
+      <p>1 coin in 100 is biased (heads with probability 0.9); the rest are fair. You pick one at random and see 3 heads in a row.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="Chart of the probability that the coin is biased against the number of heads seen in a row, from 0 to 12. The current value is marked with a dot."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Prior: P(biased) = 0.01, &nbsp;P(fair) = 0.99.</div>
+          <p class="step-why">Before tossing, biased coins are rare. This is the starting belief.</p></li>
+        <li><div class="step-work">Likelihood of HHH: biased 0.9<sup>3</sup> = 0.729; &nbsp;fair 0.5<sup>3</sup> = 0.125.</div>
+          <p class="step-why">Given the coin, the tosses are independent, so we multiply. Three heads are about 6 times likelier from the biased coin.</p></li>
+        <li><div class="step-work">Likelihood × prior: 0.729 × 0.01 = 0.00729; &nbsp;0.125 × 0.99 = 0.12375.</div>
+          <p class="step-why">Each cause gets a score: how well it explains the data, times how common it was. The fair coin still wins because it is so common.</p></li>
+        <li><div class="step-work">P(HHH) = 0.00729 + 0.12375 = 0.13104.</div>
+          <p class="step-why">Total probability again: the chance of three heads from a randomly picked coin.</p></li>
+        <li><div class="step-work">P(biased | HHH) = 0.00729 / 0.13104 ≈ 0.056.</div>
+          <p class="step-why">Three heads lift "biased" from 1% to about 5.6%. Real evidence, but not nearly enough to overturn a small prior.</p></li>
+        <li><div class="step-work">Same rule with 0.9<sup><i>k</i></sup> and 0.5<sup><i>k</i></sup>: 8 heads ≈ 0.527, &nbsp;10 heads ≈ 0.783.</div>
+          <p class="step-why">Think in <strong>odds</strong>: odds = P(biased) / P(fair). They start at 0.01/0.99 = 1/99. Each head multiplies them by 0.9 / 0.5 = 1.8. After 7 heads, 1.8<sup>7</sup> ≈ 61 is still below 99, so the odds are under 1. After 8 heads, 1.8<sup>8</sup> ≈ 110 is above 99, so the odds pass 1: "biased" becomes more likely than not.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Conditional probability</h4>
+      <div class="math">P(A | B) = P(A ∩ B) / P(B)</div>
+      <dl class="where">
+        <div><dt>A ∩ B</dt><dd>both A and B happen</dd></div>
+        <div><dt>P(B)</dt><dd>must be more than 0</dd></div>
+      </dl>
+      <p class="use-when">you know B happened and want the chance of A inside that smaller world.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Independence</h4>
+      <div class="math">P(A ∩ B) = P(A) P(B)</div>
+      <dl class="where">
+        <div><dt>A, B</dt><dd>two events; equivalently P(A | B) = P(A)</dd></div>
+      </dl>
+      <p class="use-when">knowing one event tells you nothing about the other, and you want to multiply chances.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Law of total probability</h4>
+      <div class="math">P(A) = Σ<sub><i>i</i></sub> P(A | B<sub><i>i</i></sub>) P(B<sub><i>i</i></sub>)</div>
+      <dl class="where">
+        <div><dt>B<sub><i>i</i></sub></dt><dd>a partition: causes that do not overlap and cover everything</dd></div>
+      </dl>
+      <p class="use-when">you need the overall chance of the evidence (0.067 in Example 1).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Bayes' rule</h4>
+      <div class="math left">P(B<sub><i>i</i></sub> | A) =<br>P(A | B<sub><i>i</i></sub>) P(B<sub><i>i</i></sub>) / Σ<sub><i>j</i></sub> P(A | B<sub><i>j</i></sub>) P(B<sub><i>j</i></sub>)</div>
+      <dl class="where">
+        <div><dt>P(B<sub><i>i</i></sub>)</dt><dd>prior: belief before the evidence</dd></div>
+        <div><dt>P(A | B<sub><i>i</i></sub>)</dt><dd>likelihood: how well cause <i>i</i> explains the evidence</dd></div>
+        <div><dt>P(B<sub><i>i</i></sub> | A)</dt><dd>posterior: belief after it</dd></div>
+      </dl>
+      <p class="use-when">you see an effect and want the chance of each cause.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Expectation</h4>
+      <div class="math">E[X] = Σ<sub><i>x</i></sub> <i>x</i> · p(<i>x</i>)</div>
+      <dl class="where">
+        <div><dt>p(<i>x</i>)</dt><dd>PMF: the chance that X equals <i>x</i></dd></div>
+      </dl>
+      <p class="use-when">you want the long-run average of a random number (3 tosses: 3/2 heads).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Variance and standard deviation</h4>
+      <div class="math left">Var(X) = E[(X − E[X])<sup>2</sup>]<br>= E[X<sup>2</sup>] − (E[X])<sup>2</sup><br><i>σ</i> = √Var(X)</div>
+      <dl class="where">
+        <div><dt>E[X<sup>2</sup>]</dt><dd>average of the squares, Σ <i>x</i><sup>2</sup> p(<i>x</i>)</dd></div>
+        <div><dt><i>σ</i></dt><dd>spread in the same units as X</dd></div>
+      </dl>
+      <p class="use-when">two options share an average and you need their risk (the cab-or-train example in <a href="#s-ev">section 04</a>: cab <i>σ</i> = 16 minutes).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Shift and scale</h4>
+      <div class="math left">E[<i>a</i>X + <i>c</i>] = <i>a</i>E[X] + <i>c</i><br>Var(<i>a</i>X + <i>c</i>) = <i>a</i><sup>2</sup> Var(X)</div>
+      <dl class="where">
+        <div><dt><i>a</i>, <i>c</i></dt><dd>fixed numbers: scale and shift</dd></div>
+      </dl>
+      <p class="use-when">you change units or add a constant to a random number.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Binomial mean and variance</h4>
+      <div class="math">E[X] = <i>np</i>, &nbsp;Var(X) = <i>np</i>(1 − <i>p</i>)</div>
+      <dl class="where">
+        <div><dt><i>n</i></dt><dd>number of independent tries</dd></div>
+        <div><dt><i>p</i></dt><dd>chance of success on each</dd></div>
+      </dl>
+      <p class="use-when">you count successes in repeated tries (3 fair tosses: 3/2 and 3/4).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Gaussian density</h4>
+      <div class="math">f(<i>x</i>) = (1 / √(2π<i>σ</i><sup>2</sup>)) · exp(−(<i>x</i> − <i>μ</i>)<sup>2</sup> / (2<i>σ</i><sup>2</sup>))</div>
+      <dl class="where">
+        <div><dt><i>μ</i>, <i>σ</i></dt><dd>centre and width of the bell</dd></div>
+        <div><dt>exp(<i>t</i>)</dt><dd>e<sup><i>t</i></sup>, e ≈ 2.718</dd></div>
+      </dl>
+      <p class="use-when">a quantity is a sum of many small effects, such as measurement noise.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Log of the Gaussian</h4>
+      <div class="math">log f(<i>x</i>) = −½ log(2π<i>σ</i><sup>2</sup>) − (<i>x</i> − <i>μ</i>)<sup>2</sup> / (2<i>σ</i><sup>2</sup>)</div>
+      <dl class="where">
+        <div><dt>(<i>x</i> − <i>μ</i>)<sup>2</sup></dt><dd>a squared error: the root of squared-error loss</dd></div>
+      </dl>
+      <p class="use-when">you maximise a Gaussian likelihood (it turns into least squares).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Areas under the bell</h4>
+      <div class="math left">P(|X − <i>μ</i>| ≤ <i>kσ</i>) ≈ 0.683, 0.954, 0.997<br>for <i>k</i> = 1, 2, 3</div>
+      <dl class="where">
+        <div><dt><i>k</i></dt><dd>how many standard deviations from the centre</dd></div>
+      </dl>
+      <p class="use-when">you need a quick sense of how unusual a Gaussian value is.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Multivariate Gaussian 𝒩(<i>μ</i>, Σ) <small>(preview: read after <a href="eigen-covariance.html">Eigenvectors &amp; covariance</a>)</small></h4>
+      <div class="math left">f(x) = exp(−½ (x − <i>μ</i>)<sup>T</sup>Σ<sup>−1</sup>(x − <i>μ</i>))<br>&nbsp; &nbsp; / ((2π)<sup><i>d</i>/2</sup> |Σ|<sup>1/2</sup>)</div>
+      <dl class="where">
+        <div><dt>x, <i>μ</i></dt><dd>a point and the centre, each with <i>d</i> entries</dd></div>
+        <div><dt>Σ</dt><dd>covariance matrix; |Σ| is its determinant</dd></div>
+      </dl>
+      <p class="use-when">several features vary together, as in Gaussian discriminant analysis. In 1-D, Σ = <i>σ</i><sup>2</sup> and this collapses to the ordinary bell curve.</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"A 99% accurate test means a positive is 99% certain"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>P(+ | sick) = 0.99, so P(sick | +) = 0.99.</p></div>
+        <div class="mistake-right"><p>With a 1% prior and 1% false alarms, out of 10 000 people 99 sick and 99 healthy test positive. P(sick | +) = 0.5. Always weigh the prior.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Two equal bars: 99 true positives from 100 sick people and 99 false positives from 9900 healthy people."></svg>
+        <figcaption>Out of 10 000 people: as many false alarms as true cases.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"Disjoint events are independent"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>"Roll a 1" and "roll a 2" never happen together, so they don't affect each other.</p></div>
+        <div class="mistake-right"><p>If one happens the other surely did not: strong dependence. P(both) = 0, but P(1) P(2) = 1/36.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"A density value is a probability"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>f(<i>x</i>) can never be above 1, and f(<i>x</i>) is the chance of exactly <i>x</i>.</p></div>
+        <div class="mistake-right"><p>Only areas are probabilities. With <i>σ</i> = 0.3 the peak is about 1.33, yet the total area is still 1. And P(X = <i>x</i>) = 0 for any single point.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk3-svg" role="img" aria-label="A narrow bell curve with standard deviation 0.3 whose peak reaches about 1.33, above the dashed line at height 1, next to a wide bell with standard deviation 1."></svg>
+        <figcaption>Narrow bell (<i>σ</i> = 0.3) rises above 1; its area is still 1.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"Doubling X doubles its variance"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Var(2X + 1) = 2 Var(X) + 1.</p></div>
+        <div class="mistake-right"><p>Variance uses squares, and a shift does not change spread: Var(2X + 1) = 4 Var(X). For heads in 3 tosses, 3/4 becomes 3.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="mle-convexity.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Maximum likelihood &amp; convexity</span><span class="lead-why">Turn the likelihood around: pick the parameters that make the data most probable.</span></a></li>
+    <li><a class="lead-card" href="logistic-regression.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Logistic regression &amp; GDA</span><span class="lead-why">Classifiers that output P(class | features), some built straight from Bayes' rule.</span></a></li>
+    <li><a class="lead-card" href="classifier-metrics.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Confusion matrix, precision/recall &amp; ROC</span><span class="lead-why">The 18 / 49 / 2 / 931 table again, with names like precision and recall.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="eigen-covariance.html"><small>← Previous</small><span class="title">Eigenvectors, PSD &amp; covariance</span></a>
+  <a class="next" href="mle-convexity.html"><small>Next →</small><span class="title">Maximum likelihood &amp; convexity</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ================= VIZ 1: 1000-person Bayes grid ================= */
+  var svg1 = V.$('#v1-svg');
+  var COLS = 40, ROWS = 25, CELL = 15, GX = 20, GY = 8, W1 = 640;
+  var barY = GY + ROWS * CELL + 34, H1 = barY + 64;
+  V.attr(svg1, { viewBox: '0 0 ' + W1 + ' ' + H1 });
+  var gridG = V.svg('g', {}, svg1), cells = [];
+  for (var i = 0; i < COLS * ROWS; i++) {
+    var c = Math.floor(i / ROWS), r = i % ROWS;     // fill column by column, so groups form blocks
+    cells.push(V.svg('rect', { x: GX + c * CELL + 1.5, y: GY + r * CELL + 1.5, width: CELL - 3, height: CELL - 3, rx: 2 }, gridG));
+  }
+  var barG = V.svg('g', {}, svg1);
+  var s1 = { prior: 2, sens: 90, fpr: 5 };
+
+  function counts() {
+    var p = s1.prior / 100, se = s1.sens / 100, f = s1.fpr / 100;
+    var tp = 1000 * p * se, fn = 1000 * p * (1 - se), fp = 1000 * (1 - p) * f, tn = 1000 * (1 - p) * (1 - f);
+    var pe = p * se + (1 - p) * f;
+    return { tp: tp, fn: fn, fp: fp, tn: tn, pe: pe, post: pe > 0 ? p * se / pe : NaN };
+  }
+
+  function draw1() {
+    var k = counts();
+    // integer people for the picture (largest remainder so they sum to 1000)
+    var raw = [k.tp, k.fn, k.fp, k.tn], fl = raw.map(Math.floor), left = 1000 - V.sum(fl);
+    raw.map(function (v, j) { return [v - fl[j], j]; }).sort(function (a, b) { return b[0] - a[0]; }).slice(0, left).forEach(function (e) { fl[e[1]] += 1; });
+    var cls = ['f-red', 'fs-red s-red', 'f-blue', 'fs-blue'], idx = 0;
+    fl.forEach(function (n, j) {
+      for (var t = 0; t < n; t++) {
+        V.attr(cells[idx], { 'class': cls[j], 'stroke-width': j % 2 ? 0.75 : null, 'stroke-opacity': j % 2 ? 0.5 : null });
+        idx++;
+      }
+    });
+    // positives bar
+    V.clear(barG);
+    var tot = k.tp + k.fp, bx = GX, bw = COLS * CELL;
+    V.svg('text', { x: bx, y: barY - 10, 'class': 'lbl', text: 'Only the people who tested positive (' + (fl[0] + fl[2]) + ' squares):' }, barG);
+    if (tot > 0) {
+      var w1 = bw * k.tp / tot;
+      V.svg('rect', { x: bx, y: barY, width: Math.max(w1, 0), height: 26, rx: 3, 'class': 'f-red' }, barG);
+      V.svg('rect', { x: bx + w1, y: barY, width: Math.max(bw - w1, 0), height: 26, rx: 3, 'class': 'f-blue', 'fill-opacity': 0.85 }, barG);
+      V.svg('text', { x: bx, y: barY + 46, 'class': 'lbl-sm', text: 'sick ' + fl[0] + ' (' + V.pct(k.post, 1) + ')' }, barG);
+      V.svg('text', { x: bx + bw, y: barY + 46, 'text-anchor': 'end', 'class': 'lbl-sm', text: 'healthy false alarms ' + fl[2] + ' (' + V.pct(1 - k.post, 1) + ')' }, barG);
+    } else V.svg('text', { x: bx, y: barY + 18, 'class': 'lbl-muted', text: 'Nobody tests positive.' }, barG);
+
+    V.text('#v1-tp', V.num(+k.tp.toFixed(1), 4));
+    V.text('#v1-fp', V.num(+k.fp.toFixed(1), 4));
+    V.text('#v1-pe', V.fmt(k.pe, 4));
+    V.text('#v1-post', isFinite(k.post) ? V.fmt(k.post, 4) + ' (' + V.pct(k.post, 1) + ')' : '—');
+    var el = V.$('#v1-verdict'), msg, cl = '';
+    if (!isFinite(k.post)) msg = 'With no positives, the posterior is undefined.';
+    else if (Math.abs(s1.sens - s1.fpr) < 1e-9) { msg = 'Catch rate equals false-alarm rate: a positive is equally likely either way, so the posterior equals the prior (' + V.pct(s1.prior / 100, 1) + '). The test is useless.'; cl = 'bad'; }
+    else {
+      var ratio = k.post / (s1.prior / 100);
+      msg = 'Before the test: ' + V.pct(s1.prior / 100, 1) + '. After a positive: ' + V.pct(k.post, 1) + ' (' + V.num(ratio, 3) + ' times higher). ';
+      if (k.post < 0.5) { msg += 'Most positives are still false alarms, because healthy people vastly outnumber sick ones.'; cl = 'bad'; }
+      else { msg += 'Now a positive more likely means sick than healthy.'; cl = 'good'; }
+    }
+    el.className = 'verdict' + (cl ? ' ' + cl : '');
+    V.text(el, msg);
+  }
+  function fmtPct(d) { return function (v) { return V.fmt(v, d) + '%'; }; }
+  var SP = V.bindSlider('#v1-prior', { out: '#v1-prior-out', fmt: fmtPct(1), onInput: function (v) { s1.prior = v; draw1(); } });
+  var SS = V.bindSlider('#v1-sens', { out: '#v1-sens-out', fmt: fmtPct(0), onInput: function (v) { s1.sens = v; draw1(); } });
+  var SF = V.bindSlider('#v1-fpr', { out: '#v1-fpr-out', fmt: fmtPct(1), onInput: function (v) { s1.fpr = v; draw1(); } });
+  function set1(p, se, f) { s1.prior = p; s1.sens = se; s1.fpr = f; SP.set(p, true); SS.set(se, true); SF.set(f, true); draw1(); }
+  V.$('#v1-again').addEventListener('click', function () {
+    var k = counts();
+    if (!isFinite(k.post)) return;
+    var np = V.clamp(Math.round(k.post * 1000) / 10, 0.1, 99.9);   // new prior, to 0.1% (the slider's step)
+    set1(np, s1.sens, s1.fpr);
+  });
+  V.$('#v1-reset').addEventListener('click', function () { set1(2, 90, 5); });
+  var TRY1 = { base: [2, 90, 5], base2: [26.9, 90, 5], good: [1, 99, 1], common: [30, 90, 5], useless: [10, 50, 50] };
+  V.$$('[data-try]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var t = TRY1[btn.getAttribute('data-try')];
+      set1(t[0], t[1], t[2]);
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw1();
+
+  /* ================= VIZ 2: Gaussian and areas ================= */
+  // normal CDF via erf (Abramowitz & Stegun 7.1.26, |error| < 1.5e-7)
+  function erf(x) {
+    var s = x < 0 ? -1 : 1; x = Math.abs(x);
+    var t = 1 / (1 + 0.3275911 * x);
+    var y = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
+    return s * y;
+  }
+  function Phi(x, mu, sg) { return 0.5 * (1 + erf((x - mu) / (sg * Math.SQRT2))); }
+
+  var svg2 = V.$('#v2-svg');
+  var P2 = V.plot(svg2, { w: 640, h: 320, m: { t: 16, r: 16, b: 44, l: 44 }, x: [-8, 8], y: [0, 1.7] });
+  V.axes(P2.layer('axes', true), P2.xs, P2.ys, { xTicks: 8, yTicks: 4, xLabel: 'x', yLabel: 'density f(x)' });
+  var areaEl = V.svg('path', { 'class': 'fs-accent' }, P2.layer('area'));
+  var sigG = P2.layer('sig');
+  var curve = V.svg('path', { 'class': 'curve s-blue' }, P2.layer('curve'));
+  var areaLbl = V.svg('text', { 'class': 'lbl', 'text-anchor': 'middle' }, P2.layer('lbl', true));
+  var hG = P2.layer('handles', true);
+  function mkHandle() {
+    var g = V.svg('g', {}, hG);
+    V.svg('line', { x1: 0, x2: 0, y1: 0, y2: -(P2.y0 - P2.y1), 'class': 'curve thin s-accent' }, g);
+    V.svg('circle', { r: 16, 'class': 'ring' }, g);
+    V.svg('path', { d: 'M0,0 L-8,12 L8,12 Z', 'class': 'f-accent' }, g);
+    return g;
+  }
+  var hA = mkHandle(), hB = mkHandle();
+  var s2 = { mu: 0, sg: 1, a: -1, b: 1 };
+
+  function f2(x) { return V.normalPdf(x, s2.mu, s2.sg); }
+  function draw2() {
+    var xs = P2.xs, ys = P2.ys;
+    curve.setAttribute('d', V.fnPath(f2, xs, ys, -8, 8, 500));
+    var lo = Math.min(s2.a, s2.b), hi = Math.max(s2.a, s2.b);
+    var pts = [[xs(lo), ys(0)]];
+    V.linspace(lo, hi, 120).forEach(function (x) { pts.push([xs(x), ys(Math.min(f2(x), 1.7))]); });
+    pts.push([xs(hi), ys(0)]);
+    areaEl.setAttribute('d', V.path(pts) + 'Z');
+    V.clear(sigG);
+    [-3, -2, -1, 1, 2, 3].forEach(function (k) {
+      var x = s2.mu + k * s2.sg;
+      if (x < -8 || x > 8) return;
+      V.svg('line', { x1: xs(x), x2: xs(x), y1: ys(0), y2: ys(0) + 6, 'class': 'ax' }, sigG);
+      V.svg('text', { x: xs(x), y: ys(0) + 30, 'class': 'lbl-mono', 'text-anchor': 'middle', text: (k > 0 ? '+' : '−') + Math.abs(k) + 'σ' }, sigG);
+    });
+    hA.setAttribute('transform', 'translate(' + xs(s2.a) + ',' + P2.y0 + ')');
+    hB.setAttribute('transform', 'translate(' + xs(s2.b) + ',' + P2.y0 + ')');
+    var p = Phi(hi, s2.mu, s2.sg) - Phi(lo, s2.mu, s2.sg);
+    var peak = 1 / (s2.sg * Math.sqrt(2 * Math.PI));
+    V.attr(areaLbl, { x: xs((lo + hi) / 2), y: ys(Math.min(f2((lo + hi) / 2), 1.6) * 0.45), text: hi - lo > 0.3 ? V.fmt(p, 3) : '' });
+    V.text('#v2-ab', '[' + V.fmt(lo, 2) + ', ' + V.fmt(hi, 2) + ']');
+    V.text('#v2-p', V.fmt(p, 4));
+    V.text('#v2-peak', V.fmt(peak, 3));
+    V.text('#v2-var', V.fmt(s2.sg * s2.sg, 3));
+    var el = V.$('#v2-verdict'), msg, cls = '';
+    var ka = (lo - s2.mu) / s2.sg, kb = (hi - s2.mu) / s2.sg;
+    if (hi - lo < 1e-9) msg = 'A single point has area 0, so P(X = x) = 0, even though the curve has height ' + V.fmt(f2(lo), 3) + ' there.';
+    else if (Math.abs(ka + kb) < 1e-6 && Math.abs(kb - Math.round(kb)) < 1e-6 && kb >= 1 && kb <= 3) { msg = 'Within ' + Math.round(kb) + 'σ of the mean: area ' + V.fmt(p, 3) + '. This holds for every μ and σ.'; cls = 'good'; }
+    else msg = 'The range runs from ' + V.fmt(ka, 2) + 'σ to ' + V.fmt(kb, 2) + 'σ around μ. Its area is the probability: ' + V.fmt(p, 4) + '.';
+    if (peak > 1) msg += ' Note: the peak is ' + V.fmt(peak, 2) + ', above 1. Heights are not probabilities.';
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  function dragH(h, key) {
+    V.drag(h, {
+      svg: svg2, label: (key === 'a' ? 'Left' : 'Right') + ' end of the range. Drag, or use left and right arrow keys.', keyStep: P2.xs(0.1) - P2.xs(0),
+      getPos: function () { return { x: P2.xs(s2[key]), y: P2.y0 }; },
+      onMove: function (p) { s2[key] = V.clamp(Math.round(P2.xs.invert(p.x) * 20) / 20, -8, 8); draw2(); }
+    });
+  }
+  dragH(hA, 'a'); dragH(hB, 'b');
+  var SM = V.bindSlider('#v2-mu', { out: '#v2-mu-out', fmt: function (v) { return V.fmt(v, 1); }, onInput: function (v) { var d = v - s2.mu; s2.mu = v; s2.a += d; s2.b += d; draw2(); } });
+  var SG = V.bindSlider('#v2-sig', { out: '#v2-sig-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s2.sg = v; draw2(); } });
+  V.$$('[data-k]').forEach(function (btn) {
+    btn.addEventListener('click', function () { var k = +btn.getAttribute('data-k'); s2.a = s2.mu - k * s2.sg; s2.b = s2.mu + k * s2.sg; draw2(); });
+  });
+  var TRY2 = { rule: [0, 1, -1, 1], tall: [0, 0.3, -0.3, 0.3], wide: [0, 3, -3, 3], point: [0, 1, 0.5, 0.5] };
+  V.$$('[data-try2]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var t = TRY2[btn.getAttribute('data-try2')];
+      s2.mu = t[0]; s2.sg = t[1]; s2.a = t[2]; s2.b = t[3];
+      SM.set(t[0], true); SG.set(t[1], true);
+      draw2();
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw2();
+})();
+/* ================= GO DEEPER: worked-example steppers and mistake pictures ================= */
+(function () {
+  'use strict';
+  function post(prior, l1, l0) { return l1 * prior / (l1 * prior + l0 * (1 - prior)); }
+
+  /* ---- Example 1: 1000 dots ---- */
+  var N = 1000, PRIOR = 0.02, SENS = 0.9, FA = 0.05;
+  var nSick = Math.round(N * PRIOR), nTP = Math.round(SENS * nSick), nFP = Math.round(FA * (N - nSick));
+  var svgA = V.$('#ws1-svg');
+  V.attr(svgA, { viewBox: '0 0 320 230' });
+  var COLS = 40, GAP = 7.4, OX = 16, OY = 20;
+  // order: sick positives, sick negatives, healthy positives, healthy negatives
+  var dots = [];
+  for (var k = 0; k < N; k++) {
+    var sick = k < nSick, pos = sick ? k < nTP : k < nSick + nFP;
+    var c = V.svg('circle', { cx: OX + (k % COLS) * GAP, cy: OY + Math.floor(k / COLS) * GAP, r: 2.6 }, svgA);
+    dots.push({ el: c, sick: sick, pos: pos });
+  }
+  var p1 = post(PRIOR, SENS, FA), p2 = post(p1, SENS, FA);
+  function drawA(i) {
+    dots.forEach(function (d) {
+      var cls, op = 1;
+      if (i === 0) cls = d.sick ? 'f-red' : 'f-blue';
+      else {
+        cls = d.sick ? 'f-red' : 'f-blue';
+        if (!d.pos) op = i >= 2 ? 0.1 : 0.3;
+      }
+      V.attr(d.el, { 'class': cls, 'fill-opacity': op });
+    });
+    var cap = nSick + ' sick (red), ' + (N - nSick) + ' healthy (blue)';
+    if (i === 1) cap = nTP + ' sick and ' + nFP + ' healthy test positive (solid)';
+    if (i === 2) cap = 'positives: ' + nTP + ' + ' + nFP + ' = ' + (nTP + nFP) + ', P(+) = ' + V.num(SENS * PRIOR + FA * (1 - PRIOR), 3);
+    if (i === 3 || i === 5) cap = 'P(sick | +) = ' + nTP + ' / ' + (nTP + nFP) + ' ≈ ' + V.fmt(p1, 3);
+    if (i === 4) cap = 'after a second positive: ' + V.fmt(p2, 3);
+    V.text('#ws1-cap', cap);
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Example 2: posterior vs number of heads ---- */
+  var PB0 = 0.01;
+  function postK(kk) { return post(PB0, Math.pow(0.9, kk), Math.pow(0.5, kk)); }
+  var svgB = V.$('#ws2-svg');
+  var PB = V.plot(svgB, { w: 320, h: 230, m: { t: 18, r: 12, b: 34, l: 40 }, x: [0, 12], y: [0, 1] });
+  V.axes(PB.layer('axes', true), PB.xs, PB.ys, { xTicks: 6, yTicks: 4, xLabel: 'heads in a row', yLabel: 'P(biased)' });
+  var half = V.svg('line', { x1: PB.xs(0), x2: PB.xs(12), y1: PB.ys(0.5), y2: PB.ys(0.5), 'class': 'curve thin dashed s-muted' }, PB.layer('half'));
+  var curveG = PB.layer('curve');
+  var pts = V.range(13).map(function (kk) { return [PB.xs(kk), PB.ys(postK(kk))]; });
+  V.svg('path', { d: V.path(pts), 'class': 'curve s-blue', fill: 'none' }, curveG);
+  pts.forEach(function (p) { V.svg('circle', { cx: p[0], cy: p[1], r: 2.5, 'class': 'f-blue' }, curveG); });
+  var markG = PB.layer('mark');
+  function mark(kk) {
+    V.svg('circle', { cx: PB.xs(kk), cy: PB.ys(postK(kk)), r: 6, 'class': 'f-accent' }, markG);
+  }
+  function drawB(i) {
+    V.clear(markG);
+    var showCurve = i >= 5;
+    V.attr(curveG, { visibility: showCurve ? null : 'hidden' });
+    V.attr(half, { visibility: showCurve ? null : 'hidden' });
+    var cap = 'prior P(biased) = ' + V.num(PB0, 2);
+    if (i < 4) mark(0);
+    if (i === 1) cap = 'likelihoods ' + V.num(Math.pow(0.9, 3), 3) + ' and ' + V.num(Math.pow(0.5, 3), 3);
+    if (i === 2) cap = 'scores ' + V.num(0.01 * Math.pow(0.9, 3), 3) + ' and ' + V.num(0.99 * Math.pow(0.5, 3), 4);
+    if (i === 3) cap = 'P(HHH) = ' + V.num(0.01 * Math.pow(0.9, 3) + 0.99 * Math.pow(0.5, 3), 5);
+    if (i === 4) { mark(3); cap = 'after 3 heads: ' + V.fmt(postK(3), 3); }
+    if (i === 5) { mark(8); mark(10); cap = '8 heads: ' + V.fmt(postK(8), 3) + ', 10 heads: ' + V.fmt(postK(10), 3); }
+    V.text('#ws2-cap', cap);
+  }
+  V.stepper('#ws2', { onStep: drawB });
+
+  /* ---- Mistake picture 1: 99 true vs 99 false positives ---- */
+  var svgM1 = V.$('#mk1-svg');
+  V.attr(svgM1, { viewBox: '0 0 420 150' });
+  var tp = 0.99 * 100, fp = 0.01 * 9900;
+  var hs = V.scale([0, 120], [130, 20]);
+  [{ v: tp, x: 110, cls: 'f-red', t: 'sick and +' }, { v: fp, x: 250, cls: 'f-blue', t: 'healthy and +' }].forEach(function (b) {
+    V.svg('rect', { x: b.x, y: hs(b.v), width: 60, height: hs(0) - hs(b.v), rx: 3, 'class': b.cls }, svgM1);
+    V.svg('text', { x: b.x + 30, y: hs(b.v) - 6, 'text-anchor': 'middle', 'class': 'lbl', text: V.num(b.v, 3) }, svgM1);
+    V.svg('text', { x: b.x + 30, y: 146, 'text-anchor': 'middle', 'class': 'lbl-sm', text: b.t }, svgM1);
+  });
+  V.svg('line', { x1: 80, x2: 340, y1: hs(0), y2: hs(0), 'class': 'ax' }, svgM1);
+
+  /* ---- Mistake picture 3: a density above 1 ---- */
+  var svgM3 = V.$('#mk3-svg');
+  V.attr(svgM3, { viewBox: '0 0 420 170' });
+  var xs3 = V.scale([-3, 3], [40, 400]), ys3 = V.scale([0, 1.5], [150, 12]);
+  V.svg('line', { x1: 40, x2: 400, y1: ys3(0), y2: ys3(0), 'class': 'ax' }, svgM3);
+  V.svg('line', { x1: 40, x2: 400, y1: ys3(1), y2: ys3(1), 'class': 'curve thin dashed s-muted' }, svgM3);
+  V.svg('text', { x: 34, y: ys3(1) + 4, 'text-anchor': 'end', 'class': 'tick', text: '1' }, svgM3);
+  V.svg('text', { x: 34, y: ys3(0) + 4, 'text-anchor': 'end', 'class': 'tick', text: '0' }, svgM3);
+  V.svg('path', { d: V.fnPath(function (x) { return V.normalPdf(x, 0, 1); }, xs3, ys3, -3, 3, 160), 'class': 'curve thin s-muted' }, svgM3);
+  V.svg('path', { d: V.fnPath(function (x) { return V.normalPdf(x, 0, 0.3); }, xs3, ys3, -3, 3, 240), 'class': 'curve s-blue' }, svgM3);
+  var pk = V.normalPdf(0, 0, 0.3);
+  V.svg('circle', { cx: xs3(0), cy: ys3(pk), r: 4, 'class': 'f-accent' }, svgM3);
+  V.svg('text', { x: xs3(0) + 10, y: ys3(pk) + 4, 'class': 'lbl-sm', text: 'peak ≈ ' + V.fmt(pk, 2) }, svgM3);
+  V.svg('text', { x: xs3(1.6), y: ys3(0.25), 'class': 'lbl-muted', text: 'σ = 1' }, svgM3);
+})();
+</script>
+</body>
+</html>

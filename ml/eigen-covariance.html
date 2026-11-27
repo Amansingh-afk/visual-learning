@@ -1,0 +1,902 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eigenvectors &amp; covariance · Visual ML notes</title>
+<meta name="description" content="Eigenvalues, eigenvectors, positive semi-definite matrices and covariance, explained by stretching a circle and a cloud of points.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+  .readouts.wide { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  svg text.f-blue { fill: var(--blue); } svg text.f-violet { fill: var(--violet); } svg text.f-accent { fill: var(--accent); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="index.html" aria-current="page">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Machine learning</a></li>
+    <li aria-current="page">Eigenvectors &amp; covariance</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Machine learning · Topic 2 of 16 · Foundations</p>
+  <h1>Eigenvectors, PSD &amp; covariance</h1>
+  <p class="big-idea">A matrix turns and stretches arrows. A few special directions are <em>only stretched, never turned</em>. For a cloud of data, those directions are the cloud's natural axes.</p>
+  <div class="hero-meta"><span>About 25 minutes</span><span>Needs: vectors, dot product and 2 × 2 matrices (topic 1)</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Draw a circle on a rubber sheet, then pull the sheet. The circle becomes an oval. Most arrows from the centre get turned as well as stretched. But along the oval's long axis and its short axis, the arrows only get longer or shorter. They keep pointing the same way.</p>
+  </div>
+  <p><strong>Why you care:</strong> PCA (topic 16) is this page applied to a cloud of data. The eigenvectors are the directions in which the data spreads most, so they tell you which few directions to keep.</p>
+  <p>A 2 × 2 matrix does exactly this to the plane. Multiply an arrow x by the matrix A and you get a new arrow Ax. The special arrows that come out on their own line are the heart of this topic.</p>
+  <ul>
+    <li>The <strong>pulled sheet</strong> is a matrix A acting on vectors: x becomes Ax.</li>
+    <li>An <strong>arrow that keeps its direction</strong> is an <span class="t">eigenvector</span>.</li>
+    <li><strong>How much it stretches</strong> is its <span class="t">eigenvalue</span> λ ("lambda"). Negative λ flips it backwards.</li>
+    <li>The matrix that records how spread out a cloud of data is, and in which directions, is the <span class="t">covariance matrix</span>. Its eigenvectors are the cloud's axes.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Stretch the circle and hunt for directions that don't turn</h3>
+    <p>Set the four entries of A. The dashed circle holds every arrow of length 1; the blue curve is where A sends them. Drag the blue arrow x around the circle, or press Spin, and watch Ax.</p>
+    <p>Matrices are written row by row, as in topic 1: [[2, 1], [1, 2]] means first row 2 1, second row 1 2.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="The unit circle, its image under the matrix A, eigenvector lines, a draggable unit arrow x and its image Ax."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-muted"><span class="swatch dash"></span><span class="c-muted">unit circle</span></li>
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">x and the image of the circle</span></li>
+    <li class="c-accent"><span class="swatch"></span><span class="c-muted">Ax</span></li>
+    <li class="c-violet"><span class="swatch dash"></span><span class="c-muted">eigenvector lines</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control grow"><label for="v1-a">a<sub>11</sub></label><input type="range" id="v1-a" min="-3" max="3" step="0.1" value="2"><output id="v1-a-out" for="v1-a"></output></div>
+    <div class="control grow"><label for="v1-b">a<sub>12</sub></label><input type="range" id="v1-b" min="-3" max="3" step="0.1" value="1"><output id="v1-b-out" for="v1-b"></output></div>
+    <div class="control grow"><label for="v1-c">a<sub>21</sub></label><input type="range" id="v1-c" min="-3" max="3" step="0.1" value="1"><output id="v1-c-out" for="v1-c"></output></div>
+    <div class="control grow"><label for="v1-d">a<sub>22</sub></label><input type="range" id="v1-d" min="-3" max="3" step="0.1" value="2"><output id="v1-d-out" for="v1-d"></output></div>
+    <label class="switch"><input type="checkbox" id="v1-sym" checked> Keep symmetric</label>
+    <label class="switch"><input type="checkbox" id="v1-cols"> Show where e₁, e₂ land</label>
+    <div class="btn-row"><button class="btn primary" type="button" id="v1-spin">Spin x</button></div>
+  </div>
+  <div class="readouts wide" aria-live="polite">
+    <div class="readout accent"><span class="k">eigenvalues λ₁, λ₂</span><span class="v" id="v1-lam">0</span></div>
+    <div class="readout"><span class="k">trace, det (trace = a₁₁ + a₂₂; det = a₁₁a₂₂ − a₁₂a₂₁)</span><span class="v" id="v1-td">0</span></div>
+    <div class="readout"><span class="k">x</span><span class="v" id="v1-x">0</span></div>
+    <div class="readout"><span class="k">Ax</span><span class="v" id="v1-Ax">0</span></div>
+    <div class="readout"><span class="k">turn from x to Ax</span><span class="v" id="v1-turn">0</span></div>
+    <div class="readout"><span class="k">xᵀAx</span><span class="v" id="v1-q">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>The worked example.</strong> <span class="m">A = [[3, 1], [0, 2]]</span> (not symmetric). Eigenvalues 3 and 2. Spin x: it lines up with Ax only along (1, 0) and (1, −1), and those two lines are not at right angles.</span><button class="btn small" type="button" data-try="tri">Set it up</button></li>
+    <li><span><strong>Symmetric.</strong> <span class="m">A = [[2, 1], [1, 2]]</span>. Eigenvalues 3 and 1, along the diagonals (1, 1) and (1, −1). Now the eigenvectors are perpendicular and form the oval's axes.</span><button class="btn small" type="button" data-try="sym">Set it up</button></li>
+    <li><span><strong>A pure turn.</strong> <span class="m">A = [[0, −1], [1, 0]]</span> rotates everything by 90°. Every arrow turns, so there are no real eigenvectors.</span><button class="btn small" type="button" data-try="rot">Set it up</button></li>
+    <li><span><strong>A flip.</strong> <span class="m">A = [[1, 0], [0, −1]]</span>. Eigenvalue −1 along the vertical: that arrow is flipped. Point x straight up: <span class="m">x<sup>T</sup>Ax = −1 &lt; 0</span>, so A is not PSD.</span><button class="btn small" type="button" data-try="flip">Set it up</button></li>
+    <li><span><strong>Squashed flat.</strong> <span class="m">A = [[1, 1], [1, 1]]</span>. Eigenvalues 2 and 0. The circle collapses onto a line. Still PSD (nothing negative), but not positive definite.</span><button class="btn small" type="button" data-try="flat">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Eigenvalues</strong> come from <span class="m">det(A − λI) = 0</span>. <strong>Turn</strong> is the angle from x to Ax; it is 0° or 180° exactly on an eigenvector line.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Most arrows turn.</strong> Ax usually points somewhere new. The readout "turn" shows by how much.</li>
+    <li><strong>A few arrows don't.</strong> On an eigenvector line, <span class="m">Ax = λx</span>. The matrix only multiplies the arrow by the number λ.</li>
+    <li><strong>The stretch can be anything.</strong> λ &gt; 1 stretches, 0 &lt; λ &lt; 1 shrinks, λ = 0 squashes to zero, λ &lt; 0 flips.</li>
+    <li><strong>Any length works.</strong> If v is an eigenvector, so is 2v or −v. So we usually scale it to length 1.</li>
+    <li><strong>Symmetric matrices are tidy.</strong> When <span class="m">A = A<sup>T</sup></span>, the eigenvalues are real and the eigenvectors are at right angles. They are the axes of the oval.</li>
+    <li><strong>Quick checks.</strong> The eigenvalues add up to the <span class="t">trace</span> (sum of the diagonal) and multiply to the determinant. For [[3, 1], [0, 2]]: 3 + 2 = 5 and 3 × 2 = 6.</li>
+  </ol>
+
+  <h3>The bowl test: positive semi-definite</h3>
+  <p>The number <span class="m">x<sup>T</sup>Ax</span> is a <span class="t">quadratic form</span>. Think of it as the matrix version of <span class="m"><i>a</i>·<i>x</i><sup>2</sup></span>. A number <i>a</i> makes a bowl when <i>a</i> ≥ 0. A symmetric matrix makes a bowl when every eigenvalue is ≥ 0. Such a matrix, whose "bowl" never dips below zero, is <span class="t">positive semi-definite</span> (PSD). If every eigenvalue is &gt; 0, it is <span class="t">positive definite</span> (PD): a bowl with no flat direction.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>x</th><th class="num">x<sup>T</sup>Ax for A = [[2, 1], [1, 2]]</th></tr></thead>
+      <tbody>
+        <tr><td>(1, 0)</td><td class="num">2</td></tr>
+        <tr><td>(1, 1)</td><td class="num">2 + 2 + 2 = 6</td></tr>
+        <tr><td>(1, −1)</td><td class="num">2 − 2 + 2 = 2</td></tr>
+      </tbody>
+      <caption>x<sup>T</sup>Ax = 2x<sub>1</sub><sup>2</sup> + 2x<sub>1</sub>x<sub>2</sub> + 2x<sub>2</sub><sup>2</sup>. Always positive: A is PD. Its eigenvalues 3 and 1 agree.</caption>
+    </table>
+  </div>
+</section>
+
+<!-- ============ VIZ 2 ============ -->
+<section class="story" aria-labelledby="s-cov">
+  <h2 id="s-cov"><span class="num">03</span>Covariance: the shape of a cloud</h2>
+  <p>Now point the same tool at data. For a cloud of points, the <span class="t">covariance matrix</span> S records the spread. Its diagonal holds the <span class="t">variance</span> of each feature (how spread out it is). Its off-diagonal holds the <span class="t">covariance</span> between the two features (do they rise together?). The eigenvectors of S are the cloud's axes, longest spread first.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Find the direction of greatest spread</h3>
+    <p>Shape the cloud with the sliders. The ellipse and violet axes come from the eigenvectors of S. Turn the orange direction <strong>z</strong>: the orange dots are each point's shadow on it, and their spread is <span class="m">z<sup>T</sup>Sz</span>.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="A cloud of points with its covariance ellipse, eigenvector axes, and an adjustable direction z with the points projected onto it."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">data points</span></li>
+    <li class="c-violet"><span class="swatch"></span><span class="c-muted">eigenvector axes (length 2√λ)</span></li>
+    <li class="c-accent"><span class="swatch"></span><span class="c-muted">direction z and the shadows on it</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-ds-label">Data</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-ds-label">
+        <input type="radio" name="v2-ds" id="v2-ds-cloud" value="cloud" checked><label for="v2-ds-cloud">Cloud of 150</label>
+        <input type="radio" name="v2-ds" id="v2-ds-four" value="four"><label for="v2-ds-four">4-point example</label>
+      </div>
+    </div>
+    <div class="control grow"><label for="v2-s1">Long spread</label><input type="range" id="v2-s1" min="0.2" max="2.5" step="0.05" value="1.6"><output id="v2-s1-out" for="v2-s1"></output></div>
+    <div class="control grow"><label for="v2-s2">Short spread</label><input type="range" id="v2-s2" min="0.2" max="2.5" step="0.05" value="0.6"><output id="v2-s2-out" for="v2-s2"></output></div>
+    <div class="control grow"><label for="v2-tilt">Tilt</label><input type="range" id="v2-tilt" min="0" max="180" step="1" value="30"><output id="v2-tilt-out" for="v2-tilt"></output></div>
+    <div class="control grow"><label for="v2-z">Direction z</label><input type="range" id="v2-z" min="0" max="180" step="1" value="100"><output id="v2-z-out" for="v2-z"></output></div>
+    <div class="btn-row"><button class="btn primary" type="button" id="v2-snap">Snap z to the top eigenvector</button></div>
+  </div>
+  <div class="readouts wide" aria-live="polite">
+    <div class="readout"><span class="k">S (divide by n)</span><span class="v" id="v2-S">0</span></div>
+    <div class="readout"><span class="k">λ₁, λ₂</span><span class="v" id="v2-lam">0</span></div>
+    <div class="readout"><span class="k">share on axis 1</span><span class="v" id="v2-share">0</span></div>
+    <div class="readout accent"><span class="k">spread along z: zᵀSz</span><span class="v" id="v2-zsz">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Turn z slowly.</strong> The spread along z never goes above λ₁ or below λ₂. It peaks exactly on the long violet axis.</span><button class="btn small" type="button" data-try2="sweep">Set it up</button></li>
+    <li><span><strong>The worked example.</strong> Four points (1, 2), (3, 4), (5, 4), (3, 6). Mean (3, 4), <span class="m">S = [[2, 1], [1, 2]]</span>, eigenvalues 3 and 1. The diagonal direction carries 3/4 = 75% of the spread.</span><button class="btn small" type="button" data-try2="four">Set it up</button></li>
+    <li><span><strong>A round cloud.</strong> Equal spreads: λ₁ ≈ λ₂, and every direction has about the same spread. No direction is special.</span><button class="btn small" type="button" data-try2="round">Set it up</button></li>
+    <li><span><strong>A thin cigar.</strong> One long, one tiny spread. Almost all of the spread sits on axis 1. Dropping axis 2 would lose very little. This is the idea of PCA.</span><button class="btn small" type="button" data-try2="cigar">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> 150 fixed random points (seeded), centred at (3, 4), stretched by the two spreads and rotated by the tilt. S divides by <i>n</i> here; dividing by <i>n</i> − 1 changes the numbers slightly but not the eigenvectors.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-cov2">
+  <h3 id="s-cov2">Why covariance is always a bowl</h3>
+  <p>Pick any direction z of length 1. Shadow every point onto it. The shadows have some spread, and spread is a variance, which can never be negative. That spread is exactly <span class="m">z<sup>T</sup>Sz</span>. So <span class="m">z<sup>T</sup>Sz ≥ 0</span> for every z, which means S is PSD. Its eigenvalues are never negative.</p>
+  <p>The total spread is <span class="m">λ<sub>1</sub> + λ<sub>2</sub></span>, which equals the trace (the two variances added). The share <span class="m">λ<sub>1</sub> / (λ<sub>1</sub> + λ<sub>2</sub>)</span> is how much of the spread the first axis captures. The first axis is called the <span class="t">first principal component</span>.</p>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">04</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Eigenvector</dt><dd>A non-zero vector v that A only scales: Av = λv. It stays on its own line.</dd></div>
+    <div><dt>Eigenvalue λ</dt><dd>The scale factor for an eigenvector. Negative means flipped.</dd></div>
+    <div><dt>Characteristic equation</dt><dd>det(A − λI) = 0. Its solutions are the eigenvalues.</dd></div>
+    <div><dt>Singular matrix</dt><dd>A matrix with no inverse (det = 0). A − λI is singular exactly at an eigenvalue.</dd></div>
+    <div><dt>Trace</dt><dd>Sum of the diagonal. Equals the sum of the eigenvalues.</dd></div>
+    <div><dt>Determinant check</dt><dd>The product of the eigenvalues equals det A.</dd></div>
+    <div><dt>Quadratic form</dt><dd>The single number x<sup>T</sup>Ax = Σ<sub><i>i</i></sub>Σ<sub><i>j</i></sub> a<sub><i>ij</i></sub>x<sub><i>i</i></sub>x<sub><i>j</i></sub>; the matrix version of <i>a</i>x<sup>2</sup>.</dd></div>
+    <div><dt>Positive semi-definite (PSD, A ⪰ 0)</dt><dd>x<sup>T</sup>Ax ≥ 0 for every x. For symmetric A: all eigenvalues ≥ 0.</dd></div>
+    <div><dt>Positive definite (PD, A ≻ 0)</dt><dd>x<sup>T</sup>Ax &gt; 0 for every x ≠ 0. All eigenvalues &gt; 0.</dd></div>
+    <div><dt>Spectral theorem</dt><dd>A symmetric matrix has real eigenvalues and perpendicular unit eigenvectors, so A = QΛQ<sup>T</sup>.</dd></div>
+    <div><dt>Orthogonally diagonalisable</dt><dd>Can be written A = QΛQ<sup>T</sup> with Q<sup>T</sup>Q = I and Λ diagonal.</dd></div>
+    <div><dt>Q, Λ</dt><dd>Q has the unit eigenvectors as columns; Λ = diag(λ<sub>1</sub>, …, λ<sub><i>d</i></sub>) has the eigenvalues on its diagonal.</dd></div>
+    <div><dt>Sample mean x̄</dt><dd>The average point: (1/<i>n</i>) Σ x<sup>(<i>j</i>)</sup>.</dd></div>
+    <div><dt>Covariance matrix S</dt><dd>(1/<i>n</i>) Σ (x<sup>(<i>j</i>)</sup> − x̄)(x<sup>(<i>j</i>)</sup> − x̄)<sup>T</sup>. Variances on the diagonal, covariances off it.</dd></div>
+    <div><dt>Variance, covariance</dt><dd>Variance: average squared distance from the mean. Covariance: do two features rise and fall together (positive) or opposite (negative)?</dd></div>
+    <div><dt>Mean-centred data X̃</dt><dd>The data with the mean subtracted from every point.</dd></div>
+    <div><dt>Total variance</dt><dd>Sum of the eigenvalues = trace of S = sum of the feature variances.</dd></div>
+    <div><dt>First principal component</dt><dd>The top eigenvector of S: the direction of greatest spread.</dd></div>
+    <div><dt>Fraction of variance</dt><dd>λ<sub><i>i</i></sub> / Σλ: the share of the total spread along eigen-direction <i>i</i>.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">05</span>The maths, gently</h2>
+
+  <h3>Finding eigenvalues and eigenvectors</h3>
+  <div class="math">Av = λv,&nbsp; v ≠ 0&nbsp;&nbsp; ⇔&nbsp;&nbsp; (A − λI)v = 0</div>
+  <dl class="where">
+    <div><dt>A</dt><dd>a square matrix</dd></div>
+    <div><dt>v</dt><dd>the eigenvector (not the zero vector)</dd></div>
+    <div><dt>λ</dt><dd>the eigenvalue, a number</dd></div>
+    <div><dt>I</dt><dd>the identity matrix, so λI has λ on its diagonal</dd></div>
+  </dl>
+  <p>A non-zero v can solve <span class="m">(A − λI)v = 0</span> only if A − λI has no inverse. So set its determinant to zero:</p>
+  <div class="math">det(A − λI) = (<i>a</i><sub>11</sub> − λ)(<i>a</i><sub>22</sub> − λ) − <i>a</i><sub>12</sub><i>a</i><sub>21</sub> = 0</div>
+  <dl class="where">
+    <div><dt><i>a</i><sub><i>ij</i></sub></dt><dd>the entry of A in row <i>i</i>, column <i>j</i></dd></div>
+  </dl>
+  <p>Example: <span class="m">A = [[3, 1], [0, 2]]</span> gives (3 − λ)(2 − λ) = 0, so λ = 3 or 2. For λ = 3 the first row of (A − 3I)v = 0 says <span class="m">0·v<sub>1</sub> + v<sub>2</sub> = 0</span>, so v = (1, 0). For λ = 2 it says <span class="m">v<sub>1</sub> + v<sub>2</sub> = 0</span>, so v = (1, −1). Check: A(1, −1) = (2, −2) = 2·(1, −1).</p>
+
+  <h3>The quadratic form and PSD</h3>
+  <div class="math">x<sup>T</sup>Ax = <i>a</i><sub>11</sub>x<sub>1</sub><sup>2</sup> + 2<i>a</i><sub>12</sub>x<sub>1</sub>x<sub>2</sub> + <i>a</i><sub>22</sub>x<sub>2</sub><sup>2</sup>&nbsp;&nbsp;(2 × 2, symmetric)</div>
+  <dl class="where">
+    <div><dt>x<sub>1</sub>, x<sub>2</sub></dt><dd>the two entries of x</dd></div>
+    <div><dt>x<sup>T</sup>Ax</dt><dd>one number: the height of the "bowl" above point x</dd></div>
+  </dl>
+  <p>Quick 2 × 2 tests for a symmetric matrix: <strong>PD</strong> ⇔ <i>a</i><sub>11</sub> &gt; 0 and det &gt; 0. <strong>PSD</strong> ⇔ <i>a</i><sub>11</sub> ≥ 0, <i>a</i><sub>22</sub> ≥ 0 and det ≥ 0. For [[2, 1], [1, 2]]: 2 &gt; 0 and det = 4 − 1 = 3 &gt; 0, so PD.</p>
+
+  <h3>The spectral theorem</h3>
+  <p>In words: a symmetric matrix stretches along its perpendicular eigen-directions, by λ along each one. Nothing more.</p>
+  <details class="more">
+  <summary>For the curious: the formula</summary>
+  <div class="math">A = QΛQ<sup>T</sup> = Σ<sub><i>i</i></sub> λ<sub><i>i</i></sub> q<sub><i>i</i></sub>q<sub><i>i</i></sub><sup>T</sup>&nbsp;&nbsp; ⇒&nbsp;&nbsp; x<sup>T</sup>Ax = Σ<sub><i>i</i></sub> λ<sub><i>i</i></sub>(q<sub><i>i</i></sub><sup>T</sup>x)<sup>2</sup></div>
+  <dl class="where">
+    <div><dt>q<sub><i>i</i></sub></dt><dd>unit eigenvector number <i>i</i> (they are at right angles)</dd></div>
+    <div><dt>Q</dt><dd>the matrix with q<sub>1</sub>, q<sub>2</sub>, … as its columns, with Q<sup>T</sup>Q = I</dd></div>
+    <div><dt>Λ</dt><dd>the diagonal matrix of eigenvalues</dd></div>
+    <div><dt>q<sub><i>i</i></sub><sup>T</sup>x</dt><dd>the coordinate of x along eigen-direction <i>i</i></dd></div>
+  </dl>
+  <p>The right-hand form is a weighted sum of squares. It is ≥ 0 for every x exactly when every weight λ<sub><i>i</i></sub> ≥ 0. That is why "PSD ⇔ all eigenvalues ≥ 0". Check at x = (1, −1) for [[2, 1], [1, 2]]: q<sub>1</sub><sup>T</sup>x = 0, q<sub>2</sub><sup>T</sup>x = √2, so the sum is 3·0 + 1·2 = 2, the same as the table.</p>
+  </details>
+
+  <h3>The covariance matrix</h3>
+  <div class="math">x̄ = (1/<i>n</i>) Σ<sub><i>j</i>=1</sub><sup><i>n</i></sup> x<sup>(<i>j</i>)</sup>,&nbsp;&nbsp; S = (1/<i>n</i>) Σ<sub><i>j</i>=1</sub><sup><i>n</i></sup> (x<sup>(<i>j</i>)</sup> − x̄)(x<sup>(<i>j</i>)</sup> − x̄)<sup>T</sup> = (1/<i>n</i>) X̃X̃<sup>T</sup></div>
+  <dl class="where">
+    <div><dt><i>n</i></dt><dd>the number of points</dd></div>
+    <div><dt>x<sup>(<i>j</i>)</sup></dt><dd>point number <i>j</i>, a vector</dd></div>
+    <div><dt>x̄</dt><dd>the mean point</dd></div>
+    <div><dt>X̃</dt><dd>the centred data, one point per column (d × n). Note: this is the opposite of topic 1, where the data matrix X is n × d with one row per sample. With that usual n × d layout, the same S is (1/<i>n</i>) X̃<sup>T</sup>X̃.</dd></div>
+    <div><dt>S</dt><dd>a d × d matrix: variances on the diagonal, covariances off it</dd></div>
+  </dl>
+  <p>What is (x − x̄)(x − x̄)<sup>T</sup>? A column times a row gives a small table: entry (<i>i</i>, <i>j</i>) is offset <i>i</i> times offset <i>j</i>. For the offset (−2, −2) the table has rows (4, 4) and (4, 4). Averaging these tables over all points gives S.</p>
+  <p>Example: (1, 2), (3, 4), (5, 4), (3, 6). Mean (3, 4). Centred: (−2, −2), (0, 0), (2, 0), (0, 2). Then X̃X̃<sup>T</sup> = [[8, 4], [4, 8]] and <strong>S = [[2, 1], [1, 2]]</strong>. Eigenvalues 3 and 1, total 4 = 2 + 2 (the trace). The (1, 1) diagonal carries 3/4 = 75% of the spread.</p>
+
+  <h3>Why S is PSD</h3>
+  <div class="math">z<sup>T</sup>Sz = (1/<i>n</i>) (X̃<sup>T</sup>z)<sup>T</sup>(X̃<sup>T</sup>z) = (1/<i>n</i>) ‖X̃<sup>T</sup>z‖<sup>2</sup> ≥ 0</div>
+  <dl class="where">
+    <div><dt>z</dt><dd>any direction</dd></div>
+    <div><dt>X̃<sup>T</sup>z</dt><dd>the list of every point's coordinate along z</dd></div>
+    <div><dt>‖·‖<sup>2</sup></dt><dd>a sum of squares, so never negative</dd></div>
+  </dl>
+  <p>The same trick shows <span class="m">X<sup>T</sup>X</span> is PSD for any X, since <span class="m">z<sup>T</sup>X<sup>T</sup>Xz = ‖Xz‖<sup>2</sup></span>. That is why least-squares losses are bowls (topic 5).</p>
+
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>Eigenvectors are perpendicular only for symmetric matrices. [[3, 1], [0, 2]] has eigenvectors (1, 0) and (1, −1), which are not at right angles. Also, some texts divide S by <i>n</i> − 1 instead of <i>n</i>: the eigenvectors stay the same.</p>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">06</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li><span class="m">Av = λv</span>: an eigenvector only gets scaled. Find λ from <span class="m">det(A − λI) = 0</span>, then v from <span class="m">(A − λI)v = 0</span>.</li>
+      <li>Sum of eigenvalues = trace; product = determinant.</li>
+      <li>Symmetric ⇒ real eigenvalues, perpendicular eigenvectors, <span class="m">A = QΛQ<sup>T</sup></span>.</li>
+      <li>PSD ⇔ <span class="m">x<sup>T</sup>Ax ≥ 0</span> for all x ⇔ all eigenvalues ≥ 0. PD: all &gt; 0.</li>
+      <li>Covariance matrices and X<sup>T</sup>X are always PSD. The eigenvectors of S are the directions of spread; λ is the spread along each.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">07</span>Go deeper</h2>
+  <p>The two key calculations of this page, worked by hand one line at a time, then every formula in one place and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" role="group" id="ws1" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: eigenvalues and eigenvectors of a symmetric matrix</h4>
+      <p><span class="m">A = [[2, 1], [1, 2]]</span>. Find the directions A only stretches, and by how much. The grey circle is every arrow of length 1; the oval is where A sends them.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="The unit circle and the oval it becomes under A. Each step draws an arrow x and its image Ax."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Av = λv is the same as Av − λv = 0, i.e. (A − λI)v = 0, with v ≠ 0.</div>
+          <p class="step-why">For this to hold with a non-zero v, the matrix A − λI must squash some arrow flat onto the origin. A 2 × 2 matrix does that exactly when its two columns lie on one line, and that is exactly when its determinant is 0. So eigenvalues are the λ that make det(A − λI) = 0.</p></li>
+        <li><div class="step-work">A − λI = [[2 − λ, 1], [1, 2 − λ]], &nbsp;so det(A − λI) = (2 − λ)<sup>2</sup> − 1 × 1.</div>
+          <p class="step-why">We subtracted λ from the diagonal and took the determinant. Now we look for the λ that make it 0.</p></li>
+        <li><div class="step-work">(2 − λ)<sup>2</sup> = 1 &nbsp;⇒&nbsp; 2 − λ = ±1 &nbsp;⇒&nbsp; λ<sub>1</sub> = 3, &nbsp;λ<sub>2</sub> = 1.</div>
+          <p class="step-why">Two stretch factors. Both are positive, so A stretches along both special directions and flips neither.</p></li>
+        <li><div class="step-work">Check: 3 + 1 = 4 = 2 + 2 (trace); &nbsp;3 × 1 = 3 = 2 × 2 − 1 × 1 (det).</div>
+          <p class="step-why">The two quick checks pass, so the eigenvalues are right.</p></li>
+        <li><div class="step-work">λ = 3: (A − 3I)v = [[−1, 1], [1, −1]]v = 0 &nbsp;⇒&nbsp; −v<sub>1</sub> + v<sub>2</sub> = 0 &nbsp;⇒&nbsp; v = (1, 1). &nbsp;A(1, 1) = (3, 3).</div>
+          <p class="step-why">The diagonal direction comes out three times longer and still on its own line. It is the oval's long axis.</p></li>
+        <li><div class="step-work">λ = 1: (A − I)v = [[1, 1], [1, 1]]v = 0 &nbsp;⇒&nbsp; v<sub>1</sub> + v<sub>2</sub> = 0 &nbsp;⇒&nbsp; v = (1, −1). &nbsp;A(1, −1) = (1, −1).</div>
+          <p class="step-why">This direction is not stretched at all (λ = 1). It is the oval's short axis.</p></li>
+        <li><div class="step-work">(1, 1) · (1, −1) = 0. &nbsp;Unit versions: q<sub>1</sub> = (1, 1)/√2, &nbsp;q<sub>2</sub> = (1, −1)/√2.</div>
+          <p class="step-why">The two eigenvectors are at right angles. That is no accident: for a symmetric matrix (the table equals its mirror across the diagonal) the eigenvectors always meet at right angles. This fact is called the spectral theorem; see the formula map. We scaled them to length 1.</p></li>
+        <li><div class="step-work">Any other arrow turns: A(1, 0) = (2, 1), which points 26.6° away from (1, 0).</div>
+          <p class="step-why">This is why the eigen-directions are special. Most arrows change direction; only those two lines keep it.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" role="group" id="ws2" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: covariance matrix of four points</h4>
+      <p>Points (1, 2), (3, 4), (5, 4), (3, 6). Build S (dividing by <i>n</i> = 4) and find the direction of greatest spread.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="Four data points. Later steps add the mean point, the offsets from it, and the two eigen-directions of the covariance matrix drawn through the mean."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Mean x̄ = ((1 + 3 + 5 + 3)/4, (2 + 4 + 4 + 6)/4) = (3, 4).</div>
+          <p class="step-why">We found the centre of the cloud: the average point.</p></li>
+        <li><div class="step-work">Centred offsets: (−2, −2), (0, 0), (2, 0), (0, 2).</div>
+          <p class="step-why">We subtracted the mean from every point. Spread is measured from the centre, not from the origin.</p></li>
+        <li><div class="step-work">Var 1 = (4 + 0 + 4 + 0)/4 = 2; &nbsp;Var 2 = (4 + 0 + 0 + 4)/4 = 2; &nbsp;Cov = ((−2)(−2) + 0 + 2 × 0 + 0 × 2)/4 = 1.</div>
+          <p class="step-why">Each variance averages squared offsets. The covariance averages "offset 1 × offset 2". It is positive, so the two features tend to rise together. Variances go on the diagonal and the covariance off it: S = [[2, 1], [1, 2]], the same matrix as Example 1.</p></li>
+        <li><div class="step-work">So λ<sub>1</sub> = 3 along (1, 1)/√2 and λ<sub>2</sub> = 1 along (1, −1)/√2.</div>
+          <p class="step-why">The eigenvectors of S are the cloud's axes. The long one, along the diagonal, is the first principal component.</p></li>
+        <li><div class="step-work">Check along z = (1, 1)/√2: coordinates −4/√2, 0, 2/√2, 2/√2; squares 8, 0, 2, 2; average 12/4 = 3 = λ<sub>1</sub>.</div>
+          <p class="step-why">We took each offset's shadow on z and found the variance of the shadows directly. It matches z<sup>T</sup>Sz = λ<sub>1</sub>: since Sz = 3z and z has length 1, z<sup>T</sup>Sz = z<sup>T</sup>(3z) = 3 × 1 = 3.</p></li>
+        <li><div class="step-work">Total spread 3 + 1 = 4 = 2 + 2 (trace). &nbsp;Share of axis 1: 3/4 = 75%.</div>
+          <p class="step-why">Keeping only the diagonal direction keeps three quarters of the spread. This is the idea PCA is built on.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Eigenvector equation</h4>
+      <div class="math">Av = λv, &nbsp;v ≠ 0 &nbsp;⇔&nbsp; (A − λI)v = 0</div>
+      <dl class="where">
+        <div><dt>A</dt><dd>a square matrix</dd></div>
+        <div><dt>v, λ</dt><dd>eigenvector and its eigenvalue (stretch factor)</dd></div>
+        <div><dt>I</dt><dd>identity matrix</dd></div>
+      </dl>
+      <p class="use-when">you want the directions a matrix only stretches, and once λ is known, to find v.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Characteristic equation (2 × 2)</h4>
+      <div class="math left">det(A − λI)<br>= (<i>a</i><sub>11</sub> − λ)(<i>a</i><sub>22</sub> − λ) − <i>a</i><sub>12</sub><i>a</i><sub>21</sub> = 0</div>
+      <dl class="where">
+        <div><dt><i>a</i><sub><i>ij</i></sub></dt><dd>entry of A in row <i>i</i>, column <i>j</i></dd></div>
+      </dl>
+      <p class="use-when">you need the eigenvalues of a small matrix by hand.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Trace and determinant checks</h4>
+      <div class="math left">λ<sub>1</sub> + … + λ<sub><i>d</i></sub> = trace A<br>λ<sub>1</sub> × … × λ<sub><i>d</i></sub> = det A</div>
+      <dl class="where">
+        <div><dt>trace A</dt><dd>sum of the diagonal entries</dd></div>
+      </dl>
+      <p class="use-when">you want to check eigenvalues you just computed.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Quadratic form</h4>
+      <div class="math">x<sup>T</sup>Ax = <i>a</i><sub>11</sub>x<sub>1</sub><sup>2</sup> + 2<i>a</i><sub>12</sub>x<sub>1</sub>x<sub>2</sub> + <i>a</i><sub>22</sub>x<sub>2</sub><sup>2</sup></div>
+      <dl class="where">
+        <div><dt>x</dt><dd>any vector</dd></div>
+        <div><dt>x<sup>T</sup>Ax</dt><dd>one number: the bowl's height above x (A symmetric, 2 × 2)</dd></div>
+      </dl>
+      <p class="use-when">you test whether a matrix makes a bowl.</p>
+    </li>
+    <li class="formula-card">
+      <h4>PSD and PD</h4>
+      <div class="math left">PSD: x<sup>T</sup>Ax ≥ 0 for all x ⇔ all λ ≥ 0<br>PD: x<sup>T</sup>Ax &gt; 0 for all x ≠ 0 ⇔ all λ &gt; 0<span class="eq-note">2 × 2 symmetric: PD ⇔ <i>a</i><sub>11</sub> &gt; 0 and det &gt; 0</span></div>
+      <dl class="where">
+        <div><dt>λ</dt><dd>the eigenvalues of the symmetric matrix A</dd></div>
+      </dl>
+      <p class="use-when">you need to know if a loss surface is a bowl (convex) or a covariance is valid.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Spectral theorem</h4>
+      <div class="math left">A = QΛQ<sup>T</sup> = Σ<sub><i>i</i></sub> λ<sub><i>i</i></sub> q<sub><i>i</i></sub>q<sub><i>i</i></sub><sup>T</sup><br>x<sup>T</sup>Ax = Σ<sub><i>i</i></sub> λ<sub><i>i</i></sub>(q<sub><i>i</i></sub><sup>T</sup>x)<sup>2</sup></div>
+      <dl class="where">
+        <div><dt>q<sub><i>i</i></sub></dt><dd>unit eigenvectors, at right angles</dd></div>
+        <div><dt>Q, Λ</dt><dd>eigenvectors as columns; eigenvalues on a diagonal</dd></div>
+      </dl>
+      <p class="use-when">A is symmetric and you want to see it as "stretch by λ<sub><i>i</i></sub> along q<sub><i>i</i></sub>".</p>
+    </li>
+    <li class="formula-card">
+      <h4>Mean and covariance matrix</h4>
+      <div class="math left">x̄ = (1/<i>n</i>) Σ<sub><i>j</i></sub> x<sup>(<i>j</i>)</sup><br>S = (1/<i>n</i>) Σ<sub><i>j</i></sub> (x<sup>(<i>j</i>)</sup> − x̄)(x<sup>(<i>j</i>)</sup> − x̄)<sup>T</sup></div>
+      <dl class="where">
+        <div><dt><i>n</i></dt><dd>number of points</dd></div>
+        <div><dt>x<sup>(<i>j</i>)</sup></dt><dd>point number <i>j</i></dd></div>
+        <div><dt>S</dt><dd>variances on the diagonal, covariances off it</dd></div>
+      </dl>
+      <p class="use-when">you describe how a cloud of data spreads (Example 2).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Spread along a direction</h4>
+      <div class="math">z<sup>T</sup>Sz = (1/<i>n</i>) ‖X̃<sup>T</sup>z‖<sup>2</sup> ≥ 0</div>
+      <dl class="where">
+        <div><dt>z</dt><dd>a unit direction</dd></div>
+        <div><dt>X̃<sup>T</sup>z</dt><dd>every centred point's coordinate along z (X̃ is d × n)</dd></div>
+      </dl>
+      <p class="use-when">you want the variance of the data's shadows on z, or to show S is PSD.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Total spread and its share</h4>
+      <div class="math">total = Σ<sub><i>i</i></sub> λ<sub><i>i</i></sub> = trace S, &nbsp;share<sub><i>i</i></sub> = λ<sub><i>i</i></sub> / Σλ</div>
+      <dl class="where">
+        <div><dt>λ<sub><i>i</i></sub></dt><dd>eigenvalues of S, largest first</dd></div>
+      </dl>
+      <p class="use-when">you decide how many directions to keep (3/4 = 75% in Example 2).</p>
+    </li>
+    <li class="formula-card">
+      <h4>X<sup>T</sup>X is a bowl</h4>
+      <div class="math">z<sup>T</sup>X<sup>T</sup>Xz = ‖Xz‖<sup>2</sup> ≥ 0</div>
+      <dl class="where">
+        <div><dt>X</dt><dd>any matrix, for example a data matrix</dd></div>
+      </dl>
+      <p class="use-when">you need to know why least-squares losses are convex.</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Eigenvectors are always at right angles"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Every matrix has perpendicular eigen-directions, like an oval's axes.</p></div>
+        <div class="mistake-right"><p>Only symmetric matrices promise that. [[3, 1], [0, 2]] has eigenvectors (1, 0) and (1, −1), which meet at 45°.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Left: eigenvectors of the symmetric matrix [[2, 1], [1, 2]] meet at 90 degrees. Right: eigenvectors of [[3, 1], [0, 2]] meet at 45 degrees."></svg>
+        <figcaption>Left: symmetric, 90°. Right: not symmetric, 45°.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"All entries positive, so the matrix is PSD"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>[[1, 2], [2, 1]] has only positive numbers, so it must be a bowl.</p></div>
+        <div class="mistake-right"><p>Its det is 1 − 4 = −3 and its eigenvalues are 3 and −1. At x = (1, −1): x<sup>T</sup>Ax = 1 − 4 + 1 = −2 &lt; 0. Check eigenvalues, not entries.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk2-svg" role="img" aria-label="Height of x transpose A x for arrows x of length 1, plotted against the arrow's angle. For [[2, 1], [1, 2]] it stays between 1 and 3. For [[1, 2], [2, 1]] it dips below zero, down to minus 1."></svg>
+        <figcaption>x<sup>T</sup>Ax around the unit circle. Blue [[2, 1], [1, 2]] stays above 0; red [[1, 2], [2, 1]] dips to −1.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"An eigenvector is one fixed arrow"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>The eigenvector of λ = 3 is (1, 1) and nothing else.</p></div>
+        <div class="mistake-right"><p>Any non-zero multiple works: (2, 2), (−1, −1), (1, 1)/√2. It is a whole line. We usually pick length 1 to make it definite.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Covariance can skip centring"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Average x x<sup>T</sup> over the raw points (1, 2), (3, 4), (5, 4), (3, 6).</p></div>
+        <div class="mistake-right"><p>That gives [[11, 13], [13, 18]], whose top direction (about 52.5°) mostly points from the origin to the mean (53.1°), not along the cloud (45°). Subtract the mean first.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Dividing by n − 1 instead of n changes the axes"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>The two versions of S point in different directions.</p></div>
+        <div class="mistake-right"><p>They differ only by the factor <i>n</i>/(<i>n</i> − 1). For the four points, eigenvalues become 4 and 4/3 instead of 3 and 1, but the eigenvectors and the 75% share stay the same.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="bayes-probability.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Probability, conditioning &amp; Bayes</span><span class="lead-why">The language for the noise and uncertainty that covariance measures.</span></a></li>
+    <li><a class="lead-card" href="pca.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Principal component analysis</span><span class="lead-why">Example 2 at full size: keep the top eigenvectors of S and drop the rest.</span></a></li>
+    <li><a class="lead-card" href="gradient-descent.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Gradient descent, SGD &amp; momentum</span><span class="lead-why">The largest eigenvalue of the curvature matrix sets the safe step size.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="vectors-projections.html"><small>← Previous</small><span class="title">Vectors, dot product &amp; projection</span></a>
+  <a class="next" href="bayes-probability.html"><small>Next →</small><span class="title">Probability, conditioning &amp; Bayes</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var vec = V.vec, mat = V.mat;
+  function vstr(p, d) { d = d === undefined ? 2 : d; return '(' + V.fmt(p[0], d) + ', ' + V.fmt(p[1], d) + ')'; }
+  function mstr(M, d) { d = d === undefined ? 1 : d; return '[[' + V.fmt(M[0][0], d) + ', ' + V.fmt(M[0][1], d) + '], [' + V.fmt(M[1][0], d) + ', ' + V.fmt(M[1][1], d) + ']]'; }
+
+  /* ================= VIZ 1: a matrix stretching the plane ================= */
+  var svg1 = V.$('#v1-svg');
+  var W = 640, H = 440, M = { t: 12, r: 12, b: 24, l: 28 };
+  var iw = W - M.l - M.r, ih = H - M.t - M.b, XR = 4.6, YR = XR * ih / iw;
+  var P1 = V.plot(svg1, { w: W, h: H, m: M, x: [-XR, XR], y: [-YR, YR] });
+  V.axes(P1.layer('axes', true), P1.xs, P1.ys, { xTicks: 9, yTicks: 6, origin: true });
+  var xs = P1.xs, ys = P1.ys;
+  var eigG = P1.layer('eig');
+  var circ = V.svg('circle', { cx: xs(0), cy: ys(0), r: xs(1) - xs(0), 'class': 'curve thin dashed s-muted f-none' }, P1.layer('circle'));
+  var img = V.svg('path', { 'class': 'curve s-blue fs-blue', 'fill-opacity': 0.5 }, P1.layer('img'));
+  var colG = P1.layer('cols');
+  var xEl = V.svg('line', { 'class': 'curve s-blue', 'marker-end': V.arrowMarker(svg1, 'blue', 7) }, P1.layer('vecs'));
+  var axEl = V.svg('line', { 'class': 'curve s-accent', 'stroke-width': 3, 'marker-end': V.arrowMarker(svg1, 'accent', 7) }, P1.layer('vecs'));
+  var lblX = V.svg('text', { 'class': 'lbl-math f-blue', text: 'x' }, P1.layer('lbl', true));
+  var lblAx = V.svg('text', { 'class': 'lbl-math f-accent', text: 'Ax' }, P1.layer('lbl', true));
+  var hX = V.svg('g', {}, P1.layer('handle', true));
+  V.svg('circle', { r: 16, 'class': 'ring' }, hX);
+  V.svg('circle', { r: 6, 'class': 'f-blue' }, hX);
+  var s1 = { A: [[2, 1], [1, 2]], th: V.rad(70), sym: true, cols: false };
+
+  function draw1() {
+    var A = s1.A, x = [Math.cos(s1.th), Math.sin(s1.th)], Ax = mat.mulVec(A, x);
+    var pts = V.linspace(0, 2 * Math.PI, 121).map(function (t) { var p = mat.mulVec(A, [Math.cos(t), Math.sin(t)]); return [xs(p[0]), ys(p[1])]; });
+    img.setAttribute('d', V.path(pts) + 'Z');
+    // eigen lines
+    V.clear(eigG);
+    var E = mat.eig2(A);
+    if (E.real) {
+      var seen = [];
+      E.vectors.forEach(function (v, i) {
+        if (seen.some(function (w) { return Math.abs(Math.abs(vec.dot(v, w)) - 1) < 1e-9; })) return;
+        seen.push(v);
+        var L = 12;
+        V.svg('line', { x1: xs(-v[0] * L), y1: ys(-v[1] * L), x2: xs(v[0] * L), y2: ys(v[1] * L), 'class': 'curve dashed s-violet', 'stroke-width': 1.75 }, eigG);
+        var tip = vec.scale(v, E.values[i]);
+        V.svg('circle', { cx: xs(tip[0]), cy: ys(tip[1]), r: 4, 'class': 'f-violet' }, eigG);
+        var lp = vec.scale(v, Math.max(Math.abs(E.values[i]), 1) * (E.values[i] < 0 ? -1 : 1));
+        V.svg('text', { x: xs(lp[0]) + 8, y: ys(lp[1]) - 8, 'class': 'lbl-sm', text: 'λ = ' + V.num(+E.values[i].toFixed(3), 3) }, eigG);
+      });
+    }
+    V.clear(colG);
+    if (s1.cols) {
+      [[A[0][0], A[1][0], 'Ae₁'], [A[0][1], A[1][1], 'Ae₂']].forEach(function (c) {
+        V.svg('line', { x1: xs(0), y1: ys(0), x2: xs(c[0]), y2: ys(c[1]), 'class': 'curve thin s-ink2', 'marker-end': V.arrowMarker(svg1, 'ink2', 6) }, colG);
+        V.svg('text', { x: xs(c[0]) + 6, y: ys(c[1]) + 14, 'class': 'lbl-sm', text: c[2] + ' = (' + V.num(c[0], 2) + ', ' + V.num(c[1], 2) + ')' }, colG);
+      });
+    }
+    V.attr(xEl, { x1: xs(0), y1: ys(0), x2: xs(x[0]), y2: ys(x[1]) });
+    var axLen = vec.norm(Ax);
+    axEl.style.display = axLen > 1e-6 ? '' : 'none';
+    V.attr(axEl, { x1: xs(0), y1: ys(0), x2: xs(Ax[0]), y2: ys(Ax[1]) });
+    hX.setAttribute('transform', 'translate(' + xs(x[0]) + ',' + ys(x[1]) + ')');
+    V.attr(lblX, { x: xs(x[0] * 1.35) - 4, y: ys(x[1] * 1.35) + 5 });
+    var u = axLen > 1e-6 ? vec.scale(Ax, 1 / axLen) : [0, 0];
+    V.attr(lblAx, { x: xs(Ax[0]) + u[0] * 20 - 8, y: ys(Ax[1]) - u[1] * 20 + 5 });
+
+    var tr = A[0][0] + A[1][1], det = mat.det2(A);
+    V.text('#v1-lam', E.real ? V.fmt(E.values[0], 2) + ', ' + V.fmt(E.values[1], 2) : V.fmt(E.re, 2) + ' ± ' + V.fmt(E.im, 2) + 'i');
+    V.text('#v1-td', V.fmt(tr, 2) + ', ' + V.fmt(det, 2));
+    V.text('#v1-x', vstr(x, 3));
+    V.text('#v1-Ax', vstr(Ax, 3));
+    var turn = axLen > 1e-6 ? V.deg(vec.angle(x, Ax)) : NaN;
+    V.text('#v1-turn', isFinite(turn) ? V.fmt(turn, 1) + '°' : '— (Ax = 0)');
+    var q = vec.dot(x, Ax);
+    V.text('#v1-q', V.fmt(q, 3));
+
+    var el = V.$('#v1-verdict'), msg = '', cls = '';
+    var onEig = axLen < 1e-6 || (isFinite(turn) && (turn < 0.6 || turn > 179.4));
+    var symm = Math.abs(A[0][1] - A[1][0]) < 1e-9;
+    if (!E.real) msg = 'Complex eigenvalues: every arrow gets turned, so no real direction stays on its line.';
+    else if (onEig) {
+      var lam = axLen < 1e-6 ? 0 : (vec.dot(x, Ax) > 0 ? 1 : -1) * axLen;
+      msg = 'x is on an eigenvector line: Ax = ' + V.fmt(lam, 2) + ' × x. Only stretched' + (lam < 0 ? ' and flipped' : '') + ', never turned.';
+      cls = 'good';
+    } else msg = 'Ax is turned ' + V.fmt(turn, 1) + '° away from x. Keep turning x to find a direction where the turn is 0° or 180°.';
+    if (E.real && symm) {
+      var l2 = E.values[1];
+      if (l2 > 1e-9) msg += ' Symmetric, all eigenvalues > 0: positive definite.';
+      else if (l2 > -1e-9) msg += ' Symmetric, smallest eigenvalue 0: PSD but not PD.';
+      else msg += ' Symmetric with a negative eigenvalue: not PSD (xᵀAx can be negative).';
+    } else if (E.real && !symm) msg += ' A is not symmetric, so its eigenvectors need not be perpendicular.';
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+
+  var keys = ['a', 'b', 'c', 'd'], idx = { a: [0, 0], b: [0, 1], c: [1, 0], d: [1, 1] }, SL = {};
+  keys.forEach(function (k) {
+    SL[k] = V.bindSlider('#v1-' + k, { out: '#v1-' + k + '-out', fmt: function (v) { return V.fmt(v, 1); }, onInput: function (v) {
+      var ij = idx[k]; s1.A[ij[0]][ij[1]] = v;
+      if (s1.sym && (k === 'b' || k === 'c')) { var o = k === 'b' ? 'c' : 'b'; SL[o].set(v, true); s1.A[idx[o][0]][idx[o][1]] = v; }
+      draw1();
+    } });
+  });
+  V.bindCheck('#v1-sym', function (on) { s1.sym = on; if (on) { SL.c.set(s1.A[0][1], true); s1.A[1][0] = s1.A[0][1]; } draw1(); });
+  V.bindCheck('#v1-cols', function (on) { s1.cols = on; draw1(); });
+  V.drag(hX, {
+    svg: svg1, label: 'Unit arrow x. Drag around the circle, or use arrow keys to turn it.', keyStep: 1,
+    getPos: function () { return { x: xs(Math.cos(s1.th)), y: ys(Math.sin(s1.th)) }; },
+    onMove: function (p, e) {
+      if (e && e.type === 'keydown') {
+        var dir = (e.key === 'ArrowLeft' || e.key === 'ArrowUp') ? 1 : -1;
+        s1.th += dir * V.rad(e.shiftKey ? 10 : 2);
+      } else s1.th = Math.atan2(ys.invert(p.y), xs.invert(p.x));
+      draw1();
+    }
+  });
+  var spin = V.ticker(function () { s1.th += V.rad(1.5); draw1(); return s1.th < s1.spinEnd; }, 0.03).onStop(function () { V.text('#v1-spin', 'Spin x'); });
+  V.$('#v1-spin').addEventListener('click', function () {
+    if (spin.running()) { spin.stop(); return; }
+    s1.spinEnd = s1.th + 2 * Math.PI;
+    if (V.reducedMotion()) { s1.th += V.rad(30); draw1(); return; }
+    V.text('#v1-spin', 'Pause');
+    spin.start();
+  });
+  var TRY1 = { tri: [[3, 1], [0, 2], false], sym: [[2, 1], [1, 2], true], rot: [[0, -1], [1, 0], false], flip: [[1, 0], [0, -1], true], flat: [[1, 1], [1, 1], true] };
+  V.$$('[data-try]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var t = TRY1[btn.getAttribute('data-try')];
+      spin.stop();
+      s1.sym = t[2]; V.$('#v1-sym').checked = t[2];
+      s1.A = [t[0].slice(), t[1].slice()];
+      SL.a.set(t[0][0], true); SL.b.set(t[0][1], true); SL.c.set(t[1][0], true); SL.d.set(t[1][1], true);
+      s1.th = V.rad(70);
+      draw1();
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw1();
+
+  /* ================= VIZ 2: covariance of a cloud ================= */
+  var svg2 = V.$('#v2-svg');
+  var CX = 3, CY = 4, XR2 = 5, YR2 = XR2 * ih / iw;
+  var P2 = V.plot(svg2, { w: W, h: H, m: M, x: [CX - XR2, CX + XR2], y: [CY - YR2, CY + YR2] });
+  V.axes(P2.layer('axes', true), P2.xs, P2.ys, { xTicks: 10, yTicks: 7 });
+  var xs2 = P2.xs, ys2 = P2.ys;
+  var ellG = P2.layer('ell'), ptsG = P2.layer('pts'), zG = P2.layer('z'), axG = P2.layer('axes2');
+  var rng = V.rng(3), Z = V.range(150).map(function () { return [V.gauss(rng), V.gauss(rng)]; });
+  // standardise the raw draws so that the sliders mean what they say
+  (function () {
+    var C = mat.cov2(Z, false), mx = V.mean(Z.map(function (p) { return p[0]; })), my = V.mean(Z.map(function (p) { return p[1]; }));
+    // whiten: subtract mean, then multiply by C^(-1/2)
+    var E = mat.eig2(C), q1 = E.vectors[0], q2 = E.vectors[1];
+    Z = Z.map(function (p) {
+      var c = [p[0] - mx, p[1] - my], a = vec.dot(q1, c) / Math.sqrt(E.values[0]), b = vec.dot(q2, c) / Math.sqrt(E.values[1]);
+      return vec.add(vec.scale(q1, a), vec.scale(q2, b));
+    });
+  })();
+  var FOUR = [[1, 2], [3, 4], [5, 4], [3, 6]];
+  var s2 = { ds: 'cloud', s1: 1.6, s2: 0.6, tilt: 30, z: 100 };
+
+  function points() {
+    if (s2.ds === 'four') return FOUR;
+    var t = V.rad(s2.tilt), c = Math.cos(t), s = Math.sin(t);
+    return Z.map(function (p) { var a = p[0] * s2.s1, b = p[1] * s2.s2; return [CX + c * a - s * b, CY + s * a + c * b]; });
+  }
+
+  function draw2() {
+    var P = points(), n = P.length;
+    var S = mat.cov2(P, false), E = mat.eig2(S);
+    var mx = V.mean(P.map(function (p) { return p[0]; })), my = V.mean(P.map(function (p) { return p[1]; }));
+    var kx = xs2(1) - xs2(0);
+    V.clear(ellG);
+    var l1 = Math.max(E.values[0], 0), l2 = Math.max(E.values[1], 0), q1 = E.vectors[0], q2 = E.vectors[1];
+    var ang = -V.deg(Math.atan2(q1[1], q1[0]));
+    V.svg('ellipse', { cx: xs2(mx), cy: ys2(my), rx: 2 * Math.sqrt(l1) * kx, ry: 2 * Math.sqrt(l2) * kx, transform: 'rotate(' + ang + ' ' + xs2(mx) + ' ' + ys2(my) + ')', 'class': 'fs-violet s-violet thin', 'fill-opacity': 0.45 }, ellG);
+    V.clear(ptsG);
+    P.forEach(function (p) { V.svg('circle', { cx: xs2(p[0]), cy: ys2(p[1]), r: n < 10 ? 6 : 3, 'class': 'f-blue', 'fill-opacity': n < 10 ? 1 : 0.6 }, ptsG); });
+    // direction z and projections
+    V.clear(zG);
+    var zt = V.rad(s2.z), z = [Math.cos(zt), Math.sin(zt)];
+    var L = 20;
+    V.svg('line', { x1: xs2(mx - z[0] * L), y1: ys2(my - z[1] * L), x2: xs2(mx + z[0] * L), y2: ys2(my + z[1] * L), 'class': 'curve thin s-accent' }, zG);
+    P.forEach(function (p) {
+      var t = (p[0] - mx) * z[0] + (p[1] - my) * z[1];
+      var f = [mx + t * z[0], my + t * z[1]];
+      if (n < 10) V.svg('line', { x1: xs2(p[0]), y1: ys2(p[1]), x2: xs2(f[0]), y2: ys2(f[1]), 'class': 'leader' }, zG);
+      V.svg('circle', { cx: xs2(f[0]), cy: ys2(f[1]), r: n < 10 ? 5 : 2.5, 'class': 'f-accent', 'fill-opacity': n < 10 ? 1 : 0.55 }, zG);
+    });
+    V.clear(axG);
+    [[q1, l1, '1'], [q2, l2, '2']].forEach(function (a) {
+      var r = 2 * Math.sqrt(a[1]);
+      V.svg('line', { x1: xs2(mx), y1: ys2(my), x2: xs2(mx + a[0][0] * r), y2: ys2(my + a[0][1] * r), 'class': 'curve s-violet', 'marker-end': V.arrowMarker(svg2, 'violet', 6) }, axG);
+      V.svg('text', { x: xs2(mx + a[0][0] * r) + 6, y: ys2(my + a[0][1] * r) - 6, 'class': 'lbl-sm', text: 'q' + (a[2] === '1' ? '₁' : '₂') }, axG);
+    });
+    V.svg('circle', { cx: xs2(mx), cy: ys2(my), r: 4, 'class': 'f-surface s-ink', 'stroke-width': 1.5 }, axG);
+
+    var zsz = vec.dot(z, mat.mulVec(S, z)), tot = l1 + l2;
+    V.text('#v2-S', mstr(S, 2));
+    V.text('#v2-lam', V.fmt(E.values[0], 3) + ', ' + V.fmt(E.values[1], 3));
+    V.text('#v2-share', tot > 0 ? V.pct(l1 / tot, 1) : '—');
+    V.text('#v2-zsz', V.fmt(zsz, 3));
+    var el = V.$('#v2-verdict'), msg, cls = '';
+    var off = V.deg(Math.acos(Math.min(1, Math.abs(vec.dot(z, q1)))));
+    if (Math.abs(l1 - l2) < 0.02 * tot) msg = 'λ₁ ≈ λ₂: the cloud is round, so every direction has about the same spread (' + V.fmt(zsz, 3) + ').';
+    else if (off < 1) { msg = 'z sits on the top eigenvector: zᵀSz = λ₁ = ' + V.fmt(l1, 3) + ', the largest spread possible. This is the first principal component.'; cls = 'good'; }
+    else if (off > 89) msg = 'z is on the second eigenvector: zᵀSz = λ₂ = ' + V.fmt(l2, 3) + ', the smallest spread possible.';
+    else msg = 'Spread along z is ' + V.fmt(zsz, 3) + ', between λ₂ = ' + V.fmt(l2, 3) + ' and λ₁ = ' + V.fmt(l1, 3) + '. z is ' + V.fmt(off, 0) + '° away from the long axis.';
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+
+  var S1 = V.bindSlider('#v2-s1', { out: '#v2-s1-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s2.s1 = v; draw2(); } });
+  var S2 = V.bindSlider('#v2-s2', { out: '#v2-s2-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s2.s2 = v; draw2(); } });
+  var ST = V.bindSlider('#v2-tilt', { out: '#v2-tilt-out', fmt: function (v) { return v + '°'; }, onInput: function (v) { s2.tilt = v; draw2(); } });
+  var SZ = V.bindSlider('#v2-z', { out: '#v2-z-out', fmt: function (v) { return v + '°'; }, onInput: function (v) { s2.z = v; draw2(); } });
+  var DS = V.bindRadios('v2-ds', function (v) { s2.ds = v; draw2(); });
+  V.$('#v2-snap').addEventListener('click', function () {
+    var E = mat.eig2(mat.cov2(points(), false)), q = E.vectors[0];
+    var a = V.deg(Math.atan2(q[1], q[0]));
+    if (a < 0) a += 180;
+    if (a >= 180) a -= 180;
+    s2.z = a; SZ.set(Math.round(a), true);
+    draw2();
+  });
+  var TRY2 = {
+    sweep: { ds: 'cloud', s1: 1.6, s2: 0.6, tilt: 30, z: 120 },
+    four: { ds: 'four', s1: 1.6, s2: 0.6, tilt: 30, z: 45 },
+    round: { ds: 'cloud', s1: 1, s2: 1, tilt: 30, z: 0 },
+    cigar: { ds: 'cloud', s1: 2.2, s2: 0.25, tilt: 150, z: 60 }
+  };
+  V.$$('[data-try2]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var t = TRY2[btn.getAttribute('data-try2')];
+      DS.set(t.ds, true); s2.ds = t.ds;
+      S1.set(t.s1, true); S2.set(t.s2, true); ST.set(t.tilt, true); SZ.set(t.z, true);
+      s2.s1 = t.s1; s2.s2 = t.s2; s2.tilt = t.tilt; s2.z = t.z;
+      draw2();
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw2();
+})();
+/* ================= GO DEEPER: worked-example steppers and mistake pictures ================= */
+(function () {
+  'use strict';
+  function vis(el, on) { V.attr(el, { visibility: on ? null : 'hidden' }); }
+  function eqPlot(svg, yR, x0) {
+    var W = 320, H = 230, M = { t: 18, r: 12, b: 34, l: 36 };
+    var ppu = (H - M.t - M.b) / (yR[1] - yR[0]);
+    return V.plot(svg, { w: W, h: H, m: M, x: [x0, x0 + (W - M.l - M.r) / ppu], y: yR });
+  }
+
+  /* ---- Example 1: eigen-pairs of A = [[2, 1], [1, 2]] ---- */
+  var A = [[2, 1], [1, 2]];
+  var E = V.mat.eig2(A), l1 = E.values[0], l2 = E.values[1];
+  var r2 = Math.SQRT1_2, Q1 = [r2, r2], Q2 = [r2, -r2];
+  var svgA = V.$('#ws1-svg');
+  var PA = eqPlot(svgA, [-2.5, 2.5], -3.82);
+  V.axes(PA.layer('axes', true), PA.xs, PA.ys, { xTicks: 6, yTicks: 4, origin: true });
+  var ring = PA.layer('ring');
+  var circ = [], oval = [];
+  V.linspace(0, 2 * Math.PI, 121).forEach(function (t) {
+    var x = [Math.cos(t), Math.sin(t)], y = V.mat.mulVec(A, x);
+    circ.push([PA.xs(x[0]), PA.ys(x[1])]); oval.push([PA.xs(y[0]), PA.ys(y[1])]);
+  });
+  V.svg('path', { d: V.path(circ), 'class': 'curve thin s-muted', fill: 'none' }, ring);
+  V.svg('path', { d: V.path(oval), 'class': 'curve thin dashed s-blue', fill: 'none' }, ring);
+  var arrG = PA.layer('arrows');
+  var X0 = PA.xs(0), Y0 = PA.ys(0);
+  function arrow(p, cls, col, w) {
+    return V.svg('line', { x1: X0, y1: Y0, x2: PA.xs(p[0]), y2: PA.ys(p[1]), 'class': cls, 'stroke-width': w || null, 'marker-end': V.arrowMarker(svgA, col, 7) }, arrG);
+  }
+  function lab(p, s, cls) { V.svg('text', { x: PA.xs(p[0]) + 6, y: PA.ys(p[1]) - 4, 'class': cls || 'lbl-sm', text: s }, arrG); }
+  function drawA(i) {
+    if (i === 0) {
+      V.clear(arrG);
+      V.text('#ws1-cap', 'eigenvalue: A − λI squashes some v ≠ 0 to 0');
+      return;
+    }
+    drawA1(i - 1);
+  }
+  function drawA1(i) {
+    V.clear(arrG);
+    var cap = 'det(A − λI) = (2 − λ)² − 1';
+    if (i === 1) cap = 'λ₁ = ' + V.num(l1, 3) + ', λ₂ = ' + V.num(l2, 3);
+    if (i === 2) cap = 'trace ' + V.num(l1 + l2, 3) + ', det ' + V.num(l1 * l2, 3);
+    if (i === 3) {
+      var a3 = V.mat.mulVec(A, Q1);
+      arrow(a3, 'curve s-accent', 'accent'); arrow(Q1, 'curve s-violet', 'violet');
+      lab(a3, 'Aq₁ = 3q₁'); cap = 'Aq₁ = (' + V.fmt(a3[0], 2) + ', ' + V.fmt(a3[1], 2) + ') = 3 × q₁';
+    }
+    if (i === 4) {
+      var a4 = V.mat.mulVec(A, Q2);
+      arrow(a4, 'curve s-accent', 'accent', 6); arrow(Q2, 'curve s-violet', 'violet');
+      lab(Q2, 'Aq₂ = q₂'); cap = 'Aq₂ = (' + V.fmt(a4[0], 2) + ', ' + V.fmt(a4[1], 2) + ') = 1 × q₂';
+    }
+    if (i === 5) {
+      arrow(Q1, 'curve s-violet', 'violet'); arrow(Q2, 'curve s-violet', 'violet');
+      var s = 0.22, c1 = [s * Q1[0], s * Q1[1]], c2 = [s * (Q1[0] + Q2[0]), s * (Q1[1] + Q2[1])], c3 = [s * Q2[0], s * Q2[1]];
+      V.svg('path', { 'class': 's-ink2', fill: 'none', 'stroke-width': 1, d: V.path([c1, c2, c3].map(function (q) { return [PA.xs(q[0]), PA.ys(q[1])]; })) }, arrG);
+      lab(Q1, 'q₁'); lab(Q2, 'q₂');
+      cap = 'q₁ · q₂ = ' + V.fmt(Math.abs(Q1[0] * Q2[0] + Q1[1] * Q2[1]), 0);
+    }
+    if (i === 6) {
+      var x = [1, 0], ax = V.mat.mulVec(A, x);
+      arrow(ax, 'curve s-accent', 'accent'); arrow(x, 'curve s-blue', 'blue');
+      lab(ax, 'Ax = (2, 1)');
+      cap = 'turn = ' + V.fmt(V.deg(Math.atan2(ax[1], ax[0])), 1) + '°';
+    }
+    V.text('#ws1-cap', cap);
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Example 2: covariance of four points ---- */
+  var PTS = [[1, 2], [3, 4], [5, 4], [3, 6]];
+  var MU = [V.mean(PTS.map(function (p) { return p[0]; })), V.mean(PTS.map(function (p) { return p[1]; }))];
+  var S = V.mat.cov2(PTS, false), ES = V.mat.eig2(S);
+  var svgB = V.$('#ws2-svg');
+  var PB = eqPlot(svgB, [0.5, 7.5], -1.4);
+  V.axes(PB.layer('axes', true), PB.xs, PB.ys, { xTicks: 6, yTicks: 5 });
+  var offG = PB.layer('off'), shG = PB.layer('shadow'), axG = PB.layer('ax'), dotG = PB.layer('dots');
+  PTS.forEach(function (p) {
+    V.svg('line', { x1: PB.xs(MU[0]), y1: PB.ys(MU[1]), x2: PB.xs(p[0]), y2: PB.ys(p[1]), 'class': 'curve thin dashed s-muted' }, offG);
+    V.svg('circle', { cx: PB.xs(p[0]), cy: PB.ys(p[1]), r: 5, 'class': 'f-blue' }, dotG);
+  });
+  var meanDot = V.svg('circle', { cx: PB.xs(MU[0]), cy: PB.ys(MU[1]), r: 5, 'class': 'f-accent' }, dotG);
+  // the two axes through the mean, half-length sqrt(lambda) * 1.6 for visibility
+  ES.vectors.forEach(function (v, k) {
+    var u = V.vec.unit(v), h = 1.6 * Math.sqrt(ES.values[k]);
+    V.svg('line', { x1: PB.xs(MU[0] - h * u[0]), y1: PB.ys(MU[1] - h * u[1]), x2: PB.xs(MU[0] + h * u[0]), y2: PB.ys(MU[1] + h * u[1]), 'class': k ? 'curve thin s-violet' : 'curve s-violet' }, axG);
+  });
+  var u1 = V.vec.unit(ES.vectors[0]);
+  PTS.forEach(function (p) {
+    var c = [p[0] - MU[0], p[1] - MU[1]], t = V.vec.dot(c, u1), f = [MU[0] + t * u1[0], MU[1] + t * u1[1]];
+    V.svg('line', { x1: PB.xs(p[0]), y1: PB.ys(p[1]), x2: PB.xs(f[0]), y2: PB.ys(f[1]), 'class': 'curve thin dotted s-ink2' }, shG);
+    V.svg('circle', { cx: PB.xs(f[0]), cy: PB.ys(f[1]), r: 3, 'class': 'f-violet' }, shG);
+  });
+  var proj1 = PTS.map(function (p) { return V.vec.dot([p[0] - MU[0], p[1] - MU[1]], u1); });
+  function drawB(i) {
+    vis(meanDot, true); vis(offG, i >= 1 && i <= 2); vis(axG, i >= 3); vis(shG, i === 4);
+    var cap = 'mean = (' + V.num(MU[0], 3) + ', ' + V.num(MU[1], 3) + ')';
+    if (i === 1) cap = 'offsets drawn from the mean';
+    if (i === 2) cap = 'S = [[' + V.num(S[0][0], 3) + ', ' + V.num(S[0][1], 3) + '], [' + V.num(S[1][0], 3) + ', ' + V.num(S[1][1], 3) + ']]';
+    if (i === 3) cap = 'λ₁ = ' + V.num(ES.values[0], 3) + ', λ₂ = ' + V.num(ES.values[1], 3);
+    if (i === 4) cap = 'variance of shadows = ' + V.num(V.mean(proj1.map(function (t) { return t * t; })), 3);
+    if (i === 5) cap = 'share of axis 1 = ' + V.pct(ES.values[0] / (ES.values[0] + ES.values[1]));
+    V.text('#ws2-cap', cap);
+  }
+  V.stepper('#ws2', { onStep: drawB });
+
+  /* ---- Mistake picture 1: perpendicular only when symmetric ---- */
+  var svgM1 = V.$('#mk1-svg');
+  V.attr(svgM1, { viewBox: '0 0 420 170' });
+  [{ M: [[2, 1], [1, 2]], ox: 30, t: '[[2, 1], [1, 2]]' }, { M: [[3, 1], [0, 2]], ox: 240, t: '[[3, 1], [0, 2]]' }].forEach(function (c) {
+    var e = V.mat.eig2(c.M);
+    var xs = V.scale([-1.2, 1.2], [c.ox, c.ox + 150]), ys = V.scale([-1.2, 1.2], [160, 10]);
+    var g = V.svg('g', {}, svgM1);
+    V.svg('line', { x1: xs(-1.2), y1: ys(0), x2: xs(1.2), y2: ys(0), 'class': 'ax' }, g);
+    V.svg('line', { x1: xs(0), y1: ys(-1.2), x2: xs(0), y2: ys(1.2), 'class': 'ax' }, g);
+    e.vectors.forEach(function (v) {
+      var u = V.vec.unit(v);
+      V.svg('line', { x1: xs(-u[0]), y1: ys(-u[1]), x2: xs(u[0]), y2: ys(u[1]), 'class': 'curve s-violet' }, g);
+    });
+    var ang = V.deg(Math.acos(Math.abs(V.vec.dot(V.vec.unit(e.vectors[0]), V.vec.unit(e.vectors[1])))));
+    V.svg('text', { x: xs(0), y: 12, 'text-anchor': 'middle', 'class': 'lbl-sm', text: c.t + ': ' + V.fmt(ang, 0) + '°' }, g);
+  });
+
+  /* ---- Mistake picture 2: x^T A x around the unit circle ---- */
+  var svgM2 = V.$('#mk2-svg');
+  V.attr(svgM2, { viewBox: '0 0 420 170' });
+  function qf(M, t) { var x = [Math.cos(t), Math.sin(t)]; return V.vec.dot(x, V.mat.mulVec(M, x)); }
+  var xs2 = V.scale([0, Math.PI], [40, 400]), ys2 = V.scale([-1.5, 3.5], [150, 14]);
+  [-1, 0, 1, 2, 3].forEach(function (v) {
+    V.svg('line', { x1: 40, x2: 400, y1: ys2(v), y2: ys2(v), 'class': v === 0 ? 'ax' : 'grid' }, svgM2);
+    V.svg('text', { x: 32, y: ys2(v) + 4, 'text-anchor': 'end', 'class': 'tick', text: V.num(v, 2) }, svgM2);
+  });
+  [0, 90, 180].forEach(function (d) { V.svg('text', { x: xs2(V.rad(d)), y: 166, 'text-anchor': 'middle', 'class': 'tick', text: d + '°' }, svgM2); });
+  V.svg('path', { 'class': 'curve s-blue', d: V.fnPath(function (t) { return qf([[2, 1], [1, 2]], t); }, xs2, ys2, 0, Math.PI, 120) }, svgM2);
+  V.svg('path', { 'class': 'curve s-red', d: V.fnPath(function (t) { return qf([[1, 2], [2, 1]], t); }, xs2, ys2, 0, Math.PI, 120) }, svgM2);
+  var tMin = 3 * Math.PI / 4;
+  V.svg('circle', { cx: xs2(tMin), cy: ys2(qf([[1, 2], [2, 1]], tMin)), r: 4, 'class': 'f-red' }, svgM2);
+  V.svg('text', { x: xs2(tMin) + 8, y: ys2(qf([[1, 2], [2, 1]], tMin)) - 8, 'class': 'lbl-sm', text: 'below 0 at 135°' }, svgM2);
+})();
+</script>
+</body>
+</html>

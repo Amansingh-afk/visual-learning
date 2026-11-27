@@ -1,0 +1,908 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Word embeddings · Visual DL notes</title>
+<meta name="description" content="Word embeddings explained with a word map: one-hot vs dense vectors, cosine similarity, analogies like king − man + woman, word2vec and GloVe.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+#v2-table tr.hl td { background: var(--accent-soft); font-weight: 600; }
+.wordbtn { cursor: pointer; }
+.wordbtn:focus { outline: none; }
+.wordbtn:focus-visible circle.ring { stroke: var(--accent); stroke-width: 2; stroke-opacity: 0.55; }
+.pairs { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 10px 0 0; }
+.pairs li { margin: 0; font-family: var(--mono); font-size: 0.82rem; padding: 3px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); }
+.pairs li.hit { border-color: var(--accent); color: var(--accent); }
+.sent { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 0; }
+.sent button { font: 500 0.95rem var(--sans); padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); cursor: pointer; }
+.sent button.ctx { background: var(--blue-soft); border-color: var(--blue); }
+.sent button.centre { background: var(--accent-soft); border-color: var(--accent); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="index.html" aria-current="page">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Deep learning &amp; generative AI</a></li>
+    <li aria-current="page">Word embeddings</li>
+  </ol>
+</nav>
+
+<main id="main">
+<header class="hero">
+  <p class="kicker">Deep learning · Topic 10 of 17 · Language &amp; Transformers</p>
+  <h1>Word embeddings</h1>
+  <p class="big-idea">A network cannot read letters, only numbers. So we give every word <em>a position on a map, where words with similar meaning sit close together</em>.</p>
+  <div class="hero-meta"><span>About 20 minutes</span><span>Needs: vectors and the dot product</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Imagine a huge city map where every word has a house. "Cat" lives next door to "dog". "Kitten" lives on the same street. "Carburettor" lives across town. To describe a word, you just give its address: a short list of coordinates. Nobody drew this map by hand. The network moved the houses around, bit by bit, until words used in the same way ended up as neighbours.</p>
+  </div>
+  <p>Every piece of text must become numbers before a network can use it. Transformers, BERT, GPT and RAG all start with this step.</p>
+  <ul>
+    <li>A word's <strong>house address</strong> is its <span class="t">embedding</span>: a learned list of numbers (a vector) for each token.</li>
+    <li>The <strong>whole address book</strong> is the <span class="t">embedding matrix</span> <span class="m"><i>E</i></span>: one row per word.</li>
+    <li>The <strong>house number on the letterbox</strong> is the <span class="t">token ID</span>: it only says which row to read. It means nothing by itself.</li>
+    <li><strong>"How close are two houses?"</strong> is measured with <span class="t">cosine similarity</span>: how much two arrows from the centre point the same way.</li>
+  </ul>
+</section>
+
+<figure class="fig" aria-labelledby="pipe-cap">
+  <svg viewBox="0 0 560 150" role="img" aria-label="Pipeline: text goes to a tokenizer, which gives token IDs, which select rows of the embedding table, giving one vector per token for the model.">
+    <g>
+      <rect class="node" x="4" y="40" width="96" height="48" rx="6"/><text class="lbl" x="52" y="69" text-anchor="middle">text</text>
+      <rect class="node" x="120" y="40" width="96" height="48" rx="6"/><text class="lbl" x="168" y="69" text-anchor="middle">tokenizer</text>
+      <rect class="node" x="236" y="40" width="96" height="48" rx="6"/><text class="lbl" x="284" y="69" text-anchor="middle">IDs</text>
+      <rect class="node focal" x="352" y="40" width="96" height="48" rx="6"/><text class="lbl" x="400" y="69" text-anchor="middle">table E</text>
+      <rect class="node" x="468" y="40" width="88" height="48" rx="6"/><text class="lbl" x="512" y="69" text-anchor="middle">vectors</text>
+      <path class="edge" d="M100 64H118M216 64H234M332 64H350M448 64H466"/>
+      <text class="lbl-mono" x="52" y="112" text-anchor="middle">"the cat"</text>
+      <text class="lbl-mono" x="284" y="112" text-anchor="middle">[5, 2]</text>
+      <text class="lbl-mono" x="400" y="112" text-anchor="middle">V × d</text>
+      <text class="lbl-mono" x="512" y="112" text-anchor="middle">n × d</text>
+      <text class="ann" x="400" y="26" text-anchor="middle">learned by training</text>
+    </g>
+  </svg>
+  <figcaption id="pipe-cap">From text to vectors. <i>V</i> = vocabulary size, <i>d</i> = numbers per word, <i>n</i> = words in the sentence. The tokenizer chooses <em>which</em> row of <i>E</i> to read. Training chooses <em>what numbers</em> sit in that row. Then the model predicts, the loss is computed, and gradients flow back into those rows.</figcaption>
+</figure>
+
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Click words on the map to compare them</h3>
+    <p>Each word is an arrow from the centre. In <strong>Compare</strong> mode, click two words to see their cosine similarity. In <strong>Analogy</strong> mode, click three words A, B, C to compute A − B + C.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="Two-dimensional word map. People words are upper right, animals upper left, places lower left, food lower right. Selected words are drawn as arrows from the centre."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">a word</span></li>
+    <li class="c-violet"><span class="swatch"></span><span class="c-muted">chosen word as an arrow</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">A − B + C (analogy result)</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v1-mode-label">Mode</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-mode-label">
+        <input type="radio" name="v1-mode" id="v1-mode-c" value="compare" checked><label for="v1-mode-c">Compare</label>
+        <input type="radio" name="v1-mode" id="v1-mode-a" value="analogy"><label for="v1-mode-a">Analogy</label>
+      </div>
+    </div>
+    <div class="btn-row"><button class="btn" type="button" id="v1-clear">Clear choice</button></div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k" id="v1-k1">Word 1</span><span class="v" id="v1-r1">—</span></div>
+    <div class="readout"><span class="k" id="v1-k2">Word 2</span><span class="v" id="v1-r2">—</span></div>
+    <div class="readout"><span class="k" id="v1-k3">Dot product a·b</span><span class="v" id="v1-r3">—</span></div>
+    <div class="readout"><span class="k" id="v1-k4">Angle</span><span class="v" id="v1-r4">—</span></div>
+    <div class="readout accent"><span class="k" id="v1-k5">Cosine similarity</span><span class="v" id="v1-r5">—</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Neighbours.</strong> Compare cat and dog. The arrows point roughly the same way, so cosine is high (0.866).</span><button class="btn small" type="button" data-try="catdog">Set it up</button></li>
+    <li><span><strong>Strangers.</strong> Compare king and milk. The arrows are almost at right angles, so cosine is near 0 (0.138).</span><button class="btn small" type="button" data-try="kingmilk">Set it up</button></li>
+    <li><span><strong>Opposites.</strong> Compare cat and Paris. They point in nearly opposite directions, so cosine is negative. In real embeddings, unrelated words usually score near 0 and strongly negative scores are rare; this 2-D toy exaggerates.</span><button class="btn small" type="button" data-try="catparis">Set it up</button></li>
+    <li><span><strong>The famous analogy.</strong> king − man + woman. The orange point lands right next to queen.</span><button class="btn small" type="button" data-try="kq">Set it up</button></li>
+    <li><span><strong>Capitals.</strong> Paris − France + Italy. The "capital of" step is the same arrow, so it lands on Rome.</span><button class="btn small" type="button" data-try="rome">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> a hand-made 2-D map so you can see the geometry. Real embeddings have 100 to 1,000 dimensions and are learned, not placed. With only 2 dimensions some unrelated pairs look too similar (queen and woman score 0.999 here). The analogy result is matched to the nearest word by cosine, leaving out the three input words.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Only the direction counts.</strong> Cosine similarity looks at the angle between two arrows. It ignores their lengths. Same direction gives +1, a right angle gives 0, and opposite directions give −1.</li>
+    <li><strong>Relationships become arrows.</strong> The step from man to woman is roughly the same arrow as the step from king to queen. So you can add and subtract meanings.</li>
+    <li><strong>Analogy = arithmetic, then a search.</strong> Compute king − man + woman, then find the word whose arrow points most nearly the same way. Leave out the three words you started with.</li>
+    <li><strong>The map holds what the data holds.</strong> Embeddings learn from real text, including its stereotypes. One well-known learned analogy is "man : programmer :: woman : homemaker". This is <span class="t">bias</span>, and it is a real risk.</li>
+  </ol>
+</section>
+
+<section class="story" aria-labelledby="s-onehot">
+  <h2 id="s-onehot"><span class="num">03</span>Why not just number the words?</h2>
+  <p>The simplest code is a <span class="t">one-hot vector</span>: as long as the whole vocabulary, all zeros except a single 1 at the word's position. It is <span class="t">sparse</span> (almost all zeros) and huge. Worse, every pair of different words is at right angles, so cat·dog = 0 = cat·car. One-hot says nothing about meaning.</p>
+  <p>A <span class="t">dense embedding</span> is short (say 300 or 768 numbers), made of real numbers, and learned. Similar words point in similar directions. The trick that joins the two ideas: multiplying a one-hot row by <i>E</i> just picks out one row of <i>E</i>. So "look up a row" and "multiply by one-hot" are the same thing.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Look up a word: one-hot × E picks a row</h3>
+    <p>A tiny vocabulary of three words, each given 2 numbers. Choose a word and watch the 1 in its one-hot vector select its row.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="A one-hot row vector multiplied by a 3 by 2 embedding table equals the selected row."></svg>
+  </div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-w-label">Word</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-w-label">
+        <input type="radio" name="v2-w" id="v2-w0" value="0"><label for="v2-w0">cat</label>
+        <input type="radio" name="v2-w" id="v2-w1" value="1" checked><label for="v2-w1">dog</label>
+        <input type="radio" name="v2-w" id="v2-w2" value="2"><label for="v2-w2">milk</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v2-V">Vocabulary size <span class="m"><i>V</i></span></label>
+      <input type="range" id="v2-V" min="0" max="5" step="1" value="3">
+      <output id="v2-V-out" for="v2-V"></output>
+    </div>
+    <div class="control grow">
+      <label for="v2-d">Embedding width <span class="m"><i>d</i></span></label>
+      <input type="range" id="v2-d" min="0" max="4" step="1" value="3">
+      <output id="v2-d-out" for="v2-d"></output>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Pair</th><th class="num">cosine, one-hot</th><th class="num">cosine, dense</th></tr></thead>
+      <tbody id="v2-table"></tbody>
+      <caption>One-hot vectors make every pair equally unrelated. The dense rows say cat and dog are close (0.991) and both are less like milk.</caption>
+    </table>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">One-hot length</span><span class="v" id="v2-r1">—</span></div>
+    <div class="readout"><span class="k">Zeros in it</span><span class="v" id="v2-r2">—</span></div>
+    <div class="readout"><span class="k">Dense length</span><span class="v" id="v2-r3">—</span></div>
+    <div class="readout accent"><span class="k">Table size V × d</span><span class="v" id="v2-r4">—</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>BERT's table.</strong> V = 30,522 and d = 768 gives 23,440,896 numbers just for word vectors.</span><button class="btn small" type="button" data-try2="bert">Set it up</button></li>
+    <li><span><strong>A big vocabulary.</strong> V = 50,000: a one-hot vector would be 50,000 long with 49,999 zeros. The dense vector stays at d.</span><button class="btn small" type="button" data-try2="big">Set it up</button></li>
+    <li><span><strong>Who is the odd one out?</strong> Pick milk. Predict first: which pair is most alike? In the table, one-hot cosine is 0 for every pair. Dense cosine says cat – dog 0.991, while milk scores only 0.589 with cat and 0.692 with dog. The rows with milk light up.</span><button class="btn small" type="button" data-try2="milk">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> vocabulary order cat, dog, milk. <span class="m"><i>E</i> = [[0.9, 0.1], [0.8, 0.2], [0.4, 0.7]]</span> (3 × 2). The sliders only change the size readouts; the picture always shows the 3-word example. Table rows that contain the chosen word are highlighted.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-learn">
+  <h2 id="s-learn"><span class="num">04</span>How the map gets learned</h2>
+  <p>Nobody tells the network the "right" address of a word. Instead it gets a <strong>task</strong>, such as predicting a label or predicting nearby words. The loss from that task is back-propagated all the way into the rows of <i>E</i> that were used. Words that behave alike in the task get pushed to similar vectors. So <strong>the task decides the geometry</strong>: train on movie reviews and "good" sits next to "great".</p>
+  <ul>
+    <li>Each step only updates the rows of tokens that appeared in the batch. The token IDs themselves never change.</li>
+    <li><span class="t">word2vec</span> learns from raw text with one idea: <em>a word is known by the company it keeps</em>. Its <span class="t">skip-gram</span> version uses the centre word to predict each neighbour. Its <span class="t">CBOW</span> version (continuous bag of words) uses the average of the neighbours to predict the centre.</li>
+    <li><span class="t">GloVe</span> (global vectors) first counts, over the whole corpus, how often each pair of words appears near each other. Then it fits vectors whose dot product predicts the log of that count.</li>
+  </ul>
+</section>
+
+<figure class="viz" id="viz3" aria-labelledby="viz3-title">
+  <div class="viz-head">
+    <h3 id="viz3-title">Make word2vec training pairs</h3>
+    <p>Click a word to make it the centre. The window says how many neighbours on each side count as "context".</p>
+  </div>
+  <div class="sent" id="v3-sent" role="group" aria-label="Sentence words. Click one to make it the centre word."></div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v3-mode-label">Method</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v3-mode-label">
+        <input type="radio" name="v3-mode" id="v3-sg" value="sg" checked><label for="v3-sg">Skip-gram</label>
+        <input type="radio" name="v3-mode" id="v3-cb" value="cbow"><label for="v3-cb">CBOW</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v3-win">Window size</label>
+      <input type="range" id="v3-win" min="1" max="3" step="1" value="1">
+      <output id="v3-win-out" for="v3-win"></output>
+    </div>
+    <label class="switch"><input type="checkbox" id="v3-long"> Longer sentence</label>
+  </div>
+  <ul class="pairs" id="v3-pairs" aria-live="polite"></ul>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Pairs for this centre</span><span class="v" id="v3-r1">—</span></div>
+    <div class="readout accent"><span class="k">Pairs in the whole sentence</span><span class="v" id="v3-r2">—</span></div>
+  </div>
+  <p class="verdict" id="v3-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>The basic case.</strong> Window 1, centre "cat": pairs (cat → the) and (cat → drinks). The whole sentence gives 6 pairs.</span><button class="btn small" type="button" data-try3="basic">Set it up</button></li>
+    <li><span><strong>CBOW flips it.</strong> Switch to CBOW: the neighbours together predict the centre, so each centre gives one example.</span><button class="btn small" type="button" data-try3="cbow">Set it up</button></li>
+    <li><span><strong>Wider window.</strong> Window 3 on the longer sentence: many more pairs, each linking words further apart.</span><button class="btn small" type="button" data-try3="wide">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> sentences "the cat drinks milk" and "the small cat drinks warm milk every morning". Real word2vec uses windows of 5 to 10 and vectors of 100 to 300 numbers.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-ctx">
+  <h2 id="s-ctx"><span class="num">05</span>Static vs contextual</h2>
+  <p>word2vec and GloVe give a <span class="t">static embedding</span>: one fixed vector per word. "Bank" in "money at the bank" and in "river bank" gets the same vector. Transformers give a <span class="t">contextual embedding</span>. The lookup row for "bank" is still the same, but the attention layers then mix in the neighbours. "River" pulls it towards geography. "Account" pulls it towards money. The next two topics show how.</p>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">06</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Embedding</dt><dd>A learned vector for each token, placed so that similar tokens end up close.</dd></div>
+    <div><dt>Tokenizer</dt><dd>Splits text into pieces (words or sub-words) and gives each piece an integer ID.</dd></div>
+    <div><dt>Token ID</dt><dd>A row address in the table. Not a meaningful number: "road" = 4 is not "twice" "milk" = 2.</dd></div>
+    <div><dt>Embedding layer / matrix E</dt><dd>A trainable table of shape V × d. Row i is the vector for token i.</dd></div>
+    <div><dt>Vocabulary size V</dt><dd>How many different tokens there are.</dd></div>
+    <div><dt>Embedding width d</dt><dd>How many numbers describe each token (for example 768).</dd></div>
+    <div><dt>One-hot vector</dt><dd>Length V, all zeros except a 1 at the word's position.</dd></div>
+    <div><dt>Sparse</dt><dd>Almost all entries are zero.</dd></div>
+    <div><dt>Orthogonal</dt><dd>At right angles: dot product 0. All one-hot vectors are orthogonal to each other.</dd></div>
+    <div><dt>Dense embedding</dt><dd>Short, real-valued, learned. Its individual dimensions usually have no clear meaning.</dd></div>
+    <div><dt>Lookup = matrix multiplication</dt><dd>One-hot(i) × E equals row i of E. Frameworks just index the row because it is cheaper.</dd></div>
+    <div><dt>Matrix product, transpose</dt><dd>(AB)<sub>ij</sub> = row i of A dotted with column j of B; Aᵀ swaps rows and columns.</dd></div>
+    <div><dt>Cosine similarity</dt><dd>a·b / (‖a‖‖b‖): the cosine of the angle between two vectors, from −1 to +1.</dd></div>
+    <div><dt>Euclidean distance</dt><dd>Straight-line distance. Unlike cosine, it depends on length.</dd></div>
+    <div><dt>Normalised vector</dt><dd>Scaled to length 1. Then cosine equals the plain dot product (used a lot in RAG).</dd></div>
+    <div><dt>Analogy</dt><dd>Vector arithmetic such as king − man + woman ≈ queen, then a nearest-word search.</dd></div>
+    <div><dt>Bias</dt><dd>Embeddings copy stereotypes present in the training text.</dd></div>
+    <div><dt>Static embedding</dt><dd>One fixed vector per word, whatever the sentence (word2vec, GloVe).</dd></div>
+    <div><dt>Contextual embedding</dt><dd>The vector changes with the sentence, after attention mixes in neighbours (Transformers).</dd></div>
+    <div><dt>word2vec</dt><dd>Learns static vectors from raw text by predicting nearby words.</dd></div>
+    <div><dt>Skip-gram</dt><dd>Centre word predicts each context word. Better for rare words and small data.</dd></div>
+    <div><dt>CBOW</dt><dd>Average of context words predicts the centre word. Faster, better for frequent words.</dd></div>
+    <div><dt>Context window</dt><dd>How many words on each side count as neighbours (typically 5 to 10).</dd></div>
+    <div><dt>Negative sampling</dt><dd>Replaces the costly full softmax with "real pair or fake pair?" on K random words.</dd></div>
+    <div><dt>Hierarchical softmax</dt><dd>Another way to avoid summing over the whole vocabulary.</dd></div>
+    <div><dt>GloVe</dt><dd>Fits vectors so their dot product predicts the log of global co-occurrence counts.</dd></div>
+    <div><dt>Co-occurrence matrix X</dt><dd>X<sub>ij</sub> = how often word j appears near word i in the whole corpus.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">07</span>The maths, gently</h2>
+
+  <h3>Lookup is a matrix product</h3>
+  <div class="math">one-hot(dog) × <i>E</i> = [0, 1, 0] × [[0.9, 0.1], [0.8, 0.2], [0.4, 0.7]] = [0.8, 0.2]</div>
+  <dl class="where">
+    <div><dt>[0, 1, 0]</dt><dd>the one-hot row for "dog", the second word (row 1, counting from 0)</dd></div>
+    <div><dt><i>E</i></dt><dd>the V × d embedding table, here 3 × 2</dd></div>
+    <div><dt>[0.8, 0.2]</dt><dd>0·0.9 + 1·0.8 + 0·0.4 = 0.8 and 0·0.1 + 1·0.2 + 0·0.7 = 0.2: exactly row 1</dd></div>
+  </dl>
+  <p>For a sentence of <i>n</i> tokens, stack the one-hot rows into <i>H</i> (<i>n</i> × <i>V</i>). Then <i>H</i> · <i>E</i> = <i>X</i> has shape <i>n</i> × <i>d</i>: one vector per position. With <i>n</i> = 4, <i>V</i> = 6, <i>d</i> = 3: (4 × 6)(6 × 3) = 4 × 3.</p>
+
+  <h3>Cosine similarity</h3>
+  <div class="math">cos(<i>a</i>, <i>b</i>) = <i>a</i> · <i>b</i> / (‖<i>a</i>‖ ‖<i>b</i>‖)</div>
+  <dl class="where">
+    <div><dt><i>a</i> · <i>b</i></dt><dd>the dot product: Σ <i>a</i><sub><i>i</i></sub><i>b</i><sub><i>i</i></sub>, multiply matching entries and add</dd></div>
+    <div><dt>‖<i>a</i>‖</dt><dd>the length of <i>a</i>: √(Σ <i>a</i><sub><i>i</i></sub><sup>2</sup>)</dd></div>
+  </dl>
+  <p>Example: <i>a</i> = [1, 0], <i>b</i> = [3, 4]. Dot product 1·3 + 0·4 = 3. Lengths 1 and √(9 + 16) = 5. Cosine = 3 / 5 = 0.6: moderately aligned. Real word2vec vectors give, for example, man–woman 0.766, king–queen 0.651, king–man 0.229, king–water 0.036.</p>
+
+  <h3>How a row of E learns</h3>
+  <div class="math left"><i>e</i><sub><i>i</i></sub> = <i>E</i>[<i>i</i>, :],&nbsp; <i>z</i> = <i>e</i><sub><i>i</i></sub><i>W</i> + <i>b</i>,&nbsp; <i>p</i> = softmax(<i>z</i>),&nbsp; L = −log <i>p</i><sub><i>y</i></sub><br><i>E</i>[<i>i</i>, :] ← <i>E</i>[<i>i</i>, :] − <i>η</i> · ∂L/∂<i>e</i><sub><i>i</i></sub></div>
+  <dl class="where">
+    <div><dt><i>e</i><sub><i>i</i></sub></dt><dd>the embedding (row) of token <i>i</i></dd></div>
+    <div><dt><i>W</i>, <i>b</i></dt><dd>a small classifier's weights and bias on top</dd></div>
+    <div><dt><i>z</i>, <i>p</i></dt><dd>raw scores (logits) and the probabilities after softmax</dd></div>
+    <div><dt><i>y</i></dt><dd>the true class; L is the cross-entropy loss</dd></div>
+    <div><dt><i>η</i></dt><dd>the learning rate</dd></div>
+    <div><dt>∂L/∂<i>e</i><sub><i>i</i></sub></dt><dd>how the loss changes when the row changes. It equals (<i>p</i> − <i>t</i>)<i>W</i><sup>T</sup>, where <i>t</i> is the one-hot of the true class: the error on each class, sent back through the classifier weights</dd></div>
+  </dl>
+
+  <h3>word2vec's skip-gram and negative sampling</h3>
+  <div class="math"><i>p</i>(<i>j</i> | <i>c</i>) = exp(<i>U</i><sub><i>c</i></sub> · <i>O</i><sub><i>j</i></sub>) / Σ<sub><i>k</i></sub> exp(<i>U</i><sub><i>c</i></sub> · <i>O</i><sub><i>k</i></sub>),&nbsp;&nbsp; L = −log <i>p</i>(<i>o</i> | <i>c</i>)</div>
+  <dl class="where">
+    <div><dt><i>U</i><sub><i>c</i></sub></dt><dd>the "centre" vector of word <i>c</i> (first table)</dd></div>
+    <div><dt><i>O</i><sub><i>j</i></sub></dt><dd>the "context" vector of word <i>j</i> (second table)</dd></div>
+    <div><dt><i>o</i></dt><dd>the context word that really appeared</dd></div>
+    <div><dt>Σ<sub><i>k</i></sub></dt><dd>a sum over the whole vocabulary: costly, V terms for every pair</dd></div>
+  </dl>
+  <p>In words first: instead of scoring all 50,000 words, ask a yes/no question: is this a real neighbour pair or a random fake one? Negative sampling avoids the big sum this way. It trains a yes/no classifier: "real pair" for the true context word, "fake pair" for <i>K</i> random words.</p>
+  <div class="math">maximise&nbsp; log <i>σ</i>(<i>O</i><sub><i>o</i></sub> · <i>U</i><sub><i>c</i></sub>) + Σ<sub><i>k</i>=1…<i>K</i></sub> log <i>σ</i>(−<i>O</i><sub><i>k</i></sub> · <i>U</i><sub><i>c</i></sub>)</div>
+  <dl class="where">
+    <div><dt><i>σ</i></dt><dd>the sigmoid, which squashes any number into (0, 1)</dd></div>
+    <div><dt><i>K</i></dt><dd>how many fake words per real pair, about 5 to 20 (2 to 5 is enough for big corpora)</dd></div>
+    <div><dt><i>O</i><sub><i>k</i></sub></dt><dd>a random "noise" word, drawn with probability ∝ (frequency)<sup>0.75</sup>, which gives rare words a little boost</dd></div>
+  </dl>
+
+<details class="more">
+  <summary>Extra: the GloVe formula</summary>
+    <h3>GloVe</h3>
+  <div class="math">J = Σ<sub><i>i</i>,<i>j</i></sub> <i>f</i>(<i>X</i><sub><i>ij</i></sub>) (<i>w</i><sub><i>i</i></sub><sup>T</sup><i>w̃</i><sub><i>j</i></sub> + <i>b</i><sub><i>i</i></sub> + <i>b̃</i><sub><i>j</i></sub> − log <i>X</i><sub><i>ij</i></sub>)<sup>2</sup></div>
+  <dl class="where">
+    <div><dt><i>X</i><sub><i>ij</i></sub></dt><dd>how often word <i>j</i> appears near word <i>i</i></dd></div>
+    <div><dt><i>w</i><sub><i>i</i></sub>, <i>w̃</i><sub><i>j</i></sub></dt><dd>word vector and context vector</dd></div>
+    <div><dt><i>b</i><sub><i>i</i></sub>, <i>b̃</i><sub><i>j</i></sub></dt><dd>bias numbers</dd></div>
+    <div><dt><i>f</i></dt><dd>a weight that down-weights very rare pairs and caps very frequent ones</dd></div>
+  </dl>
+  </details>
+  <p>word2vec is <em>predictive and local</em> (windows). GloVe is <em>count-based and global</em>. Both give static vectors.</p>
+  <div class="callout warn"><span class="callout-label">Watch out</span><p>A token ID is a row address, not a size. You could renumber every ID (and reorder the rows the same way) and nothing would change. And cosine equals the dot product only when both vectors have length 1.</p></div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">08</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>The embedding table <i>E</i> is V × d. A token ID selects one row, which is the same as one-hot × <i>E</i>.</li>
+      <li>One-hot vectors are long, sparse and all at right angles. Dense embeddings are short and put similar words close.</li>
+      <li>Embeddings are learned by back-propagating a task loss into the rows that were used.</li>
+      <li>Compare embeddings with cosine similarity: +1 same direction, 0 unrelated, −1 opposite.</li>
+      <li>word2vec (skip-gram, CBOW, negative sampling) and GloVe give one static vector per word; Transformers make vectors contextual.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">09</span>Go deeper</h2>
+  <p>The key calculations of this page worked through by hand, every formula in one place, and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" id="ws1" role="group" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: look up "dog", then compare it with "cat" and "milk"</h4>
+      <p>Vocabulary order cat, dog, milk. Embedding table <span class="m"><i>E</i> = [[0.9, 0.1], [0.8, 0.2], [0.4, 0.7]]</span> (3 rows, 2 numbers each). Code counts from 0, so cat is row 0, dog row 1 and milk row 2.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="The three rows of the embedding table drawn as arrows from the origin: cat and dog point almost the same way, milk points more upward."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">"dog" is word 1 (counting from 0), so one-hot(dog) = [0, 1, 0].</div>
+          <p class="step-why">The tokenizer gave "dog" an ID. The one-hot vector is just that ID written as a row of zeros with a single 1.</p></li>
+        <li><div class="step-work">[0, 1, 0] × <i>E</i> = [0·0.9 + 1·0.8 + 0·0.4, &nbsp;0·0.1 + 1·0.2 + 0·0.7] = [0.8, 0.2].</div>
+          <p class="step-why">Every row except row 1 was multiplied by 0, so the product is exactly row 1 of <i>E</i>. A lookup and a matrix product are the same thing.</p></li>
+        <li><div class="step-work">cat · dog = 0.9 × 0.8 + 0.1 × 0.2 = 0.72 + 0.02 = 0.74.</div>
+          <p class="step-why">The dot product multiplies matching entries and adds them. A big positive number means "pointing the same way", but it also grows with length.</p></li>
+        <li><div class="step-work">Lengths: ‖cat‖ = √(0.81 + 0.01) = √0.82 ≈ 0.906; &nbsp;‖dog‖ = √(0.64 + 0.04) = √0.68 ≈ 0.825; &nbsp;‖milk‖ = √(0.16 + 0.49) = √0.65 ≈ 0.806.</div>
+          <p class="step-why">We measured how long each arrow is. Dividing by these lengths will remove the effect of length.</p></li>
+        <li><div class="step-work">cos(cat, dog) = 0.74 / (0.906 × 0.825) = 0.74 / 0.747 ≈ 0.991.</div>
+          <p class="step-why">Almost 1: the two arrows point almost exactly the same way. The table says cat and dog are close in meaning.</p></li>
+        <li><div class="step-work">cos(dog, milk) = (0.8 × 0.4 + 0.2 × 0.7) / (0.825 × 0.806) = 0.46 / 0.665 ≈ 0.692.</div>
+          <p class="step-why">Same recipe for dog and milk. The arrows are further apart, so the score is lower.</p></li>
+        <li><div class="step-work">cos(cat, milk) = (0.9 × 0.4 + 0.1 × 0.7) / (0.906 × 0.806) = 0.43 / 0.730 ≈ 0.589.</div>
+          <p class="step-why">Cat and milk point even further apart than dog and milk.</p></li>
+        <li><div class="step-work">Ranking: cat–dog 0.991 &gt; dog–milk 0.692 &gt; cat–milk 0.589.</div>
+          <p class="step-why">The two animals are the closest pair. With one-hot vectors all three scores would have been 0, which tells you nothing.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" id="ws2" role="group" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: king − man + woman on the word map</h4>
+      <p>The 2-D map from the first picture: king = [5, 2.5], man = [4, 1], woman = [3, 3], queen = [4.1, 4.4]. Two more words from that map join the search at the end: girl = [1.6, 2.2] and boy = [2.6, 0.2].</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="Word map with king, man, woman, queen, girl and boy. The analogy arrow from man to woman is copied onto king and lands next to queen."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Plot the points on the map.</div>
+          <p class="step-why">King, man, woman and queen are the four words of the analogy "man is to woman as king is to ?". Girl and boy are two other candidate answers.</p></li>
+        <li><div class="step-work">woman − man = [3 − 4, 3 − 1] = [−1, 2].</div>
+          <p class="step-why">This arrow is the "make it female" step. On a good map it is about the same arrow for every pair.</p></li>
+        <li><div class="step-work">queen − king = [4.1 − 5, 4.4 − 2.5] = [−0.9, 1.9].</div>
+          <p class="step-why">The king-to-queen arrow is almost the same as the man-to-woman arrow. That is why the trick works.</p></li>
+        <li><div class="step-work">king − man + woman = [5 − 4 + 3, 2.5 − 1 + 3] = [4, 4.5].</div>
+          <p class="step-why">We started at king and added the "make it female" arrow. The result is a point, not yet a word.</p></li>
+        <li><div class="step-work">cos([4, 4.5], queen) = (16.4 + 19.8) / (6.021 × 6.014) = 36.2 / 36.21 ≈ 0.9997.</div>
+          <p class="step-why">We score each word by how well its arrow lines up with the result point. Queen scores almost exactly 1.</p></li>
+        <li><div class="step-work">Leave out king, man, woman. Best: queen 0.9997, then girl ≈ (4 × 1.6 + 4.5 × 2.2) / (6.021 × 2.720) = 16.3 / 16.38 ≈ 0.995, then boy 0.720.</div>
+          <p class="step-why">The three input words are removed from the search, then the nearest remaining word is the answer: queen.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws3-title">
+    <div class="stepper-head">
+      <h4 id="ws3-title">Example 3: skip-gram training pairs</h4>
+      <p>Sentence "the cat drinks milk", window 1 (one neighbour on each side).</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">Centre "the": neighbours = {cat}. Pair: (the → cat).</div>
+          <p class="step-why">The first word has nothing to its left, so it gets only one pair.</p></li>
+        <li><div class="step-work">Centre "cat": neighbours = {the, drinks}. Pairs: (cat → the), (cat → drinks).</div>
+          <p class="step-why">A middle word gets one pair per neighbour: two with window 1.</p></li>
+        <li><div class="step-work">Centre "drinks": pairs (drinks → cat), (drinks → milk).</div>
+          <p class="step-why">Slide the centre one word right and repeat.</p></li>
+        <li><div class="step-work">Centre "milk": pair (milk → drinks).</div>
+          <p class="step-why">The last word, like the first, has only one neighbour.</p></li>
+        <li><div class="step-work">Total = 1 + 2 + 2 + 1 = 6 pairs. CBOW would make 4 examples instead, one per centre.</div>
+          <p class="step-why">Skip-gram makes one example per (centre, neighbour) pair. CBOW averages the neighbours and makes one example per centre word.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Lookup as a product</h4>
+      <div class="math">one-hot(<i>i</i>) × <i>E</i> = <i>E</i>[<i>i</i>, :]</div>
+      <dl class="where">
+        <div><dt>one-hot(<i>i</i>)</dt><dd>length-<i>V</i> row, 1 at position <i>i</i>, 0 elsewhere</dd></div>
+        <div><dt><i>E</i></dt><dd>embedding table, <i>V</i> × <i>d</i></dd></div>
+        <div><dt><i>E</i>[<i>i</i>, :]</dt><dd>row <i>i</i>: the vector of token <i>i</i></dd></div>
+      </dl>
+      <p class="use-when">you need to see that an embedding layer is an ordinary (trainable) matrix multiply.</p>
+    </li>
+    <li class="formula-card">
+      <h4>A whole sentence at once</h4>
+      <div class="math"><i>H</i> · <i>E</i> = <i>X</i>, &nbsp;(<i>n</i> × <i>V</i>)(<i>V</i> × <i>d</i>) = <i>n</i> × <i>d</i></div>
+      <dl class="where">
+        <div><dt><i>H</i></dt><dd>one one-hot row per token</dd></div>
+        <div><dt><i>n</i></dt><dd>number of tokens in the sentence</dd></div>
+        <div><dt><i>X</i></dt><dd>one <i>d</i>-number vector per position</dd></div>
+      </dl>
+      <p class="use-when">you check the shapes going into a Transformer (for example 4 × 6 times 6 × 3 gives 4 × 3).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Size of the table</h4>
+      <div class="math">parameters = <i>V</i> × <i>d</i></div>
+      <dl class="where">
+        <div><dt><i>V</i></dt><dd>vocabulary size</dd></div>
+        <div><dt><i>d</i></dt><dd>embedding width</dd></div>
+      </dl>
+      <p class="use-when">you count model size: 30,522 × 768 = 23,440,896 numbers for BERT's word vectors.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Cosine similarity</h4>
+      <div class="math">cos(<i>a</i>, <i>b</i>) = <i>a</i> · <i>b</i> / (‖<i>a</i>‖ ‖<i>b</i>‖)</div>
+      <dl class="where">
+        <div><dt><i>a</i> · <i>b</i></dt><dd>dot product Σ <i>a</i><sub><i>i</i></sub><i>b</i><sub><i>i</i></sub></dd></div>
+        <div><dt>‖<i>a</i>‖</dt><dd>length √(Σ <i>a</i><sub><i>i</i></sub><sup>2</sup>)</dd></div>
+      </dl>
+      <p class="use-when">you compare two embeddings by direction only: +1 same way, 0 unrelated, −1 opposite.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Analogy by arithmetic</h4>
+      <div class="math">answer = argmax<sub><i>w</i> ∉ {A, B, C}</sub> cos(A − B + C, <i>w</i>)</div>
+      <dl class="where">
+        <div><dt>A, B, C</dt><dd>the three input word vectors (king, man, woman)</dd></div>
+        <div><dt>argmax</dt><dd>the word with the highest score</dd></div>
+      </dl>
+      <p class="use-when">you solve "B is to C as A is to ?" with vectors.</p>
+    </li>
+    <li class="formula-card">
+      <h4>How a row of E learns</h4>
+      <div class="math left"><i>z</i> = <i>e</i><sub><i>i</i></sub><i>W</i> + <i>b</i>, &nbsp;<i>p</i> = softmax(<i>z</i>), &nbsp;L = −log <i>p</i><sub><i>y</i></sub><br>∂L/∂<i>e</i><sub><i>i</i></sub> = (<i>p</i> − <i>t</i>)<i>W</i><sup>T</sup><br><i>E</i>[<i>i</i>, :] ← <i>E</i>[<i>i</i>, :] − <i>η</i> ∂L/∂<i>e</i><sub><i>i</i></sub></div>
+      <dl class="where">
+        <div><dt><i>e</i><sub><i>i</i></sub></dt><dd>row <i>i</i> of <i>E</i></dd></div>
+        <div><dt><i>W</i>, <i>b</i></dt><dd>classifier weights and bias</dd></div>
+        <div><dt><i>p</i>, <i>t</i></dt><dd>predicted probabilities and one-hot of the true class <i>y</i></dd></div>
+        <div><dt><i>η</i></dt><dd>learning rate</dd></div>
+      </dl>
+      <p class="use-when">you want to know why only the rows used in a batch change during training.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Skip-gram softmax</h4>
+      <div class="math"><i>p</i>(<i>j</i> | <i>c</i>) = exp(<i>U</i><sub><i>c</i></sub> · <i>O</i><sub><i>j</i></sub>) / Σ<sub><i>k</i></sub> exp(<i>U</i><sub><i>c</i></sub> · <i>O</i><sub><i>k</i></sub>), &nbsp;L = −log <i>p</i>(<i>o</i> | <i>c</i>)</div>
+      <dl class="where">
+        <div><dt><i>U</i><sub><i>c</i></sub></dt><dd>centre vector of word <i>c</i></dd></div>
+        <div><dt><i>O</i><sub><i>j</i></sub></dt><dd>context vector of word <i>j</i></dd></div>
+        <div><dt><i>o</i></dt><dd>the neighbour that really appeared</dd></div>
+      </dl>
+      <p class="use-when">you write down what word2vec is trying to predict (costly: the sum has <i>V</i> terms).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Negative sampling</h4>
+      <div class="math">maximise log <i>σ</i>(<i>O</i><sub><i>o</i></sub> · <i>U</i><sub><i>c</i></sub>) + Σ<sub><i>k</i>=1…<i>K</i></sub> log <i>σ</i>(−<i>O</i><sub><i>k</i></sub> · <i>U</i><sub><i>c</i></sub>)</div>
+      <dl class="where">
+        <div><dt><i>σ</i></dt><dd>sigmoid, squashes to (0, 1)</dd></div>
+        <div><dt><i>K</i></dt><dd>fake words per real pair (about 5 to 20)</dd></div>
+        <div><dt><i>O</i><sub><i>k</i></sub></dt><dd>noise word drawn with probability ∝ frequency<sup>0.75</sup></dd></div>
+      </dl>
+      <p class="use-when">the full softmax over the vocabulary is too slow.</p>
+    </li>
+    <li class="formula-card">
+      <h4>GloVe objective</h4>
+      <div class="math"><i>J</i> = Σ<sub><i>i</i>,<i>j</i></sub> <i>f</i>(<i>X</i><sub><i>ij</i></sub>)(<i>w</i><sub><i>i</i></sub><sup>T</sup><i>w̃</i><sub><i>j</i></sub> + <i>b</i><sub><i>i</i></sub> + <i>b̃</i><sub><i>j</i></sub> − log <i>X</i><sub><i>ij</i></sub>)<sup>2</sup></div>
+      <dl class="where">
+        <div><dt><i>X</i><sub><i>ij</i></sub></dt><dd>how often word <i>j</i> appears near word <i>i</i></dd></div>
+        <div><dt><i>w</i><sub><i>i</i></sub>, <i>w̃</i><sub><i>j</i></sub></dt><dd>word and context vectors</dd></div>
+        <div><dt><i>b</i><sub><i>i</i></sub>, <i>b̃</i><sub><i>j</i></sub></dt><dd>biases</dd></div>
+        <div><dt><i>f</i></dt><dd>weight that tames very rare and very frequent pairs</dd></div>
+      </dl>
+      <p class="use-when">you learn static vectors from global counts instead of local windows.</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Token 4 is bigger than token 2"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>The token ID is a number the model uses, so "road" = 4 means something like twice "milk" = 2.</p></div>
+        <div class="mistake-right"><p>An ID is only a row address. Renumber every ID and reorder the rows the same way, and the model is unchanged. Only the row's numbers carry meaning.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Cosine and dot product are the same thing"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Use the dot product to compare embeddings; it is the same as cosine.</p></div>
+        <div class="mistake-right"><p>Only when both vectors have length 1. [1, 1] and [3, 3] have cosine 1, but dot product 6 and distance 2.83. Normalise first if you want the dot product to mean cosine.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg viewBox="0 0 420 150" role="img" aria-label="Two arrows from the same origin pointing the same direction, one three times longer than the other. The angle between them is zero, so cosine is 1, but the tips are far apart.">
+          <line class="ax" x1="40" y1="130" x2="400" y2="130"/>
+          <line class="ax" x1="40" y1="130" x2="40" y2="10"/>
+          <line class="curve s-violet" x1="40" y1="130" x2="150" y2="95"/>
+          <line class="curve s-blue" x1="40" y1="130" x2="370" y2="25"/>
+          <circle class="f-violet" cx="150" cy="95" r="5"/>
+          <circle class="f-blue" cx="370" cy="25" r="5"/>
+          <line class="leader" x1="150" y1="95" x2="370" y2="25"/>
+          <text class="lbl-sm" x="150" y="118">[1, 1]</text>
+          <text class="lbl-sm" x="340" y="52">[3, 3]</text>
+          <text class="ann" x="230" y="48" text-anchor="middle">distance 2.83</text>
+          <text class="ann" x="90" y="30">angle 0°, cosine 1</text>
+        </svg>
+        <figcaption>Same direction, very different lengths: cosine sees them as identical, distance does not.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"One-hot vectors already show which words are alike"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>cat and dog share letters or sit next to each other in the vocabulary, so their one-hot vectors are close.</p></div>
+        <div class="mistake-right"><p>Every pair of different one-hot vectors has dot product 0. cat·dog = 0 = cat·car. Only a learned, dense table puts similar words close.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Each word has one vector, whatever the sentence"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>"bank" always means the same vector, so a model cannot tell a river bank from a money bank.</p></div>
+        <div class="mistake-right"><p>That is true for static embeddings (word2vec, GloVe). In a Transformer the lookup row is the same, but attention mixes in the neighbours, so the output vector for "bank" changes with the sentence.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"The embedding dimensions have names"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Dimension 0 means "animal-ness", dimension 1 means "royalty".</p></div>
+        <div class="mistake-right"><p>Nothing forces that. Meaning lives in directions and distances between vectors, which training chooses. Single dimensions are usually not interpretable.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="attention.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Attention: queries, keys, values</span><span class="lead-why">Attention scores are dot products between embeddings. It is how static rows become contextual vectors.</span></a></li>
+    <li><a class="lead-card" href="tokenization-decoding.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Tokenization &amp; decoding</span><span class="lead-why">Where the token IDs come from, and how the vocabulary size <i>V</i> is chosen.</span></a></li>
+    <li><a class="lead-card" href="prompting-rag-agents.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Prompting, RAG &amp; agents</span><span class="lead-why">RAG finds relevant documents by cosine similarity between embedding vectors.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="rnn-lstm.html"><small>← Previous</small><span class="title">RNNs, LSTM &amp; GRU</span></a>
+  <a class="next" href="attention.html"><small>Next →</small><span class="title">Attention: queries, keys, values</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ================= VIZ 1: word map ================= */
+  var WORDS = {
+    man: [4, 1], woman: [3, 3], king: [5, 2.5], queen: [4.1, 4.4], boy: [2.6, 0.2], girl: [1.6, 2.2],
+    cat: [-3.2, 2.6], kitten: [-2.6, 4.2], dog: [-5, 0.8], puppy: [-4.5, 2.3],
+    France: [-1.4, -4.0], Paris: [-0.3, -4.6], Italy: [-2.9, -2.8], Rome: [-1.8, -3.5],
+    apple: [3.6, -2.0], banana: [4.4, -0.9], milk: [2.2, -3.2]
+  };
+  var NAMES = Object.keys(WORDS);
+  var svg1 = V.$('#v1-svg');
+  var W1 = 640, H1 = 500, M1 = { t: 16, r: 16, b: 30, l: 36 };
+  var iw = W1 - M1.l - M1.r, ih = H1 - M1.t - M1.b;
+  var XR = 6.4, YR = XR * ih / iw;
+  var P = V.plot(svg1, { w: W1, h: H1, m: M1, x: [-XR, XR], y: [-YR, YR] });
+  V.axes(P.layer('axes', true), P.xs, P.ys, { xTicks: 8, yTicks: 6, origin: true });
+  var arcG = P.layer('arc'), arrowG = P.layer('arrows'), wordG = P.layer('words', true), resG = P.layer('res', true);
+  var vio = V.arrowMarker(svg1, 'violet', 6), acc = V.arrowMarker(svg1, 'accent', 6), gray = V.arrowMarker(svg1, 'ink2', 6);
+  var s1 = { mode: 'compare', sel: [] };
+  var nodes = {};
+
+  function px(v) { return [P.xs(v[0]), P.ys(v[1])]; }
+  NAMES.forEach(function (w) {
+    var p = px(WORDS[w]);
+    var g = V.svg('g', { 'class': 'wordbtn', tabindex: 0, role: 'button', 'aria-label': 'Word ' + w, transform: 'translate(' + p[0] + ',' + p[1] + ')' }, wordG);
+    V.svg('circle', { r: 14, 'class': 'ring' }, g);
+    var dot = V.svg('circle', { r: 5, 'class': 'f-blue' }, g);
+    var left = WORDS[w][0] < 0;
+    var t = V.svg('text', { 'class': 'lbl', x: left ? -9 : 9, y: 4, 'text-anchor': left ? 'end' : 'start', text: w }, g);
+    nodes[w] = { g: g, dot: dot, t: t };
+    function pick() { choose(w); }
+    g.addEventListener('click', pick);
+    g.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+  });
+
+  function choose(w) {
+    var need = s1.mode === 'compare' ? 2 : 3;
+    if (s1.sel.length >= need) s1.sel = [];
+    if (s1.mode === 'compare' && s1.sel.indexOf(w) >= 0) return;
+    s1.sel.push(w);
+    draw1();
+  }
+
+  function cosv(a, b) { return V.vec.cos(a, b); }
+
+  function arrow(g, a, b, cls, marker) {
+    var p = px(a), q = px(b);
+    V.svg('line', { x1: p[0], y1: p[1], x2: q[0], y2: q[1], 'class': cls, 'marker-end': marker }, g);
+  }
+
+  function draw1() {
+    V.clear(arrowG); V.clear(arcG); V.clear(resG);
+    NAMES.forEach(function (w) {
+      var on = s1.sel.indexOf(w) >= 0;
+      V.attr(nodes[w].dot, { 'class': on ? 'f-violet' : 'f-blue', r: on ? 6 : 5 });
+      V.attr(nodes[w].t, { 'font-weight': on ? 700 : null });
+    });
+    var sel = s1.sel, el = V.$('#v1-verdict'), cls = '', msg = '';
+    var lab = s1.mode === 'compare' ? ['Word 1', 'Word 2', 'Dot product a·b', 'Angle', 'Cosine similarity'] : ['A − B + C', 'Result vector', 'Nearest word', 'Runner-up', 'Cosine to nearest'];
+    lab.forEach(function (s, i) { V.text('#v1-k' + (i + 1), s); });
+    ['#v1-r1', '#v1-r2', '#v1-r3', '#v1-r4', '#v1-r5'].forEach(function (id) { V.text(id, '—'); });
+
+    if (s1.mode === 'compare') {
+      sel.forEach(function (w) { arrow(arrowG, [0, 0], WORDS[w], 'curve s-violet', vio); });
+      if (sel[0]) V.text('#v1-r1', sel[0] + ' [' + WORDS[sel[0]].map(function (v) { return V.fmt(v, 1); }).join(', ') + ']');
+      if (sel.length === 2) {
+        var a = WORDS[sel[0]], b = WORDS[sel[1]];
+        var c = cosv(a, b), ang = V.deg(V.vec.angle(a, b));
+        V.text('#v1-r2', sel[1] + ' [' + b.map(function (v) { return V.fmt(v, 1); }).join(', ') + ']');
+        V.text('#v1-r3', V.fmt(V.vec.dot(a, b), 2));
+        V.text('#v1-r4', V.fmt(ang, 1) + '°');
+        V.text('#v1-r5', V.fmt(c, 3));
+        // angle arc
+        var t1 = Math.atan2(a[1], a[0]), t2 = Math.atan2(b[1], b[0]);
+        var d = t2 - t1; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+        var R = 1.2, pts = [];
+        for (var i = 0; i <= 30; i++) { var t = t1 + d * i / 30; pts.push(px([R * Math.cos(t), R * Math.sin(t)])); }
+        V.svg('path', { d: V.path(pts), 'class': 'curve thin s-accent' }, arcG);
+        msg = c > 0.8 ? 'High similarity: the arrows point almost the same way.' : c > 0.3 ? 'Some similarity: the arrows lean the same way.' : c > -0.3 ? 'Near 0: about a right angle. Unrelated words.' : 'Negative: the arrows point in opposite directions.';
+        cls = c > 0.8 ? 'good' : '';
+      } else msg = sel.length ? 'Now click a second word.' : 'Click any two words on the map.';
+    } else {
+      var names = ['A', 'B', 'C'];
+      sel.forEach(function (w, i) { V.svg('text', { 'class': 'lbl-sm', x: px(WORDS[w])[0], y: px(WORDS[w])[1] - 12, 'text-anchor': 'middle', text: names[i] }, resG); });
+      if (sel.length >= 2) arrow(arrowG, WORDS[sel[1]], WORDS[sel[0]], 'curve thin s-violet', vio);
+      if (sel.length === 3) {
+        var A = WORDS[sel[0]], B = WORDS[sel[1]], C = WORDS[sel[2]];
+        var off = V.vec.sub(A, B), T = V.vec.add(C, off);
+        arrow(arrowG, C, T, 'curve thin dashed s-violet', vio);
+        var ranked = NAMES.filter(function (w) { return sel.indexOf(w) < 0; })
+          .map(function (w) { return [w, cosv(T, WORDS[w])]; })
+          .sort(function (x, y) { return y[1] - x[1]; });
+        var best = ranked[0];
+        arrow(arrowG, [0, 0], T, 'curve thin s-accent', acc);
+        var tp = px(T);
+        V.svg('circle', { cx: tp[0], cy: tp[1], r: 7, 'class': 'f-accent' }, resG);
+        var bp = px(WORDS[best[0]]);
+        V.svg('circle', { cx: bp[0], cy: bp[1], r: 12, 'class': 'f-none s-accent', 'stroke-width': 2 }, resG);
+        V.text('#v1-r1', sel[0] + ' − ' + sel[1] + ' + ' + sel[2]);
+        V.text('#v1-r2', '[' + V.fmt(T[0], 2) + ', ' + V.fmt(T[1], 2) + ']');
+        V.text('#v1-r3', best[0]);
+        V.text('#v1-r4', ranked[1][0] + ' (' + V.fmt(ranked[1][1], 4) + ')');
+        V.text('#v1-r5', V.fmt(best[1], 4));
+        msg = 'The arrow from ' + sel[1] + ' to ' + sel[0] + ' was copied onto ' + sel[2] + '. The closest remaining word by cosine is "' + best[0] + '".';
+        cls = 'good';
+      } else msg = ['Click word A (for example king).', 'Click word B (to subtract, for example man).', 'Click word C (to add, for example woman).'][sel.length];
+    }
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+
+  var mode1 = V.bindRadios('v1-mode', function (v) { s1.mode = v; s1.sel = []; draw1(); });
+  V.$('#v1-clear').addEventListener('click', function () { s1.sel = []; draw1(); });
+  var TRY1 = {
+    catdog: ['compare', ['cat', 'dog']], kingmilk: ['compare', ['king', 'milk']], catparis: ['compare', ['cat', 'Paris']],
+    kq: ['analogy', ['king', 'man', 'woman']], rome: ['analogy', ['Paris', 'France', 'Italy']]
+  };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY1[b.getAttribute('data-try')];
+      mode1.set(p[0], true); s1.mode = p[0]; s1.sel = p[1].slice(); draw1();
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw1();
+
+  /* ================= VIZ 2: one-hot x E ================= */
+  var E = [[0.9, 0.1], [0.8, 0.2], [0.4, 0.7]], VOC = ['cat', 'dog', 'milk'];
+  var svg2 = V.$('#v2-svg');
+  V.attr(svg2, { viewBox: '0 0 560 170' });
+  var cell = 44;
+  function box(g, x, y, w, h, txt, cls, tcls) {
+    V.svg('rect', { x: x, y: y, width: w, height: h, rx: 3, 'class': cls }, g);
+    V.svg('text', { x: x + w / 2, y: y + h / 2 + 5, 'text-anchor': 'middle', 'class': tcls || 'lbl', text: txt }, g);
+  }
+  function draw2(i) {
+    ROWS.forEach(function (r) { r[1].className = r[0].indexOf(i) >= 0 ? 'hl' : ''; });
+    V.clear(svg2);
+    var g = V.svg('g', {}, svg2);
+    var y0 = 30;
+    // one-hot row
+    V.svg('text', { x: 4, y: 20, 'class': 'lbl-muted', text: 'one-hot(' + VOC[i] + ')' }, g);
+    for (var j = 0; j < 3; j++) box(g, 4 + j * cell, y0 + cell, cell, cell, j === i ? '1' : '0', j === i ? 'node focal' : 'node soft');
+    V.svg('text', { x: 152, y: y0 + cell + 28, 'class': 'lbl', text: '×' }, g);
+    // E
+    V.svg('text', { x: 176, y: 20, 'class': 'lbl-muted', text: 'E (3 × 2)' }, g);
+    for (var r = 0; r < 3; r++) {
+      V.svg('text', { x: 172, y: y0 + r * cell + 27, 'class': 'lbl-sm', 'text-anchor': 'end', text: '' }, g);
+      for (var c = 0; c < 2; c++) box(g, 176 + c * cell * 1.3, y0 + r * cell, cell * 1.3, cell, V.fmt(E[r][c], 1), r === i ? 'node focal' : 'node');
+    }
+    V.svg('text', { x: 300, y: y0 + cell + 28, 'class': 'lbl', text: '=' }, g);
+    V.svg('text', { x: 324, y: 20, 'class': 'lbl-muted', text: 'vector for ' + VOC[i] }, g);
+    for (var c2 = 0; c2 < 2; c2++) box(g, 324 + c2 * cell * 1.3, y0 + cell, cell * 1.3, cell, V.fmt(E[i][c2], 1), 'node focal');
+    V.svg('text', { x: 450, y: y0 + cell * 1.5 - 4, 'class': 'ann', text: 'row ' + i + ' of E' }, g);
+    V.svg('text', { x: 450, y: y0 + cell * 1.5 + 14, 'class': 'ann', text: '(count from 0)' }, g);
+  }
+  var tb = V.$('#v2-table'), ROWS = [];
+  [[0, 1], [0, 2], [1, 2]].forEach(function (pr) {
+    var oh = function (k) { return [0, 1, 2].map(function (j) { return j === k ? 1 : 0; }); };
+    var tr = V.el('tr', {}, tb); ROWS.push([pr, tr]);
+    V.el('td', { text: VOC[pr[0]] + ' – ' + VOC[pr[1]] }, tr);
+    V.el('td', { 'class': 'num', text: V.fmt(V.vec.dot(oh(pr[0]), oh(pr[1])), 3) }, tr);
+    V.el('td', { 'class': 'num', text: V.fmt(V.vec.cos(E[pr[0]], E[pr[1]]), 3) }, tr);
+  });
+  var VV = [1000, 10000, 30000, 30522, 50000, 128000], DD = [50, 100, 300, 768, 1024];
+  var s2 = { V: 30522, d: 768 };
+  function fmtInt(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+  function sizes() {
+    V.text('#v2-r1', fmtInt(s2.V));
+    V.text('#v2-r2', fmtInt(s2.V - 1));
+    V.text('#v2-r3', fmtInt(s2.d));
+    V.text('#v2-r4', fmtInt(s2.V * s2.d));
+    var el = V.$('#v2-verdict');
+    V.text(el, 'One one-hot vector has ' + fmtInt(s2.V) + ' slots but only says which word it is (about ' + V.fmt(Math.log2(s2.V), 1) + ' bits of information); it says nothing about meaning. The dense vector has ' + fmtInt(s2.d) + ' numbers, each one useful, and similar words get similar vectors.');
+  }
+  var sV = V.bindSlider('#v2-V', { out: '#v2-V-out', fmt: function (v) { return fmtInt(VV[v]); }, onInput: function (v) { s2.V = VV[v]; sizes(); } });
+  var sD = V.bindSlider('#v2-d', { out: '#v2-d-out', fmt: function (v) { return fmtInt(DD[v]); }, onInput: function (v) { s2.d = DD[v]; sizes(); } });
+  var wR = V.bindRadios('v2-w', function (v) { draw2(+v); });
+  var TRY2 = { bert: [3, 3], big: [4, 2], milk: [3, 3, 2] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () { var p = TRY2[b.getAttribute('data-try2')]; sV.set(p[0]); sD.set(p[1]); if (p.length > 2) { wR.set(String(p[2]), true); draw2(p[2]); } });
+  });
+  draw2(1); sizes();
+
+  /* ================= VIZ 3: skip-gram / CBOW pairs ================= */
+  var SENT = { short: ['the', 'cat', 'drinks', 'milk'], long: ['the', 'small', 'cat', 'drinks', 'warm', 'milk', 'every', 'morning'] };
+  var s3 = { mode: 'sg', win: 1, long: false, c: 1 };
+  var sentEl = V.$('#v3-sent');
+  function words() { return s3.long ? SENT.long : SENT.short; }
+  function pairsFor(ws, c, win, mode) {
+    var ctx = [];
+    for (var j = Math.max(0, c - win); j <= Math.min(ws.length - 1, c + win); j++) if (j !== c) ctx.push(j);
+    if (mode === 'sg') return ctx.map(function (j) { return '(' + ws[c] + ' → ' + ws[j] + ')'; });
+    return ['(' + ctx.map(function (j) { return ws[j]; }).join(' + ') + ' → ' + ws[c] + ')'];
+  }
+  function draw3() {
+    var ws = words();
+    if (s3.c >= ws.length) s3.c = 1;
+    V.clear(sentEl);
+    ws.forEach(function (w, i) {
+      var inCtx = i !== s3.c && Math.abs(i - s3.c) <= s3.win;
+      var b = V.el('button', { type: 'button', text: w, 'class': i === s3.c ? 'centre' : inCtx ? 'ctx' : null, 'aria-pressed': i === s3.c ? 'true' : 'false' }, sentEl);
+      b.addEventListener('click', function () { s3.c = i; draw3(); });
+    });
+    var list = V.$('#v3-pairs'); V.clear(list);
+    var all = [];
+    ws.forEach(function (_, c) { pairsFor(ws, c, s3.win, s3.mode).forEach(function (p) { all.push([p, c === s3.c]); }); });
+    all.forEach(function (p) { V.el('li', { text: p[0], 'class': p[1] ? 'hit' : null }, list); });
+    var mine = pairsFor(ws, s3.c, s3.win, s3.mode);
+    V.text('#v3-r1', mine.length);
+    V.text('#v3-r2', all.length);
+    V.text('#v3-verdict', s3.mode === 'sg'
+      ? 'Skip-gram: the centre word "' + ws[s3.c] + '" must predict each blue neighbour separately. Each pair is one training example.'
+      : 'CBOW: the blue neighbours are averaged together and must predict the centre word "' + ws[s3.c] + '". One example per centre word.');
+  }
+  var m3 = V.bindRadios('v3-mode', function (v) { s3.mode = v; draw3(); });
+  var w3 = V.bindSlider('#v3-win', { out: '#v3-win-out', fmt: function (v) { return String(v); }, onInput: function (v) { s3.win = v; draw3(); } });
+  var l3 = V.bindCheck('#v3-long', function (b) { s3.long = b; draw3(); });
+  var TRY3 = { basic: ['sg', 1, false, 1], cbow: ['cbow', 1, false, 1], wide: ['sg', 3, true, 2] };
+  V.$$('[data-try3]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY3[b.getAttribute('data-try3')];
+      m3.set(p[0], true); s3.mode = p[0]; l3.set(p[2], true); s3.long = p[2]; s3.c = p[3]; w3.set(p[1]);
+    });
+  });
+  draw3();
+})();
+/* ================= GO DEEPER: worked-example steppers ================= */
+(function () {
+  'use strict';
+  function cos(a, b) { return V.vec.cos(a, b); }
+
+  /* ---- Example 1: the three rows of E as arrows ---- */
+  var E = { cat: [0.9, 0.1], dog: [0.8, 0.2], milk: [0.4, 0.7] };
+  var svgA = V.$('#ws1-svg');
+  var PA = V.plot(svgA, { w: 320, h: 230, m: { t: 14, r: 14, b: 30, l: 34 }, x: [0, 1.1], y: [0, 0.8] });
+  V.axes(PA.layer('axes', true), PA.xs, PA.ys, { xTicks: 5, yTicks: 4 });
+  var gA = PA.layer('arrows');
+  var mk = { blue: V.arrowMarker(svgA, 'blue', 6), accent: V.arrowMarker(svgA, 'accent', 6), muted: V.arrowMarker(svgA, 'muted', 6) };
+  // per step: which words are highlighted
+  var HL = [['dog'], ['dog'], ['cat', 'dog'], ['cat', 'dog', 'milk'], ['cat', 'dog'], ['dog', 'milk'], ['cat', 'milk'], ['cat', 'dog', 'milk']];
+  function drawA(i) {
+    V.clear(gA);
+    var on = HL[i];
+    Object.keys(E).forEach(function (w) {
+      var v = E[w], hot = on.indexOf(w) >= 0;
+      var col = hot ? (w === 'dog' ? 'accent' : 'blue') : 'muted';
+      V.svg('line', { x1: PA.xs(0), y1: PA.ys(0), x2: PA.xs(v[0]), y2: PA.ys(v[1]), 'class': 'curve ' + (hot ? '' : 'thin ') + 's-' + col, 'marker-end': mk[col] }, gA);
+      V.svg('text', { x: PA.xs(v[0]) + 4, y: PA.ys(v[1]) - 6, 'class': hot ? 'lbl' : 'lbl-muted', text: w }, gA);
+    });
+    var cap;
+    if (i < 2) cap = i === 0 ? 'one-hot(dog) = [0, 1, 0]' : 'dog = row 1 = [0.8, 0.2]';
+    else if (i < 4) cap = i === 2 ? 'cat · dog = ' + V.fmt(V.vec.dot(E.cat, E.dog), 2) : '‖cat‖ = ' + V.fmt(V.vec.norm(E.cat), 3) + ', ‖dog‖ = ' + V.fmt(V.vec.norm(E.dog), 3) + ', ‖milk‖ = ' + V.fmt(V.vec.norm(E.milk), 3);
+    else if (i === 4) cap = 'cos(cat, dog) = ' + V.fmt(cos(E.cat, E.dog), 3);
+    else if (i === 5) cap = 'cos(dog, milk) = ' + V.fmt(cos(E.dog, E.milk), 3);
+    else if (i === 6) cap = 'cos(cat, milk) = ' + V.fmt(cos(E.cat, E.milk), 3);
+    else cap = 'cat–dog ' + V.fmt(cos(E.cat, E.dog), 3) + ' > dog–milk ' + V.fmt(cos(E.dog, E.milk), 3) + ' > cat–milk ' + V.fmt(cos(E.cat, E.milk), 3);
+    V.text('#ws1-cap', cap);
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Example 2: king - man + woman ---- */
+  var W = { king: [5, 2.5], man: [4, 1], woman: [3, 3], queen: [4.1, 4.4], girl: [1.6, 2.2], boy: [2.6, 0.2] };
+  var R = [W.king[0] - W.man[0] + W.woman[0], W.king[1] - W.man[1] + W.woman[1]];
+  var svgB = V.$('#ws2-svg');
+  var PB = V.plot(svgB, { w: 320, h: 230, m: { t: 14, r: 14, b: 30, l: 34 }, x: [0, 6.5], y: [0, 5.2] });
+  V.axes(PB.layer('axes', true), PB.xs, PB.ys, { xTicks: 6, yTicks: 5 });
+  var gB = PB.layer('g');
+  var mB = { violet: V.arrowMarker(svgB, 'violet', 6), accent: V.arrowMarker(svgB, 'accent', 6) };
+  function arr(a, b, col) {
+    V.svg('line', { x1: PB.xs(a[0]), y1: PB.ys(a[1]), x2: PB.xs(b[0]), y2: PB.ys(b[1]), 'class': 'curve s-' + col, 'marker-end': mB[col] }, gB);
+  }
+  function drawB(i) {
+    V.clear(gB);
+    if (i >= 1) arr(W.man, W.woman, 'violet');
+    if (i === 2) arr(W.king, W.queen, 'violet');
+    if (i >= 3) arr(W.king, R, 'accent');
+    Object.keys(W).forEach(function (w) {
+      var v = W[w];
+      V.svg('circle', { cx: PB.xs(v[0]), cy: PB.ys(v[1]), r: 5, 'class': w === 'queen' && i >= 4 ? 'f-green' : 'f-blue' }, gB);
+      V.svg('text', { x: PB.xs(v[0]) + (w === 'queen' ? -8 : 8), y: PB.ys(v[1]) + (w === 'queen' ? -8 : 4), 'text-anchor': w === 'queen' ? 'end' : 'start', 'class': 'lbl-sm', text: w }, gB);
+    });
+    if (i >= 3) {
+      V.svg('circle', { cx: PB.xs(R[0]), cy: PB.ys(R[1]), r: 6, 'class': 'f-accent' }, gB);
+    }
+    var cap = ['the analogy words, plus girl and boy', 'woman − man = [−1, 2]', 'queen − king = [−0.9, 1.9]', 'king − man + woman = [' + R.join(', ') + ']',
+      'cos(result, queen) = ' + V.fmt(cos(R, W.queen), 4), 'nearest word: queen'][i];
+    V.text('#ws2-cap', cap);
+  }
+  V.stepper('#ws2', { onStep: drawB });
+})();
+</script>
+</body>
+</html>

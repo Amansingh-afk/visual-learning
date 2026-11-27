@@ -1,0 +1,652 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>News feed · System design</title>
+<meta name="description" content="Design a social news feed, answered as you would say it in a 45-minute system design interview: requirements, estimates, API, schema, fan-out on write vs read, the hybrid model, the read path and trade-offs.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">News feed</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · HLD question 6 of 16</p>
+  <h1>Design a social news feed</h1>
+  <p class="big-idea">Do the work when a post is written or when the feed is read? The answer is <em>both: push post ids into followers' timelines, except for accounts with huge followings, whose posts are pulled and merged at read time</em>.</p>
+  <div class="hero-meta"><span>45-minute round</span><span>Level: mid to senior</span><span>Uses: <a href="caching.html">caching</a>, <a href="messaging.html">queues</a>, <a href="sharding.html">sharding</a>, <a href="unique-id.html">unique IDs</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Design the home feed of a social network. Users follow other users, publish posts, and see a feed of recent posts from the people they follow.</p>
+    <p class="sd-q-meta">A classic. The whole interview usually turns on fan-out on write vs fan-out on read.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you see the read/write asymmetry and pick fan-out on write, on read, or a hybrid, with numbers for each?</li>
+      <li>Can you handle the celebrity problem: one post that would trigger tens of millions of writes?</li>
+      <li>Do you build a fast read path: precomputed timelines, hydration with batched cache reads, cursor pagination?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Time budget for a 45-minute round">
+  <span class="sd-label"><span>Time budget</span><span>45 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-estimate"><span class="tb-n">2</span><span class="tb-name">Estimate</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:3"><a href="#p-api"><span class="tb-n">3</span><span class="tb-name">API</span><span class="tb-min">10-13</span></a></li>
+    <li style="--m:3"><a href="#p-data"><span class="tb-n">4</span><span class="tb-name">Data</span><span class="tb-min">13-16</span></a></li>
+    <li style="--m:9"><a href="#p-arch"><span class="tb-n">5</span><span class="tb-name">Architecture</span><span class="tb-min">16-25</span></a></li>
+    <li style="--m:13"><a href="#p-deep"><span class="tb-n">6</span><span class="tb-name">Deep dives</span><span class="tb-min">25-38</span></a></li>
+    <li style="--m:4"><a href="#p-risk"><span class="tb-n">7</span><span class="tb-name">Trade-offs</span><span class="tb-min">38-42</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">42-45</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Requirements and scope</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Before I draw anything, let me agree the scope and, importantly, how the feed is ordered.</p>
+      <ul class="req">
+        <li><b>F1</b> Publish a post: text, optionally images or a video.</li>
+        <li><b>F2</b> Follow and unfollow users. Following is one-way, like a follower model.</li>
+        <li><b>F3</b> Home feed: posts from people I follow, newest first, paginated with infinite scroll.</li>
+        <li><b>F4</b> Ranking by relevance as a later step. I'll design for chronological first and show where ranking plugs in. Is that OK? <span class="stage">Interviewer: "Yes, start chronological."</span></li>
+        <li class="out"><b>—</b> Out of scope: comments, likes as a feature (I'll show counts only), search, ads, notifications.</li>
+      </ul>
+      <ul class="req">
+        <li><b>N1</b> <strong>200 million daily active users</strong>, each opening the feed about 10 times a day.</li>
+        <li><b>N2</b> Feed load <strong>p99 under 200 ms</strong> on the server.</li>
+        <li><b>N3</b> A new post appears in followers' feeds <strong>within about 5 seconds</strong>; eventual consistency is fine.</li>
+        <li><b>N4</b> Follower counts are skewed: most users have about 200 followers, a few have tens of millions. <span class="hl">That skew decides the design.</span></li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>Chronological vs ranked changes the data flow; agreeing on chronological first keeps the core clean.</li>
+        <li><b>Draw now</b>Requirements, and "followers: median ≈ 200, max ≈ 50 M" in big letters.</li>
+        <li><b>Seniority signal</b>Raising the follower skew yourself, before the interviewer says "celebrity".</li>
+        <li><b>Common mistake</b>Designing likes, comments and DMs. Stay on the feed.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ESTIMATE ===================== -->
+<section class="phase" id="p-estimate" aria-labelledby="h-estimate">
+  <div class="phase-head"><span class="phase-tag">2 · Estimate</span><h2 id="h-estimate">Capacity, with the working shown</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The numbers I need: reads per second, posts per second, and how many timeline writes fan-out on write would cost.</p>
+      <div class="table-wrap">
+        <table class="sd-calc">
+          <caption>Peak = 3 × average. 0.5 posts per DAU per day. 200 followers on average. Timeline entry = post id + author id = 16 B, 500 entries per user, ×2 for Redis overhead. Post ≈ 1 KB of text and metadata; 20% of posts carry media averaging 500 KB.</caption>
+          <thead><tr><th scope="col">Quantity</th><th scope="col">Working</th><th scope="col">Result</th></tr></thead>
+          <tbody>
+            <tr><td>Feed reads, average</td><td>200 M × 10 ÷ 86,400</td><td>≈ 23,000 /s</td></tr>
+            <tr><td>Feed reads, peak</td><td>23,148 × 3</td><td>≈ 69,000 /s</td></tr>
+            <tr><td>New posts, peak</td><td>(100 M ÷ 86,400) × 3</td><td>≈ 3,500 /s</td></tr>
+            <tr><td>Fan-out writes per day</td><td>100 M posts × 200 followers</td><td>20 billion</td></tr>
+            <tr class="total"><td>Fan-out writes, peak</td><td>20 B ÷ 86,400 × 3</td><td>≈ 690,000 /s</td></tr>
+            <tr><td>Timeline cache</td><td>200 M × 500 × 16 B × 2</td><td>≈ 3.2 TB</td></tr>
+            <tr><td>Post text per year</td><td>100 M × 1 KB × 365</td><td>36.5 TB</td></tr>
+            <tr><td>Media per day</td><td>100 M × 20% × 500 KB</td><td>10 TB</td></tr>
+            <tr><td>Feed response egress, peak</td><td>69,444 × 20 posts × 1 KB</td><td>≈ 1.4 GB/s</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Reads outnumber posts 20 to 1, so I want the read to be cheap: <strong>precompute the feed</strong>. That costs about 690,000 small timeline writes a second at peak, which a Redis cluster of about 70 nodes absorbs, and 3.2 TB of RAM. Both are affordable. The danger is one account with 50 million followers: a single post would be 50 million writes, about 72 seconds of the entire cluster's peak capacity. That's the case I must design around.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>"20 billion timeline writes a day" vs "69,000 reads a second" is the trade-off in two numbers.</li>
+        <li><b>Draw now</b>The table; underline 690,000/s and the 50 M celebrity line.</li>
+        <li><b>Seniority signal</b>Converting a celebrity post into seconds of cluster capacity.</li>
+        <li><b>Common mistake</b>Forgetting that media goes to object storage and a CDN, not the database.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. API ===================== -->
+<section class="phase" id="p-api" aria-labelledby="h-api">
+  <div class="phase-head"><span class="phase-tag">3 · API</span><h2 id="h-api">The API contract</h2><span class="phase-time">min 10-13</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Three calls matter. The feed uses a <strong>cursor</strong>, not page numbers: new posts arrive at the top while you scroll, and offsets would show duplicates.</p>
+      <figure class="sd-code" data-lang="http">
+        <figcaption>Feed API</figcaption>
+        <pre><code>POST /v1/posts
+Idempotency-Key: 3a1f…
+{ "text": "Sunrise run", "media_ids": ["m_91"] }     // media uploaded first via a presigned URL
+HTTP/1.1 201 Created
+{ "post_id": "384633671275663360", "created_at": "2026-11-27T06:12:09Z" }
+
+GET /v1/feed?limit=20&amp;cursor=384633671275663360
+HTTP/1.1 200 OK
+{ "posts": [ { "post_id": "...", "author": {"id": "...", "name": "...", "avatar": "..."},
+               "text": "...", "media": [...], "like_count": 42 } ],
+  "next_cursor": "384630112093044736" }               // id of the last post on this page
+
+PUT    /v1/users/me/following/u_77                   // follow
+DELETE /v1/users/me/following/u_77                   // unfollow</code></pre>
+      </figure>
+      <p>Post ids are Snowflake ids, so they sort by time and the cursor is simply "posts older than this id". Media is uploaded straight to object storage with a presigned URL; the post only carries media ids.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-13</span></p>
+      <ul>
+        <li><b>Why say this</b>Cursor pagination is the detail interviewers listen for in any feed.</li>
+        <li><b>Seniority signal</b>Time-sortable ids make the cursor free; presigned uploads keep media off the app servers.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. DATA MODEL ===================== -->
+<section class="phase" id="p-data" aria-labelledby="h-data">
+  <div class="phase-head"><span class="phase-tag">4 · Data model</span><h2 id="h-data">Schema and the choice of store</h2><span class="phase-time">min 13-16</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Posts and the follow graph are the durable data; timelines are a cache that can be rebuilt from them.</p>
+      <figure class="sd-code" data-lang="sql">
+        <figcaption>Posts, follow graph and the timeline cache</figcaption>
+        <pre><code>-- Posts: sharded by author_id so "recent posts by author" is one shard
+CREATE TABLE posts (
+  author_id   BIGINT NOT NULL,
+  post_id     BIGINT NOT NULL,            -- Snowflake: time-sortable
+  body        TEXT,
+  media_ids   TEXT,                       -- JSON array; files live in object storage
+  deleted     BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (author_id, post_id)
+);
+
+-- Follow graph stored twice, so both directions are a single-shard read
+CREATE TABLE followers (                  -- sharded by followee: used by fan-out
+  followee_id BIGINT, follower_id BIGINT, created_at TIMESTAMP,
+  PRIMARY KEY (followee_id, follower_id)
+);
+CREATE TABLE following (                  -- sharded by follower: used by the feed read
+  follower_id BIGINT, followee_id BIGINT, created_at TIMESTAMP,
+  PRIMARY KEY (follower_id, followee_id)
+);
+
+-- Timeline cache (Redis), not a table: a SORTED SET, because ids arrive out of order
+-- (parallel fan-out workers, Kafka partitions by author, follow backfill).
+--   key    tl:{user_id}   max 500 entries
+--   score  the id's 41-bit millisecond part (a double holds it exactly; a full 64-bit
+--          Snowflake id does not fit a double's 53-bit mantissa)
+--   member packed big-endian (post_id, author_id): equal scores sort by member bytes,
+--          so the order is exactly post_id order
+--   ZADD tl:42 &lt;ms&gt; &lt;member&gt;; ZREMRANGEBYRANK tl:42 0 -501      -- keep the newest 500
+--   page:  ZREVRANGEBYSCORE tl:42 (&lt;cursor_ms&gt; -inf LIMIT 0 20  -- plus ties at cursor_ms
+--   zset-max-listpack-entries 512 keeps each timeline a compact listpack (~32 B/entry)</code></pre>
+      </figure>
+      <p>For the stores: posts in a wide-column store such as Cassandra, or sharded MySQL, keyed by author and post id. The graph in sharded MySQL, written twice inside one service so both directions stay in step. Timelines in Redis, because they're rebuilt on a miss and need sub-millisecond reads.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 13-16</span></p>
+      <ul>
+        <li><b>Why say this</b>Storing the graph in both directions is the standard trick; say why each direction exists.</li>
+        <li><b>Draw now</b>Three boxes: posts (by author), graph (×2 directions), timelines (Redis).</li>
+        <li><b>Seniority signal</b>Timeline holds ids only, so edits and deletes show up immediately at hydration.</li>
+        <li><b>Common mistake</b>Copying whole posts into every follower's timeline: 200 × the storage and edits become impossible.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. ARCHITECTURE ===================== -->
+<section class="phase" id="p-arch" aria-labelledby="h-arch">
+  <div class="phase-head"><span class="phase-tag">5 · High-level design</span><h2 id="h-arch">Architecture, built up one box at a time</h2><span class="phase-time">min 16-25</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>Two paths: publishing on top, reading underneath. I'll build the write path first, then the fan-out, then the read path.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="arch" aria-labelledby="arch-title">
+    <p class="sd-fig-title" id="arch-title">News feed: high-level architecture</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Architecture diagram, scrollable">
+    <svg class="sd-diagram" viewBox="0 0 880 460" role="img" aria-label="Clients reach an API gateway. Posts go to the post service, which stores them by author, puts media in object storage, and publishes an event to Kafka. Fan-out workers read the follower list from the graph store and push post ids into each follower's timeline in Redis. Feed reads go to the feed service, which reads the timeline, pulls recent posts of followed celebrities, merges them and hydrates posts and authors from caches.">
+      <g data-step="1">
+        <g class="sd-client" transform="translate(16 200)"><rect width="104" height="52" rx="6"/><text class="sd-t" x="52" y="23">Client</text><text class="sd-ts" x="52" y="40">app · web</text></g>
+        <g class="sd-lb" transform="translate(160 200)"><rect width="120" height="52" rx="6"/><text class="sd-t" x="60" y="23">API gateway</text><text class="sd-ts" x="60" y="40">auth · routing</text></g>
+        <path class="sd-arrow" d="M120 226 H160"/>
+        <g class="sd-svc" transform="translate(340 48)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Post service</text><text class="sd-ts" x="70" y="40">validate · store</text></g>
+        <g class="sd-store" transform="translate(540 36)"><path d="M0 10 V66 A70 10 0 0 0 140 66 V10"/><ellipse cx="70" cy="10" rx="70" ry="10"/><text class="sd-t" x="70" y="44">Posts</text><text class="sd-ts" x="70" y="60">by author · Cassandra</text></g>
+        <g class="sd-ext" transform="translate(724 48)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Media</text><text class="sd-ts" x="70" y="40">object store + CDN</text></g>
+        <path class="sd-arrow" d="M280 214 H310 V74 H340"/>
+        <text class="sd-elabel end" x="304" y="140">POST /posts</text>
+        <path class="sd-arrow" d="M480 74 H540"/>
+        <path class="sd-arrow muted" d="M680 74 H724"/>
+      </g>
+      <g data-step="2">
+        <g class="sd-queue" transform="translate(340 176)"><rect width="140" height="44" rx="6"/><line x1="112" y1="8" x2="112" y2="36"/><line x1="122" y1="8" x2="122" y2="36"/><line x1="132" y1="8" x2="132" y2="36"/><text class="sd-t" x="56" y="20">Kafka</text><text class="sd-ts" x="56" y="35">post.created</text></g>
+        <g class="sd-svc" transform="translate(540 172)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Fan-out workers</text><text class="sd-ts" x="70" y="40">batch by shard · ×14</text></g>
+        <g class="sd-store" transform="translate(724 164)"><path d="M0 10 V58 A70 10 0 0 0 140 58 V10"/><ellipse cx="70" cy="10" rx="70" ry="10"/><text class="sd-t" x="70" y="40">Follow graph</text><text class="sd-ts" x="70" y="56">sharded MySQL</text></g>
+        <g class="sd-cache" transform="translate(540 300)"><rect width="140" height="56" rx="6"/><text class="sd-t" x="70" y="24">Timeline cache</text><text class="sd-ts" x="70" y="42">Redis · 500 ids/user</text></g>
+        <path class="sd-arrow async" d="M410 100 V176"/>
+        <path class="sd-arrow async" d="M480 198 H540"/>
+        <path class="sd-arrow" d="M680 198 H724"/>
+        <path class="sd-arrow" d="M610 224 V300"/>
+        <text class="sd-elabel start" x="618" y="266">ZADD + trim</text>
+      </g>
+      <g data-step="3">
+        <g class="sd-svc focal" transform="translate(340 304)"><rect width="140" height="52" rx="6"/><text class="sd-t" x="70" y="23">Feed service</text><text class="sd-ts" x="70" y="40">merge · hydrate</text></g>
+        <g class="sd-cache" transform="translate(724 300)"><rect width="140" height="56" rx="6"/><text class="sd-t" x="70" y="24">Post + user cache</text><text class="sd-ts" x="70" y="42">Memcached · multi-get</text></g>
+        <path class="sd-arrow focal" d="M280 238 H310 V330 H340"/>
+        <text class="sd-elabel end" x="304" y="290">GET /feed</text>
+        <path class="sd-arrow focal" d="M480 320 H540"/>
+        <path class="sd-arrow focal" d="M480 344 H512 V380 H794 V356"/>
+        <text class="sd-elabel mid" x="640" y="374">hydrate 20 posts + authors</text>
+        <g class="sd-num" transform="translate(140 226)"><circle r="9"/><text>1</text></g>
+        <g class="sd-num" transform="translate(310 312)"><circle r="9"/><text>2</text></g>
+        <g class="sd-num" transform="translate(510 320)"><circle r="9"/><text>3</text></g>
+        <g class="sd-num" transform="translate(512 362)"><circle r="9"/><text>4</text></g>
+      </g>
+      <g data-step="4">
+        <g class="sd-cache" transform="translate(540 400)"><rect width="140" height="44" rx="6"/><text class="sd-t" x="70" y="20">Celebrity posts</text><text class="sd-ts" x="70" y="35">recent ids per author</text></g>
+        <path class="sd-arrow focal" d="M410 356 V422 H540"/>
+        <text class="sd-elabel mid" x="476" y="414">pull + merge</text>
+        <g class="sd-note" transform="translate(16 300)"><rect width="190" height="40" rx="3"/><text x="8" y="16">author &gt; 10,000 followers:</text><text x="8" y="31">no fan-out, pulled at read time</text></g>
+      </g>
+      <g data-step="5">
+        <g class="sd-note" transform="translate(16 380)"><rect width="300" height="40" rx="3"/><text x="8" y="16">inactive &gt; 30 days: skipped by fan-out,</text><text x="8" y="31">timeline rebuilt from graph + posts on next login</text></g>
+      </g>
+    </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Publish"><b>Publish.</b> The client uploads media to object storage first, then posts. The post service validates the post, writes it to the posts table under the author's partition, and returns 201.</li>
+      <li data-title="Fan-out on write"><b>Fan-out on write.</b> The post service emits <code>post.created</code> to Kafka. Fan-out workers page through the author's followers, group them by Redis shard, and pipeline <code>ZADD</code> + <code>ZREMRANGEBYRANK</code> of the post id into each follower's timeline. It is a sorted set, not a list, because ids arrive out of order from parallel workers and from follow backfills. A post reaches 200 followers in well under a second.</li>
+      <li data-title="Read the feed"><b>Read the feed.</b> (1) The app asks for the feed. (2) The gateway routes to the feed service. (3) It reads 20 ids from the user's timeline in Redis. (4) It hydrates them with one multi-get for posts and one for authors from the cache, filters deleted posts, and returns.</li>
+      <li data-title="Hybrid: pull celebrities"><b>Hybrid for celebrities.</b> Authors with more than 10,000 followers are not fanned out. The feed service pulls the recent post ids of the celebrities the user follows from a small per-author cache and merges them with the timeline by id.</li>
+      <li data-title="Skip inactive users"><b>Skip inactive users.</b> Fan-out skips followers who haven't opened the app in 30 days. When they come back, the feed service rebuilds their timeline by pulling recent posts from the accounts they follow.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li><i></i>sync call</li><li><i class="async"></i>async</li><li><i class="focal"></i>feed read path</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Sizing the read path: 69,000 feed reads a second, each one Redis read for ids and two cache multi-gets. A feed service node handles about 5,000 of these a second, so 14 nodes, and I'd run 25 across zones. The fan-out side: 690,000 timeline writes a second at peak, pipelined in batches per shard; at about 50,000 a second per worker that's 14 workers.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 16-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Two clearly separate paths make the fan-out trade-off visible on the board.</li>
+        <li><b>Draw now</b>Write path on the top row, read path on the bottom row, Redis timelines in the middle where they meet.</li>
+        <li><b>Seniority signal</b>Fan-out batched by Redis shard with pipelining, and skipping inactive users.</li>
+        <li><b>Common mistake</b>Querying "SELECT posts WHERE author IN (my 300 followees) ORDER BY time" on every feed open.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. DEEP DIVES ===================== -->
+<section class="phase" id="p-deep" aria-labelledby="h-deep">
+  <div class="phase-head"><span class="phase-tag">6 · Deep dives</span><h2 id="h-deep">The three hard parts</h2><span class="phase-time">min 25-38</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The three hard parts: <strong>the fan-out strategy</strong>, <strong>the read path</strong>, and <strong>ranking plus correctness</strong>, meaning deletes, unfollows and privacy. Fan-out first?</p>
+      <h3>Deep dive A: push, pull or hybrid</h3>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-26</span></p>
+      <ul>
+        <li><b>Why say this</b>Fan-out is what the interviewer is waiting for; offer it first.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Fan-out strategies at 100 M posts and 2 B feed reads a day. The accent row is the choice.</caption>
+      <thead><tr><th scope="col">Strategy</th><th scope="col">Write cost</th><th scope="col">Read cost</th><th scope="col">Celebrity post</th><th scope="col">Freshness</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Push (fan-out on write)</th><td><span class="mark bad">High</span>: one write per follower, 20 B a day</td><td><span class="mark good">One Redis read</span></td><td><span class="mark bad">50 M writes</span>, minutes of lag</td><td>Seconds</td></tr>
+        <tr><th scope="row">Pull (fan-out on read)</th><td><span class="mark good">One write</span></td><td><span class="mark bad">High</span>: read N followees' recent posts and merge, every open</td><td>Free</td><td>Instant</td></tr>
+        <tr class="pick"><th scope="row">Hybrid</th><td>Push for authors with ≤ 10,000 followers</td><td>One Redis read + merge a few celebrity lists</td><td><span class="mark good">Pulled</span>, cached per author</td><td>Seconds</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <p>I'll take the <strong>hybrid</strong>. Most authors get fan-out on write, so the typical feed read is one Redis call. Authors above 10,000 followers are excluded from fan-out; their latest post ids sit in a small cache per author, and the read merges the user's timeline with the lists of the few celebrities they follow. Because every list is already sorted by Snowflake id, the merge is a k-way heap merge that stops after 20 items.</p>
+      <p class="stage">The read path you write: merge the cached timeline with the celebrities' lists, newest first, with a cursor. (9 lines: the read-time merge.)</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>Whiteboard: <code>feed_merge.py</code> · runnable</figcaption>
+        <pre><code>import heapq
+import itertools
+
+
+def feed_page(timeline, celebrity_lists, limit=20, before=None):
+    """Every source is newest-first by Snowflake id, so a k-way merge needs no sort."""
+    cap = before if before is not None else float("inf")
+    sources = [(i for i in src if i &lt; cap) for src in [timeline, *celebrity_lists]]
+    page = list(itertools.islice(heapq.merge(*sources, reverse=True), limit))
+    cursor = page[-1] if len(page) == limit else None
+    return page, cursor
+
+
+if __name__ == "__main__":
+    page, cur = feed_page([90, 70, 50], [[95, 60], [80]], limit=3)
+    assert page == [95, 90, 80] and cur == 80
+    assert feed_page([90, 70, 50], [[95, 60], [80]], limit=3, before=cur)[0] == [70, 60, 50]</code></pre>
+      </figure>
+      <figure class="sd-code" data-lang="python" data-collapse="45">
+        <figcaption>feed.py · runnable: <code>python3 feed.py</code></figcaption>
+        <pre><code>"""Hybrid fan-out: push post ids into followers' timelines, except for celebrities,
+whose recent posts are pulled and merged at read time."""
+from __future__ import annotations
+
+import bisect
+import heapq
+import itertools
+import threading
+from collections import defaultdict
+from dataclasses import dataclass
+
+CELEBRITY_FOLLOWERS = 10_000      # above this, do not fan out on write
+TIMELINE_LEN = 500                # post ids kept per user in the timeline cache
+ACTIVE_DAYS = 30                  # skip fan-out to users inactive for longer
+
+
+@dataclass(frozen=True)
+class Post:
+    post_id: int                  # Snowflake id: sorts by time
+    author_id: str
+    text: str
+
+
+class FeedService:
+    def __init__(self) -&gt; None:
+        self.followers: dict[str, set[str]] = defaultdict(set)    # author -&gt; followers
+        self.following: dict[str, set[str]] = defaultdict(set)    # user -&gt; authors
+        self.posts: dict[int, Post] = {}
+        self.by_author: dict[str, list[int]] = defaultdict(list)  # author -&gt; post ids, ascending
+        self.timeline: dict[str, list[int]] = defaultdict(list)   # user -&gt; post ids, descending
+        self.last_active_day: dict[str, int] = {}
+        self.today = 0
+        self._ids = itertools.count(1)
+        self._lock = threading.Lock()
+
+    # ---- writes ---------------------------------------------------------
+    def follow(self, user: str, author: str, backfill: int = 0) -&gt; None:
+        self.followers[author].add(user)
+        self.following[user].add(author)
+        if backfill and not self.is_celebrity(author):
+            for pid in self.by_author[author][-backfill:]:   # older ids than what's already there
+                self._insert(user, pid)
+
+    def _insert(self, user: str, pid: int) -&gt; None:
+        """Sorted insert, like Redis ZADD: arrival order does not matter (parallel fan-out
+        workers, Kafka partitions by author, follow backfill all deliver ids out of order)."""
+        tl = self.timeline[user]
+        i = bisect.bisect_left(tl, -pid, key=lambda x: -x)   # tl is descending
+        if i &lt; len(tl) and tl[i] == pid:
+            return                     # ZADD is idempotent: a redelivered event is a no-op
+        tl.insert(i, pid)
+        del tl[TIMELINE_LEN:]          # Redis: ZREMRANGEBYRANK tl:42 0 -501 (drop the oldest)
+
+    def is_celebrity(self, author: str) -&gt; bool:
+        return len(self.followers[author]) &gt; CELEBRITY_FOLLOWERS
+
+    def publish(self, author: str, text: str) -&gt; Post:
+        with self._lock:
+            post = Post(next(self._ids), author, text)
+        self.posts[post.post_id] = post
+        self.by_author[author].append(post.post_id)
+        if not self.is_celebrity(author):
+            self._fan_out(post)        # in production: an async job off Kafka, batched by shard
+        return post
+
+    def _fan_out(self, post: Post) -&gt; None:
+        for f in self.followers[post.author_id]:
+            if self.today - self.last_active_day.get(f, self.today) &gt; ACTIVE_DAYS:
+                continue               # rebuilt on next login instead
+            self._insert(f, post.post_id)
+
+    # ---- reads ----------------------------------------------------------
+    def feed(self, user: str, limit: int = 20, before: int | None = None) -&gt; tuple[list[Post], int | None]:
+        """Return one page, newest first, and the cursor for the next page."""
+        self.last_active_day[user] = self.today
+        cap = before if before is not None else float("inf")
+        pushed = (pid for pid in self.timeline[user] if pid &lt; cap)
+        pulled = [
+            (pid for pid in reversed(self.by_author[a]) if pid &lt; cap)
+            for a in self.following[user] if self.is_celebrity(a)
+        ]
+        own = (pid for pid in reversed(self.by_author[user]) if pid &lt; cap)
+        merged = heapq.merge(pushed, own, *pulled, reverse=True)   # each source is already descending
+        page_ids = list(itertools.islice(merged, limit))
+        page = [self.posts[i] for i in page_ids]                   # production: one multi-get for hydration
+        cursor = page_ids[-1] if len(page_ids) == limit else None
+        return page, cursor
+
+
+if __name__ == "__main__":
+    svc = FeedService()
+    for u in ("alice", "bob"):
+        svc.follow(u, "carol")
+    for i in range(CELEBRITY_FOLLOWERS + 1):              # star has 10,001 followers
+        svc.follow(f"fan{i}", "star")
+    svc.follow("alice", "star")
+
+    p1 = svc.publish("carol", "hello")
+    p2 = svc.publish("star", "big news")                  # not fanned out
+    p3 = svc.publish("carol", "second")
+    assert "star" not in {svc.posts[i].author_id for tl in svc.timeline.values() for i in tl}
+    assert svc.timeline["alice"] == [p3.post_id, p1.post_id]
+
+    page, cursor = svc.feed("alice", limit=2)
+    assert [p.text for p in page] == ["second", "big news"] and cursor == p2.post_id
+    page, cursor = svc.feed("alice", limit=2, before=cursor)
+    assert [p.text for p in page] == ["hello"] and cursor is None
+    assert [p.text for p in svc.feed("bob")[0]] == ["second", "hello"]
+
+    # Timeline is capped; inactive users are skipped by fan-out.
+    for i in range(TIMELINE_LEN + 50):
+        svc.publish("carol", f"spam {i}")
+    assert len(svc.timeline["alice"]) == TIMELINE_LEN
+    svc.today = 40                                        # bob last active on day 0
+    svc.last_active_day["alice"] = 40
+    before = len(svc.timeline["bob"])
+    newest = svc.publish("carol", "after a month")
+    assert svc.timeline["alice"][0] == newest.post_id and len(svc.timeline["bob"]) == before
+
+    # Out-of-order arrival: a follow backfill inserts older ids below newer ones.
+    svc.follow("dave", "carol")
+    svc.publish("carol", "newest for dave")
+    old = svc.publish("erin", "older post")                # erin posts, then dave follows her
+    svc.publish("carol", "even newer")
+    svc.follow("dave", "erin", backfill=20)
+    tl = svc.timeline["dave"]
+    assert tl == sorted(tl, reverse=True) and old.post_id in tl
+    svc._fan_out(old)                                     # a redelivered event changes nothing
+    assert svc.timeline["dave"].count(old.post_id) == 1
+    print("ok: hybrid fan-out, merge and cursor pagination behave as specified")</code></pre>
+      </figure>
+      <p>A user who follows 2,000 celebrities would make the read expensive, so I mark the follow edges beyond that user's 200 most-engaged celebrities as <em>push-eligible</em>. The fan-out worker for a celebrity then pushes only to followers whose edge carries that flag, so this user pulls at most 200 lists. The threshold itself is a tuning knob: lower it and writes drop but reads get slower.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 26-31</span></p>
+      <ul>
+        <li><b>Why say this</b>The comparison makes the hybrid feel inevitable instead of memorised.</li>
+        <li><b>Draw now</b>Two lists, "my timeline" and "celebrity X recent", merging into one with a heap.</li>
+        <li><b>Seniority signal</b>The edge case "user follows thousands of celebrities" and how you cap it.</li>
+        <li><b>Common mistake</b>Saying "hybrid" without stating the threshold or how the merge works.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive B: the read path under 200 ms</h3>
+      <ol>
+        <li><strong>Ids, then hydrate.</strong> Timelines hold ids. Hydration is one <code>multi-get</code> for 20 posts and one for their authors from Memcached, about 1-2 ms each. Misses go to the stores in a single batched query. Like counts come from a separate counter service and are allowed to be a few seconds stale.</li>
+        <li><strong>Cursor pagination.</strong> Page 2 is "the next 20 ids below the cursor". Timelines hold 500 entries; scrolling past that falls back to pulling from followees, which is rare and allowed to be slower.</li>
+        <li><strong>Cache miss on the timeline.</strong> If Redis loses a user's timeline, or the user was inactive, the feed service rebuilds it by pulling the latest posts of their followees, at a cost of about 100 ms once, then writes it back.</li>
+        <li><strong>Hot posts.</strong> A celebrity post is in millions of hydrations a minute. The post cache handles that, plus a small in-process cache of the hottest post objects in each feed node, like the hot-key fix in the URL shortener.</li>
+      </ol>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 31-35</span></p>
+      <ul>
+        <li><b>Why say this</b>Separating "which posts" from "what they contain" is the core read-path idea.</li>
+        <li><b>Seniority signal</b>A miss path for timelines with its cost, and a separate counter service.</li>
+        <li><b>Common mistake</b>Twenty sequential cache calls per page instead of one multi-get.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Deep dive C: ranking, deletes and privacy</h3>
+      <p><strong>Ranking</strong> plugs in after the merge. The timeline gives a <em>candidate set</em> of a few hundred recent posts; a ranking service scores them with a lightweight model using features such as affinity with the author, post age, and early engagement, and returns the top 20. Scores are cached per user for a few minutes so scrolling is stable.</p>
+      <p><strong>Deletes and edits</strong> are free because timelines store ids: hydration finds <code>deleted = true</code> and drops the post. <strong>Unfollow</strong> leaves old ids in the timeline, so the feed service filters ids by the current following set, and a background job cleans the timeline. <strong>Privacy changes</strong>, like an account going private or blocking someone, are checked at hydration too, never trusted from the precomputed timeline.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 35-38</span></p>
+      <ul>
+        <li><b>Why say this</b>Candidate generation then ranking is how real feeds work; one sentence is enough unless asked.</li>
+        <li><b>Seniority signal</b>Checking permissions at read time instead of trusting precomputed data.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TRADE-OFFS ===================== -->
+<section class="phase" id="p-risk" aria-labelledby="h-risk">
+  <div class="phase-head"><span class="phase-tag">7 · Trade-offs</span><h2 id="h-risk">Bottlenecks, failure modes, trade-offs</h2><span class="phase-time">min 38-42</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Failure</th><th scope="col">Effect</th><th scope="col">Mitigation</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Fan-out lag</th><td>Posts appear late in feeds</td><td>Autoscale workers on Kafka lag; separate topic for large fan-outs so they don't block small ones</td></tr>
+            <tr><th scope="row">Redis shard lost</th><td>Timelines for that shard empty</td><td>Replica failover; on a miss, rebuild by pulling followees' posts</td></tr>
+            <tr><th scope="row">Celebrity posts</th><td>Hot keys in the post cache</td><td>Pulled not pushed; local in-process cache for the hottest posts</td></tr>
+            <tr><th scope="row">Graph shard slow</th><td>Fan-out stalls for some authors</td><td>Retry from Kafka; follower lists paged so one huge list doesn't block a worker</td></tr>
+            <tr><th scope="row">Thundering herd at a big event</th><td>Read spikes 5-10×</td><td>Serve a slightly stale cached feed page for 30 s; shed ranking first and fall back to chronological</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Trade-offs I'm making: <strong>3.2 TB of RAM and 20 billion writes a day</strong> to make reads cheap, because reads are 20 times more frequent; <strong>eventual consistency</strong>, with a post appearing after a few seconds, never instantly for everyone; and <strong>a threshold</strong> that adds complexity to the read path in exchange for removing the worst-case write.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 38-42</span></p>
+      <ul>
+        <li><b>Why say this</b>Degrading to a chronological, slightly stale feed is the right instinct under overload.</li>
+        <li><b>Seniority signal</b>Splitting large fan-outs onto their own topic.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Summary and what I'd do next</h2><span class="phase-time">min 42-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>To sum up: posts are stored by author with Snowflake ids; the graph is stored in both directions. A Kafka-driven fan-out pushes post ids into Redis timelines of 500 entries, except for authors above 10,000 followers, who are pulled and merged at read time. The feed service reads ids, merges, hydrates with batched cache reads, and paginates by cursor. Ranking reorders the candidate set when we add it.</p>
+      <p>Next I'd build the ranking pipeline with an offline-trained model, and add a "new posts" pill that uses a lightweight poll rather than pushing every post to open apps.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 42-45</span></p>
+      <ul>
+        <li><b>Why say this</b>The recap states the hybrid with its threshold: the one line they will remember.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>A celebrity with 50 million followers posts. Walk me through it.</summary><div class="ans"><p>The post is written once to the posts table and its id is added to that author's recent-posts cache. No fan-out happens. Each follower who opens the feed in the next minutes merges that cache into their timeline at read time, so it costs a few extra cache reads per feed load instead of 50 million writes.</p></div></details>
+    <details><summary>What happens when I follow someone new?</summary><div class="ans"><p>The follow is written to both graph tables. A small async job backfills that author's last 20 or so post ids into my timeline, so their posts appear right away. Unfollowing is filtered at read time and cleaned up in the background.</p></div></details>
+    <details><summary>How do you keep likes and comment counts up to date?</summary><div class="ans"><p>Counts are separate from posts: a counter service aggregates like events from Kafka and writes counts to Redis every second or so. Hydration reads them in the same batched call. Counts a second or two behind are fine for a feed.</p></div></details>
+    <details><summary>Why not store timelines in Cassandra instead of Redis?</summary><div class="ans"><p>It works and is cheaper per GB: a table keyed by user with post ids as clustering columns. But every fan-out becomes a write to disk with compaction, and reads are a few milliseconds instead of sub-millisecond. At 3.2 TB, RAM is affordable, and the timeline is a rebuildable cache, so I take Redis.</p></div></details>
+    <details><summary>How would you show "5 new posts" at the top of an open app?</summary><div class="ans"><p>The app polls a cheap endpoint every 30-60 seconds that compares the newest id in my timeline with the client's top id. Pushing every post to every open app over WebSockets would multiply fan-out for little benefit.</p></div></details>
+    <details><summary>How do you test a new ranking model safely?</summary><div class="ans"><p>Run it in shadow to compare scores, then an A/B test on a small percentage of users, measuring time spent, engagement and negative feedback such as hides. The candidate set and hydration don't change, so only the ranking service is swapped.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"We precompute everyone's feed."</p><p class="yes">"Fan-out on write for authors up to 10,000 followers, pull-and-merge for the rest: one Redis read for most feeds, no 50-million-write posts."</p></li>
+    <li><p class="no">"Store the posts in each user's timeline."</p><p class="yes">"Timelines hold 16-byte ids, 500 per user, 3.2 TB in Redis; content is hydrated at read time so edits and deletes apply instantly."</p></li>
+    <li><p class="no">"Use page numbers for pagination."</p><p class="yes">"A cursor of the last Snowflake id: no duplicates when new posts arrive while scrolling."</p></li>
+    <li><p class="no">"The feed is fetched from the database."</p><p class="yes">"Ids from Redis, then one multi-get for posts and one for authors from Memcached."</p></li>
+    <li><p class="no">"Celebrities are a scaling problem."</p><p class="yes">"A 50-million-follower post would take about 72 seconds of the whole fan-out cluster's peak capacity, so celebrities are pulled, not pushed."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>200 M daily users read the feed about 69,000 times a second at peak and post about 3,500 times a second.</li>
+      <li>Fan-out on write pushes post ids into 500-entry Redis timelines: 20 billion writes a day, 3.2 TB of RAM.</li>
+      <li>Authors above 10,000 followers skip fan-out; their recent posts are pulled and heap-merged at read time.</li>
+      <li>The feed service reads ids, hydrates with one multi-get for posts and one for authors, and paginates by Snowflake cursor.</li>
+      <li>Deletes, unfollows and privacy are checked at read time; ranking reorders the candidate set when we add it.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="notification.html"><small>← Previous</small><span class="title">Design a notification system</span></a>
+  <a class="next" href="chat.html"><small>Next →</small><span class="title">Design a chat / messaging app</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+</body>
+</html>

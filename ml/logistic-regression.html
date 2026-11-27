@@ -1,0 +1,1024 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Logistic regression · Visual ML notes</title>
+<meta name="description" content="Logistic regression and Gaussian discriminant analysis: turning a score into a probability with the sigmoid, the log-loss, and the straight-line decision boundary.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+  #gda-more { max-width: var(--wide); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="index.html" aria-current="page">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Machine learning</a></li>
+    <li aria-current="page">Logistic regression</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Machine learning · Topic 9 of 16 · Gradient descent &amp; classification</p>
+  <h1>Logistic regression &amp; GDA</h1>
+  <p class="big-idea">Add up the evidence into one score, then <em>squash that score into a probability between 0 and 1</em>. Where the probability crosses one half, the answer flips from "no" to "yes".</p>
+  <div class="hero-meta"><span>About 25 minutes</span><span>Needs: gradient descent, a little probability (Bayes' rule, the bell curve)</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>A teacher guesses who will pass. Each study hour adds a few points of "pass evidence". Each missed class takes some away. The total is a score that can be any number. But the teacher wants to say "70% sure", not "score 1.2". So she runs the score through a dial that turns big scores into nearly 100%, very negative scores into nearly 0%, and a score of 0 into exactly 50%.</p>
+  </div>
+  <p>That dial is an S-shaped curve. Logistic regression is the score plus the dial. Despite its name it answers yes/no questions, so it is a <span class="t">classification</span> method, not a regression method.</p>
+  <ul>
+    <li>The <strong>evidence points</strong> are the <span class="t">weights</span> <i>w</i>, plus a starting offset, the intercept <i>b</i>: how much each feature counts.</li>
+    <li>The <strong>total</strong> is the <span class="t">score</span> (or <span class="t">logit</span>) <span class="m"><i>z</i> = <i>w</i><sub>1</sub><i>x</i><sub>1</sub> + <i>w</i><sub>2</sub><i>x</i><sub>2</sub> + … + <i>b</i></span>: any number from −∞ to +∞.</li>
+    <li>The <strong>dial</strong> is the <span class="t">sigmoid</span> <span class="m"><i>σ</i>(<i>z</i>)</span>: it turns the score into a probability.</li>
+    <li>The <strong>"yes if above 50%" rule</strong> draws a line through the data, the <span class="t">decision boundary</span>. On one side we say pass, on the other fail.</li>
+    <li>The <strong>way we grade the teacher</strong> is the <span class="t">log-loss</span> (cross-entropy): a confident wrong guess is punished very hard.</li>
+  </ul>
+</section>
+
+<figure class="fig" aria-labelledby="fig-pipe-cap">
+  <svg viewBox="0 0 640 150" role="img" aria-label="Pipeline: features x go into a weighted sum giving score z, the sigmoid turns z into probability p, and the rule p at least one half gives the label.">
+    <rect class="node" x="8" y="44" width="104" height="56" rx="6"/>
+    <text class="lbl" x="60" y="68" text-anchor="middle">features</text>
+    <text class="lbl-math" x="60" y="88" text-anchor="middle">x₁, x₂, …</text>
+    <rect class="node" x="152" y="44" width="128" height="56" rx="6"/>
+    <text class="lbl" x="216" y="68" text-anchor="middle">weighted sum</text>
+    <text class="lbl-math" x="216" y="88" text-anchor="middle">z = θ₀ + θ₁x₁ + …</text>
+    <rect class="node focal" x="320" y="44" width="128" height="56" rx="6"/>
+    <path class="curve thin s-accent" d="M336,92 C368,92 368,52 400,52 S432,52 436,52"/>
+    <text class="lbl" x="384" y="40" text-anchor="middle">sigmoid σ(z)</text>
+    <rect class="node" x="488" y="44" width="144" height="56" rx="6"/>
+    <text class="lbl" x="560" y="68" text-anchor="middle">label</text>
+    <text class="lbl-math" x="560" y="88" text-anchor="middle">ŷ = 1 if p ≥ ½</text>
+    <line class="edge" x1="112" y1="72" x2="148" y2="72" marker-end="url(#pipe-arr)"/>
+    <line class="edge" x1="280" y1="72" x2="316" y2="72" marker-end="url(#pipe-arr)"/>
+    <line class="edge" x1="448" y1="72" x2="484" y2="72" marker-end="url(#pipe-arr)"/>
+    <text class="lbl-mono" x="298" y="126" text-anchor="middle">z ∈ (−∞, ∞)</text>
+    <text class="lbl-mono" x="466" y="126" text-anchor="middle">p ∈ (0, 1)</text>
+    <defs><marker id="pipe-arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,1 L9,5 L0,9 z" class="f-ink2"/></marker></defs>
+  </svg>
+  <figcaption id="fig-pipe-cap">Logistic regression in one line: a linear score, squashed by the sigmoid, then cut at one half.</figcaption>
+</figure>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Bend the S-curve to fit pass and fail</h3>
+    <p>Ten students: hours studied (across) and whether they passed (dots at the top) or failed (dots at the bottom). The curve is <span class="m"><i>p</i> = <i>σ</i>(<i>w x</i> + <i>b</i>)</span>. The bars underneath show how much each student adds to the log-loss.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="Sigmoid curve over study hours with ten students marked as passed at the top or failed at the bottom, and a vertical decision boundary."></svg>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-bars" role="img" aria-label="Bar chart: the log-loss contributed by each student."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">failed (y = 0)</span></li>
+    <li class="c-red"><span class="swatch dot"></span><span class="c-muted">passed (y = 1)</span></li>
+    <li class="c-violet"><span class="swatch"></span><span class="c-muted">probability of passing</span></li>
+    <li class="c-accent"><span class="swatch dash"></span><span class="c-muted">decision boundary (p = ½)</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control grow">
+      <label for="v1-w">Steepness <span class="m"><i>w</i></span></label>
+      <input type="range" id="v1-w" min="-2" max="5" step="0.05" value="1">
+      <output id="v1-w-out" for="v1-w"></output>
+    </div>
+    <div class="control grow">
+      <label for="v1-b">Shift <span class="m"><i>b</i></span></label>
+      <input type="range" id="v1-b" min="-20" max="8" step="0.05" value="-4">
+      <output id="v1-b-out" for="v1-b"></output>
+    </div>
+    <div class="btn-row">
+      <button class="btn primary" type="button" id="v1-fit">Fit (lowest log-loss)</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Boundary x = −b/w</span><span class="v" id="v1-bd">0</span></div>
+    <div class="readout accent"><span class="k">Log-loss J</span><span class="v" id="v1-J">0</span></div>
+    <div class="readout"><span class="k">Correct labels</span><span class="v" id="v1-acc">0</span></div>
+    <div class="readout"><span class="k">Worst single loss</span><span class="v" id="v1-worst">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Shrug.</strong> <span class="m"><i>w</i> = 0, <i>b</i> = 0</span>: every student gets 50%. The loss is ln 2 ≈ 0.6931, the "knows nothing" baseline.</span><button class="btn small" type="button" data-try="flat">Set it up</button></li>
+    <li><span><strong>Slide, then tilt.</strong> Move only <i>b</i>: the S slides left and right. Move only <i>w</i>: it gets steeper or flatter around the same spot.</span><button class="btn small" type="button" data-try="slide">Set it up</button></li>
+    <li><span><strong>Backwards.</strong> <span class="m"><i>w</i> = −1</span>, <span class="m"><i>b</i> = 4.5</span>: the same boundary at 4.5 hours, but flipped. It says "more study, less passing". Almost every bar shoots up and the loss is about 1.99.</span><button class="btn small" type="button" data-try="back">Set it up</button></li>
+    <li><span><strong>Overconfident.</strong> A very steep curve, <span class="m"><i>w</i> = 5, <i>b</i> = −20</span>. 9 of 10 are right, yet the loss (0.3286) is worse than the best fit. The student who studied 4.5 hours and failed gets a bar of 2.58: confident and wrong costs the most.</span><button class="btn small" type="button" data-try="steep">Set it up</button></li>
+    <li><span><strong>Best fit.</strong> Press Fit. You get <span class="m"><i>w</i> ≈ 2.14, <i>b</i> ≈ −8.98</span>, boundary ≈ 4.19 hours, loss ≈ 0.2294. Two students are still on the wrong side: no S-curve can fix an overlap.</span><button class="btn small" type="button" data-try="fit">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Data:</strong> hours = 1, 2, 2.5, 3, 4, 4.5, 5, 6, 7, 8 with results fail, fail, fail, fail, pass, fail, pass, pass, pass, pass. Each bar is −ln(probability given to what really happened). J is their average.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Score.</strong> Multiply each feature by its weight and add the intercept: <span class="m"><i>z</i> = <i>w x</i> + <i>b</i></span>. Positive means "looks like a pass".</li>
+    <li><strong>Squash.</strong> The sigmoid turns <i>z</i> into <span class="m"><i>p</i> = <i>σ</i>(<i>z</i>)</span>. At <i>z</i> = 0 it gives exactly ½. For <i>z</i> = 2 it gives 0.881.</li>
+    <li><strong>Decide.</strong> Predict 1 when <span class="m"><i>p</i> ≥ ½</span>, which is the same as <span class="m"><i>z</i> ≥ 0</span>. So the boundary is where the score is zero: <span class="m"><i>x</i> = −<i>b</i>/<i>w</i></span>.</li>
+    <li><strong>Grade.</strong> For each student, look at the probability the model gave to what really happened. Take −ln of it. A sure, correct guess costs nearly 0. A sure, wrong guess costs a lot.</li>
+    <li><strong>Improve.</strong> Gradient descent nudges <i>w</i> and <i>b</i> to lower the average cost. The loss is a single bowl (<span class="t">convex</span>), so there is one best answer. But unlike linear regression there is no formula for it: you must iterate.</li>
+  </ol>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th class="num">probability given to the true label</th><th class="num">cost −ln <i>p</i></th><th>how it feels</th></tr></thead>
+      <tbody>
+        <tr><td class="num">0.9</td><td class="num">0.105</td><td>confident and right: tiny cost</td></tr>
+        <tr><td class="num">0.5</td><td class="num">0.693</td><td>a shrug</td></tr>
+        <tr><td class="num">0.01</td><td class="num">4.61</td><td>confident and wrong: huge cost</td></tr>
+      </tbody>
+      <caption>The log-loss punishes confident mistakes far more than it rewards confident hits.</caption>
+    </table>
+  </div>
+</section>
+
+<!-- ============ VIZ 2 ============ -->
+<section class="story" aria-labelledby="s-2d">
+  <h2 id="s-2d"><span class="num">03</span>Two features: a line and a probability map</h2>
+  <p>Now each student has two features: study hours and practice sessions. The score is <span class="m"><i>z</i> = <i>θ</i><sub>0</sub> + <i>θ</i><sub>1</sub><i>x</i><sub>1</sub> + <i>θ</i><sub>2</sub><i>x</i><sub>2</sub></span>. Points with the same score lie on a straight line, so the boundary <span class="m"><i>z</i> = 0</span> is a straight line too. That is why logistic regression is called a <span class="t">linear classifier</span>.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Train the classifier with gradient descent</h3>
+    <p>Eight students. The shading is the predicted chance of passing (red = likely pass, blue = likely fail). The solid line is the boundary; the dashed lines are where <span class="m"><i>p</i> = 0.1</span> and <span class="m">0.9</span>. The readout packs the numbers as θ = (θ<sub>0</sub>, θ<sub>1</sub>, θ<sub>2</sub>): θ<sub>0</sub> is the intercept <i>b</i>, and θ<sub>1</sub>, θ<sub>2</sub> are the weights <i>w</i><sub>1</sub>, <i>w</i><sub>2</sub>.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Scatter of eight students by hours and practice sessions over a shaded probability map with a straight decision boundary."></svg>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-loss" role="img" aria-label="Log-loss against gradient descent step."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">failed</span></li>
+    <li class="c-red"><span class="swatch dot"></span><span class="c-muted">passed</span></li>
+    <li class="c-accent"><span class="swatch"></span><span class="c-muted">boundary p = ½</span></li>
+    <li class="c-muted"><span class="swatch dash"></span><span class="c-muted">p = 0.1 and 0.9</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control grow">
+      <label for="v2-eta">Learning rate <span class="m"><i>η</i></span></label>
+      <input type="range" id="v2-eta" min="0.05" max="0.6" step="0.05" value="0.1">
+      <output id="v2-eta-out" for="v2-eta"></output>
+    </div>
+    <div class="btn-row">
+      <button class="btn" type="button" id="v2-step">Step</button>
+      <button class="btn primary" type="button" id="v2-run">Run</button>
+      <button class="btn" type="button" id="v2-best">Jump to best</button>
+      <button class="btn" type="button" id="v2-reset">Reset to θ = 0</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Step</span><span class="v" id="v2-t">0</span></div>
+    <div class="readout"><span class="k">θ₀, θ₁, θ₂</span><span class="v" id="v2-th">0</span></div>
+    <div class="readout accent"><span class="k">Log-loss J</span><span class="v" id="v2-J">0</span></div>
+    <div class="readout"><span class="k">Correct</span><span class="v" id="v2-acc">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>First step.</strong> From <span class="m"><i>θ</i> = 0</span> with <span class="m"><i>η</i> = 0.1</span>, press Step once. You land on (0, 0.05, 0.025) and J drops from 0.6931 to 0.6701.</span><button class="btn small" type="button" data-try2="one">Set it up</button></li>
+    <li><span><strong>Too eager.</strong> Same start, <span class="m"><i>η</i> = 0.5</span>, one Step. J <em>rises</em> to 0.7229. A convex bowl does not protect you from overshooting.</span><button class="btn small" type="button" data-try2="big">Set it up</button></li>
+    <li><span><strong>The long walk.</strong> <span class="m"><i>η</i> = 0.1</span>, press Run. Watch the loss curve: a fast drop, then a very slow crawl. Thousands of steps, because the features are not standardised.</span><button class="btn small" type="button" data-try2="run">Set it up</button></li>
+    <li><span><strong>The best line.</strong> Jump to best: <span class="m"><i>θ</i> ≈ (−5.782, 1.196, 0.956)</span>, J ≈ 0.4118, 7 of 8 correct. The student at (3, 1) passed but sits among the failures. No straight line can save them.</span><button class="btn small" type="button" data-try2="best">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Data</strong> (hours, sessions → result): fails (4, 1), (2, 1), (3, 0), (3, 2); passes (7, 3), (6, 2), (4, 2), (3, 1). Gradient: <span class="m">(1/8) Σ (<i>h</i><sub><i>i</i></sub> − <i>y</i><sub><i>i</i></sub>) <i>x̃</i><sub><i>i</i></sub></span>. Run does 40 steps per frame and stops when J changes by less than 10<sup>−7</sup>, or after 20 000 steps.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-odds">
+  <h3 id="s-odds">Reading the weights as odds</h3>
+  <p>The <span class="t">odds</span> of passing are <span class="m"><i>p</i> / (1 − <i>p</i>)</span>: "4 to 1" means <i>p</i> = 0.8. The score <i>z</i> is exactly the log of the odds. So one extra unit of feature <i>x</i><sub><i>j</i></sub> adds <i>θ</i><sub><i>j</i></sub> to the log-odds, which <strong>multiplies the odds by</strong> <span class="m">e<sup><i>θ</i><sub><i>j</i></sub></sup></span>.</p>
+  <p>With the best fit above, one more study hour multiplies the odds of passing by e<sup>1.196</sup> ≈ 3.31. One more practice session multiplies them by e<sup>0.956</sup> ≈ 2.60. A student with 5 hours and 1 session has <span class="m"><i>z</i> = −5.782 + 5.980 + 0.956 = 1.154</span>, so <span class="m"><i>p</i> ≈ 0.76</span>: pass.</p>
+</section>
+
+<!-- ============ VIZ 3: GDA ============ -->
+<section class="story" aria-labelledby="s-gda">
+  <h2 id="s-gda"><span class="num">04</span>The other way round: GDA</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Instead of learning a rule directly, describe each group. "Failing students usually look like this cloud. Passing students usually look like that cloud. And 50% of students pass." For a new student, ask which cloud they fit better, after allowing for how common each group is.</p>
+  </div>
+  <p>That is <span class="t">Gaussian discriminant analysis</span> (GDA). It fits a bell-shaped cloud (a <span class="t">multivariate Gaussian</span>) to each class, then uses <span class="t">Bayes' rule</span> to classify. Models like this, which describe how each class's data looks, are <span class="t">generative</span>. Logistic regression, which only learns the yes/no rule, is <span class="t">discriminative</span>.</p>
+  <ul>
+    <li>Each cloud's <strong>centre</strong> is its <span class="t">mean</span> <span class="m"><i>μ</i><sub>0</sub></span> or <span class="m"><i>μ</i><sub>1</sub></span>.</li>
+    <li>Its <strong>shape and tilt</strong> is the <span class="t">covariance matrix</span> <span class="m">Σ</span>. In basic GDA both clouds share one shape.</li>
+    <li>"<strong>How common is passing</strong>" is the <span class="t">prior</span> <span class="m"><i>φ</i></span>.</li>
+  </ul>
+</section>
+
+<details class="more" id="gda-more">
+<summary>Explore GDA: another route to the same S-curve (optional)</summary>
+<figure class="viz" id="viz3" aria-labelledby="viz3-title">
+  <div class="viz-head">
+    <h3 id="viz3-title">Drag two clouds and watch the boundary</h3>
+    <p>Ellipses show where each class's Gaussian is 1 and 2 "steps" (Mahalanobis distance) from its centre. Drag either centre. The orange star is a new student at (5, 1).</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v3-svg" role="img" aria-label="Two Gaussian clouds drawn as ellipses for fail and pass, a probability shading, the boundary between them, and a test point."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">fail cloud, centre μ₀</span></li>
+    <li class="c-red"><span class="swatch dot"></span><span class="c-muted">pass cloud, centre μ₁</span></li>
+    <li class="c-ink"><span class="swatch"></span><span class="c-muted">boundary</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">new student (5, 1)</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v3-mode-label">Covariance</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v3-mode-label">
+        <input type="radio" name="v3-mode" id="v3-mode-s" value="shared" checked><label for="v3-mode-s">Shared (LDA)</label>
+        <input type="radio" name="v3-mode" id="v3-mode-q" value="separate"><label for="v3-mode-q">Separate (QDA)</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v3-phi">Prior <span class="m"><i>φ</i> = P(pass)</span></label>
+      <input type="range" id="v3-phi" min="0.05" max="0.95" step="0.05" value="0.5">
+      <output id="v3-phi-out" for="v3-phi"></output>
+    </div>
+    <div class="btn-row"><button class="btn" type="button" id="v3-reset">Reset to fitted</button></div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Boundary</span><span class="v" id="v3-bd">0</span></div>
+    <div class="readout"><span class="k">μ₀ / μ₁</span><span class="v" id="v3-mu">0</span></div>
+    <div class="readout accent"><span class="k">P(pass | star)</span><span class="v" id="v3-p">0</span></div>
+  </div>
+  <p class="verdict" id="v3-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>The fitted clouds.</strong> Means (3, 1) and (5, 2), shared Σ, <span class="m"><i>φ</i> = 0.5</span>. The boundary is the straight line <span class="m"><i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> = 5.5</span>, through the midpoint (4, 1.5). The star gets 0.62: pass.</span><button class="btn small" type="button" data-try3="fit">Set it up</button></li>
+    <li><span><strong>Passing is rare.</strong> Set <span class="m"><i>φ</i> = 0.2</span>. The line slides, parallel to itself, to <span class="m"><i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> ≈ 6.886</span>. The same star now gets 0.29: fail.</span><button class="btn small" type="button" data-try3="rare">Set it up</button></li>
+    <li><span><strong>Own shapes.</strong> Switch to Separate. Each class keeps its own ellipse and the boundary bends into a curve. The star gets 0.27: it is unusual for the tilted pass cloud.</span><button class="btn small" type="button" data-try3="qda">Set it up</button></li>
+    <li><span><strong>Tilt matters.</strong> In Shared mode, drag the pass centre around. The boundary is not perpendicular to the line joining the centres: the shared tilt rotates it.</span><button class="btn small" type="button" data-try3="tilt">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Fitted on the eight students:</strong> <span class="m"><i>μ</i><sub>0</sub> = (3, 1)</span>, <span class="m"><i>μ</i><sub>1</sub> = (5, 2)</span>, shared <span class="m">Σ = [[1.5, 0.5], [0.5, 0.5]]</span>. Separate: <span class="m">Σ<sub>0</sub> = [[0.5, 0], [0, 0.5]]</span>, <span class="m">Σ<sub>1</sub> = [[2.5, 1], [1, 0.5]]</span>. Shading is P(pass | <i>x</i>) from Bayes' rule.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-gda-what">
+  <h3 id="s-gda-what">What GDA does, step by step</h3>
+  <ol class="steps">
+    <li><strong>Count.</strong> The prior is the fraction of passes: <span class="m"><i>φ̂</i> = 4/8 = 0.5</span>.</li>
+    <li><strong>Find each centre.</strong> Average each class: fails give (3, 1), passes give (5, 2).</li>
+    <li><strong>Find the shared shape.</strong> Measure each point's offset from <em>its own</em> class centre. Average the outer products of these offsets, dividing by <i>N</i> = 8: Σ̂ = [[1.5, 0.5], [0.5, 0.5]]. The positive 0.5 means more hours tend to go with more sessions, so both ellipses tilt up.</li>
+    <li><strong>Classify.</strong> For a new point, compare <span class="m"><i>φ</i> × (pass density)</span> with <span class="m">(1 − <i>φ</i>) × (fail density)</span>. The larger one wins. No gradient descent needed: every estimate is a closed formula.</li>
+    <li><strong>Notice the shape of the answer.</strong> With a shared Σ the boundary is a straight line, and P(pass | <i>x</i>) is exactly a sigmoid of a linear score. It is the logistic-regression form, found a different way.</li>
+  </ol>
+</section>
+
+</details>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">05</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Classification</dt><dd>Predicting a label from a small set, such as spam / not spam. Binary means two labels, 0 and 1.</dd></div>
+    <div><dt>Logistic regression</dt><dd>A linear classifier: a weighted score passed through the sigmoid to give P(<i>y</i> = 1 | <i>x</i>).</dd></div>
+    <div><dt>Hypothesis h<sub>θ</sub>(x)</dt><dd>The model's output, read as the probability of class 1.</dd></div>
+    <div><dt>Score / logit</dt><dd><span class="m"><i>z</i> = <i>θ</i><sup>T</sup><i>x̃</i></span>, the log-odds. Any real number.</dd></div>
+    <div><dt>Sigmoid (logistic function)</dt><dd><span class="m"><i>σ</i>(<i>z</i>) = 1/(1 + e<sup>−<i>z</i></sup>)</span>. Squashes any number into (0, 1); σ(0) = ½.</dd></div>
+    <div><dt>Odds</dt><dd><span class="m"><i>p</i>/(1 − <i>p</i>)</span>. P = 0.8 gives odds 4.</dd></div>
+    <div><dt>Log-odds</dt><dd>ln of the odds. Logistic regression assumes it is linear in the features.</dd></div>
+    <div><dt>Odds multiplier e<sup>θ<sub>j</sub></sup></dt><dd>How the odds change when feature <i>j</i> grows by one unit.</dd></div>
+    <div><dt>Decision boundary</dt><dd>Where P = ½, i.e. <span class="m"><i>θ</i><sup>T</sup><i>x̃</i> = 0</span>. A straight line (hyperplane).</dd></div>
+    <div><dt>Linear classifier</dt><dd>A classifier whose boundary is a hyperplane.</dd></div>
+    <div><dt>Threshold</dt><dd>The cut-off probability, ½ by default. A threshold <i>t</i> means "predict 1 when <i>z</i> ≥ ln(<i>t</i>/(1 − <i>t</i>))".</dd></div>
+    <div><dt>Bernoulli model</dt><dd>Each label is a biased coin flip: 1 with probability <i>h</i>, 0 otherwise.</dd></div>
+    <div><dt>Likelihood</dt><dd>How probable the observed labels are under the model. Training maximises it.</dd></div>
+    <div><dt>Cross-entropy / log-loss</dt><dd>The average of −ln(probability given to the true label). It is the negative log-likelihood.</dd></div>
+    <div><dt>Convex loss</dt><dd>A single bowl: gradient descent with a sensible η finds the global minimum.</dd></div>
+    <div><dt>No closed form</dt><dd>Setting the gradient to zero gives no formula for θ, so we iterate.</dd></div>
+    <div><dt>Linearly separable</dt><dd>A straight line can split the classes perfectly. Then the weights grow forever unless you regularise.</dd></div>
+    <div><dt>Regularisation</dt><dd>Adding a penalty such as λ‖θ‖<sup>2</sup> to keep weights finite.</dd></div>
+    <div><dt>Softmax</dt><dd>The many-class version of the sigmoid.</dd></div>
+    <div><dt>GDA</dt><dd>Gaussian discriminant analysis: a Gaussian per class plus Bayes' rule.</dd></div>
+    <div><dt>Generative vs discriminative</dt><dd>Generative models P(<i>x</i> | <i>y</i>) and P(<i>y</i>); discriminative models P(<i>y</i> | <i>x</i>) directly.</dd></div>
+  </dl>
+  <details class="more">
+  <summary>GDA terms: 6 more</summary>
+  <dl class="terms">
+    <div><dt>Prior φ</dt><dd>P(<i>y</i> = 1) before seeing the features.</dd></div>
+    <div><dt>Mean vector μ</dt><dd>The centre of a class's cloud.</dd></div>
+    <div><dt>Covariance matrix Σ</dt><dd>Spreads on the diagonal, how features move together off the diagonal. Sets the ellipse's shape and tilt.</dd></div>
+    <div><dt>Shared covariance</dt><dd>Both classes use the same Σ. Gives a straight boundary.</dd></div>
+    <div><dt>Mahalanobis distance</dt><dd>Distance from a centre measured in the cloud's own units, allowing for spread and tilt.</dd></div>
+    <div><dt>LDA / QDA</dt><dd>Linear (shared Σ, straight boundary) vs quadratic (own Σ<sub><i>k</i></sub>, curved boundary) discriminant analysis.</dd></div>
+  </dl>
+  </details>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">06</span>The maths, gently</h2>
+
+  <h3>The model</h3>
+  <p>In the maths we pack the intercept and weights into one list, θ = (<i>b</i>, <i>w</i><sub>1</sub>, <i>w</i><sub>2</sub>, …), and put a 1 in front of the features, x̃ = (1, <i>x</i><sub>1</sub>, <i>x</i><sub>2</sub>, …). Then the score is one dot product: θ<sup>T</sup>x̃ = <i>b</i> + <i>w</i><sub>1</sub><i>x</i><sub>1</sub> + ….</p>
+  <div class="math">P(<i>y</i> = 1 | <i>x</i>) = <i>h</i><sub><i>θ</i></sub>(<i>x</i>) = <i>σ</i>(<i>θ</i><sup>T</sup><i>x̃</i>) = 1 / (1 + e<sup>−<i>θ</i><sup>T</sup><i>x̃</i></sup>)</div>
+  <dl class="where">
+    <div><dt><i>x̃</i></dt><dd>the features with a 1 added in front: (1, <i>x</i><sub>1</sub>, …, <i>x</i><sub><i>d</i></sub>), so <i>θ</i><sub>0</sub> acts as the intercept</dd></div>
+    <div><dt><i>θ</i></dt><dd>the weights (<i>θ</i><sub>0</sub>, <i>θ</i><sub>1</sub>, …, <i>θ</i><sub><i>d</i></sub>)</dd></div>
+    <div><dt><i>θ</i><sup>T</sup><i>x̃</i></dt><dd>the score: <i>θ</i><sub>0</sub> + <i>θ</i><sub>1</sub><i>x</i><sub>1</sub> + … + <i>θ</i><sub><i>d</i></sub><i>x</i><sub><i>d</i></sub></dd></div>
+    <div><dt>e</dt><dd>the number 2.718…; e<sup>−<i>z</i></sup> is tiny for big <i>z</i> and huge for very negative <i>z</i></dd></div>
+  </dl>
+  <p>Useful facts: <span class="m"><i>σ</i>(−<i>z</i>) = 1 − <i>σ</i>(<i>z</i>)</span>, and the slope is <span class="m"><i>σ</i>′(<i>z</i>) = <i>σ</i>(<i>z</i>)(1 − <i>σ</i>(<i>z</i>))</span>, largest at <i>z</i> = 0 where it equals 0.25. The inverse is the logit: <span class="m"><i>z</i> = ln(<i>p</i>/(1 − <i>p</i>))</span>. Example: <i>z</i> = 2 gives <i>p</i> = 1/(1 + 0.1353) ≈ 0.881, odds ≈ 7.4 = e<sup>2</sup>.</p>
+
+  <h3>The loss</h3>
+  <div class="math"><i>J</i>(<i>θ</i>) = −(1/<i>N</i>) Σ<sub><i>i</i>=1</sub><sup><i>N</i></sup> [ <i>y</i><sub><i>i</i></sub> ln <i>h</i><sub><i>i</i></sub> + (1 − <i>y</i><sub><i>i</i></sub>) ln(1 − <i>h</i><sub><i>i</i></sub>) ]</div>
+  <dl class="where">
+    <div><dt><i>N</i></dt><dd>the number of training examples</dd></div>
+    <div><dt><i>y</i><sub><i>i</i></sub></dt><dd>the true label of example <i>i</i>, 0 or 1</dd></div>
+    <div><dt><i>h</i><sub><i>i</i></sub></dt><dd>the predicted P(<i>y</i> = 1) for example <i>i</i></dd></div>
+    <div><dt>ln</dt><dd>natural log. Only one of the two terms is "on" per example: −ln <i>h</i> if <i>y</i> = 1, −ln(1 − <i>h</i>) if <i>y</i> = 0</dd></div>
+  </dl>
+  <p>Where does it come from? Each label is a Bernoulli coin: P(<i>y</i>) = <i>h</i><sup><i>y</i></sup>(1 − <i>h</i>)<sup>1−<i>y</i></sup>. Multiply over independent examples to get the likelihood, take ln to turn the product into a sum, and flip the sign. Maximising likelihood = minimising <i>J</i>.</p>
+
+  <h3>The gradient</h3>
+  <div class="math">∂<i>J</i>/∂<i>θ</i><sub><i>j</i></sub> = (1/<i>N</i>) Σ<sub><i>i</i></sub> (<i>h</i><sub><i>i</i></sub> − <i>y</i><sub><i>i</i></sub>) <i>x̃</i><sub><i>ij</i></sub><span class="eq-note">matrix form: ∇<i>J</i> = (1/<i>N</i>) <i>X</i><sup>T</sup>(<i>σ</i>(<i>Xθ</i>) − <i>y</i>)</span></div>
+  <dl class="where">
+    <div><dt><i>h</i><sub><i>i</i></sub> − <i>y</i><sub><i>i</i></sub></dt><dd>the error: prediction minus truth</dd></div>
+    <div><dt><i>x̃</i><sub><i>ij</i></sub></dt><dd>feature <i>j</i> of example <i>i</i> (with <i>x̃</i><sub><i>i</i>0</sub> = 1)</dd></div>
+    <div><dt><i>X</i></dt><dd>the table whose rows are the <i>x̃</i><sub><i>i</i></sub></dd></div>
+  </dl>
+  <p>After the algebra, everything cancels to a very simple rule: (prediction − truth) × feature. It has the same form as linear regression's gradient. (For the curious: it comes from the chain rule, ∂ℓ/∂<i>h</i> × ∂<i>h</i>/∂<i>z</i> × ∂<i>z</i>/∂<i>θ</i><sub><i>j</i></sub>; the sigmoid's slope <i>h</i>(1 − <i>h</i>) cancels the denominators from the logs.)</p>
+  <p><strong>One step by hand.</strong> Data (<i>x</i>, <i>y</i>) = (1, 0), (2, 1), (3, 1), start <i>θ</i> = (−1, 0.5), <i>η</i> = 1. Scores (−0.5, 0, 0.5) give <i>h</i> = (0.3775, 0.5, 0.6225) and <i>J</i> = 0.5471. Errors (0.3775, −0.5, −0.3775). Gradient (−0.1667, −0.5850). New <i>θ</i> = (−0.8333, 1.0850), and <i>J</i> falls to 0.3817.</p>
+
+  <details class="more">
+  <summary>Optional: the GDA formulas</summary>
+  <h3>GDA: the straight boundary</h3>
+  <div class="math left"><i>θ</i> = Σ<sup>−1</sup>(<i>μ</i><sub>1</sub> − <i>μ</i><sub>0</sub>)<br><i>θ</i><sub>0</sub> = −½ <i>μ</i><sub>1</sub><sup>T</sup>Σ<sup>−1</sup><i>μ</i><sub>1</sub> + ½ <i>μ</i><sub>0</sub><sup>T</sup>Σ<sup>−1</sup><i>μ</i><sub>0</sub> + ln(<i>φ</i>/(1 − <i>φ</i>))<br>P(<i>y</i> = 1 | <i>x</i>) = <i>σ</i>(<i>θ</i><sup>T</sup><i>x</i> + <i>θ</i><sub>0</sub>)</div>
+  <dl class="where">
+    <div><dt><i>μ</i><sub>0</sub>, <i>μ</i><sub>1</sub></dt><dd>class centres (averages of each class)</dd></div>
+    <div><dt>Σ, Σ<sup>−1</sup></dt><dd>the shared covariance matrix and its inverse</dd></div>
+    <div><dt><i>φ</i></dt><dd>the prior P(<i>y</i> = 1), estimated as the fraction of class-1 examples</dd></div>
+    <div><dt><i>θ</i>, <i>θ</i><sub>0</sub></dt><dd>the boundary's direction and offset</dd></div>
+  </dl>
+  <p>Why straight? Each class's log-density contains the curved term <span class="m">−½<i>x</i><sup>T</sup>Σ<sup>−1</sup><i>x</i></span>. With one shared Σ it appears in both and cancels in the comparison, leaving a linear score. For the students: <span class="m">Σ<sup>−1</sup> = [[1, −1], [−1, 3]]</span>, so <span class="m"><i>θ</i> = Σ<sup>−1</sup>(2, 1) = (1, 1)</span> and <span class="m"><i>θ</i><sub>0</sub> = −8.5 + 3 + 0 = −5.5</span>. Changing <i>φ</i> only changes <i>θ</i><sub>0</sub>: with <i>φ</i> = 0.2, <span class="m"><i>θ</i><sub>0</sub> = −5.5 + ln 0.25 = −6.886</span>. Give each class its own Σ<sub><i>k</i></sub> and the curved terms no longer cancel: the boundary becomes quadratic (QDA).</p>
+  <p>Parameter count for <i>d</i> features: GDA needs <span class="m">1 + 2<i>d</i> + <i>d</i>(<i>d</i> + 1)/2</span> numbers; logistic regression needs <span class="m"><i>d</i> + 1</span>.</p>
+  </details>
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>In code, compute each example's loss as log(1 + e<sup><i>z</i></sup>) − <i>yz</i> (a "logaddexp" function does this) rather than taking ln of a probability that may round to 0. Standardise the features too, so gradient descent does not need thousands of steps (the "long walk" above). For Σ̂, subtract each point's <em>own class</em> mean, not the overall mean, and divide by <i>N</i>, not <i>N</i> − 1. GDA wins when features really are bell-shaped and data is scarce. Logistic regression is safer when features are counts, yes/no flags or skewed, and when data is plentiful.</p>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">07</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li><span class="m">P(<i>y</i> = 1 | <i>x</i>) = <i>σ</i>(<i>θ</i><sup>T</sup><i>x̃</i>)</span>; the log-odds is linear in <i>x</i>. Predict 1 when <span class="m"><i>θ</i><sup>T</sup><i>x̃</i> ≥ 0</span>: a straight boundary.</li>
+      <li>e<sup><i>θ</i><sub><i>j</i></sub></sup> is the odds multiplier for one more unit of <i>x</i><sub><i>j</i></sub>.</li>
+      <li>Train by minimising cross-entropy. Gradient = (1/<i>N</i>) Σ (<i>h</i> − <i>y</i>) <i>x̃</i>. Convex, but no closed form: use gradient descent.</li>
+      <li>Perfectly separable data sends the weights to infinity. Regularise.</li>
+      <li>GDA: fit <i>φ</i>, <i>μ</i><sub>0</sub>, <i>μ</i><sub>1</sub>, Σ in closed form, classify with Bayes. Shared Σ gives a linear boundary and a sigmoid posterior; separate Σ<sub><i>k</i></sub> gives a curve (QDA).</li>
+      <li>Changing the prior <i>φ</i> slides the boundary parallel to itself.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">08</span>Go deeper</h2>
+  <p>The two key calculations of this page worked through by hand, every formula in one place, and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" role="group" id="ws1" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: one gradient step for logistic regression</h4>
+      <p>Three examples (<i>x</i>, <i>y</i>) = (1, 0), (2, 1), (3, 1). Model <span class="m"><i>h</i> = <i>σ</i>(<i>θ</i><sub>0</sub> + <i>θ</i><sub>1</sub><i>x</i>)</span>, start <span class="m"><i>θ</i> = (−1, 0.5)</span>, learning rate <span class="m"><i>η</i> = 1</span>.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="The three examples, one fail at height 0 and two passes at height 1, with the current S-shaped probability curve, its 50% boundary, and red error bars from the curve to each example."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Scores <i>z</i> = −1 + 0.5<i>x</i>: &nbsp;<i>z</i> = (−0.5, 0, 0.5).</div>
+          <p class="step-why">Each example gets a plain linear score, exactly as in linear regression. Only the middle one sits on the boundary (score 0).</p></li>
+        <li><div class="step-work"><i>h</i> = <i>σ</i>(<i>z</i>) = (1/(1 + e<sup>0.5</sup>), 0.5, 1/(1 + e<sup>−0.5</sup>)) = (0.3775, 0.5, 0.6225).</div>
+          <p class="step-why">The sigmoid squashed each score into a probability of class 1. A score of 0 maps to exactly 50/50. (By hand: e<sup>0.5</sup> ≈ 1.6487, so 1/(1 + 1.6487) = 0.3775.)</p></li>
+        <li><div class="step-work">Loss terms: −ln(1 − 0.3775), −ln 0.5, −ln 0.6225 = 0.4741, 0.6931, 0.4741.</div>
+          <p class="step-why">For a <i>y</i> = 0 example we charge −ln(1 − <i>h</i>), for a <i>y</i> = 1 example −ln <i>h</i>. A confident wrong guess would cost a lot; these guesses are all lukewarm.</p></li>
+        <li><div class="step-work"><i>J</i> = (0.4741 + 0.6931 + 0.4741) / 3 = 1.6413 / 3 = 0.5471.</div>
+          <p class="step-why">The average charge, 0.5471, is how surprised the model is by the true labels. Training tries to push this number down.</p></li>
+        <li><div class="step-work">Errors <i>h</i> − <i>y</i> = (0.3775 − 0, 0.5 − 1, 0.6225 − 1) = (0.3775, −0.5, −0.3775).</div>
+          <p class="step-why">Positive error: the guess is too high. Negative: too low. The two passes want the curve to rise, the fail wants it to fall.</p></li>
+        <li><div class="step-work">∂<i>J</i>/∂<i>θ</i><sub>0</sub> = (0.3775 − 0.5 − 0.3775)/3 = −0.1667; &nbsp;∂<i>J</i>/∂<i>θ</i><sub>1</sub> = (0.3775×1 − 0.5×2 − 0.3775×3)/3 = −0.5850.</div>
+          <p class="step-why">The rule "error × feature, averaged" gave the gradient. The feature for <i>θ</i><sub>0</sub> is the constant 1. The passes have bigger <i>x</i>, so they pull <i>θ</i><sub>1</sub> hardest. Why so clean? The loss slope in <i>h</i> is −<i>y</i>/<i>h</i> + (1 − <i>y</i>)/(1 − <i>h</i>), and the sigmoid slope is <i>h</i>(1 − <i>h</i>). Multiply them and everything cancels down to <i>h</i> − <i>y</i>. The chain rule then adds "× feature".</p></li>
+        <li><div class="step-work"><i>θ</i> ← (−1, 0.5) − 1 × (−0.1667, −0.5850) = (−0.8333, 1.0850).</div>
+          <p class="step-why">We stepped against the gradient. Both numbers rose: the curve got steeper and its 50% point moved left, from <i>x</i> = 2 to about <i>x</i> = 0.768.</p></li>
+        <li><div class="step-work">New <i>h</i> = (0.5626, 0.7920, 0.9185); new <i>J</i> = (0.8269 + 0.2333 + 0.0850)/3 = 0.3817.</div>
+          <p class="step-why">The average loss fell from 0.5471 to 0.3817. The fail example got a worse guess (0.38 to 0.56), but the two passes improved more. Gradient descent improves the average, not every example.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" role="group" data-auto aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: the GDA boundary for the eight students</h4>
+      <p>The eight students (hours studied, practice sessions; pass or fail) are the ones used in the <a href="#viz3">drag-the-clouds explorer</a> above. Fitted class centres <span class="m"><i>μ</i><sub>0</sub> = (3, 1)</span> (fail) and <span class="m"><i>μ</i><sub>1</sub> = (5, 2)</span> (pass), shared covariance <span class="m">Σ = [[1.5, 0.5], [0.5, 0.5]]</span>, prior <span class="m"><i>φ</i> = 0.5</span>.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">det Σ = 1.5 × 0.5 − 0.5 × 0.5 = 0.5, so Σ<sup>−1</sup> = (1/0.5) [[0.5, −0.5], [−0.5, 1.5]] = [[1, −1], [−1, 3]].</div>
+          <p class="step-why">For a 2 × 2 matrix: swap the diagonal, flip the signs off the diagonal, divide by the determinant.</p></li>
+        <li><div class="step-work"><i>θ</i> = Σ<sup>−1</sup>(<i>μ</i><sub>1</sub> − <i>μ</i><sub>0</sub>) = [[1, −1], [−1, 3]] (2, 1) = (2 − 1, −2 + 3) = (1, 1).</div>
+          <p class="step-why">The boundary's direction points from the fail centre to the pass centre, bent by the shape of the clouds.</p></li>
+        <li><div class="step-work">Σ<sup>−1</sup><i>μ</i><sub>1</sub> = (3, 1), so <i>μ</i><sub>1</sub><sup>T</sup>Σ<sup>−1</sup><i>μ</i><sub>1</sub> = 15 + 2 = 17. &nbsp;Σ<sup>−1</sup><i>μ</i><sub>0</sub> = (2, 0), so <i>μ</i><sub>0</sub><sup>T</sup>Σ<sup>−1</sup><i>μ</i><sub>0</sub> = 6.</div>
+          <p class="step-why">These two numbers measure how far each centre is from the origin, in the clouds' own units. They set the offset.</p></li>
+        <li><div class="step-work"><i>θ</i><sub>0</sub> = −½ × 17 + ½ × 6 + ln(0.5/0.5) = −8.5 + 3 + 0 = −5.5. Boundary: <i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> = 5.5.</div>
+          <p class="step-why">With equal priors the log term is ln 1 = 0. The boundary is a straight line, as promised for a shared Σ. Where does the <i>θ</i><sub>0</sub> formula come from? Write ln[P(<i>x</i> | 1) <i>φ</i> / (P(<i>x</i> | 0)(1 − <i>φ</i>))] with two bell curves that share Σ. The squared terms in <i>x</i> are identical in both and cancel, leaving a straight line. This page only uses the result.</p></li>
+        <li><div class="step-work">New student (5, 1): score 5 + 1 − 5.5 = 0.5, P(pass) = <i>σ</i>(0.5) = 0.6225 → pass.</div>
+          <p class="step-why">GDA's answer has the same sigmoid shape as logistic regression. Only the way the weights were found differs.</p></li>
+        <li><div class="step-work">If only 20% pass (<i>φ</i> = 0.2): <i>θ</i><sub>0</sub> = −5.5 + ln(0.2/0.8) = −5.5 − 1.386 = −6.886. Same student: score 5 + 1 − 6.886 = −0.886, P(pass) = 0.2919 → fail.</div>
+          <p class="step-why">A rarer pass class slides the boundary away from the pass cloud, parallel to itself. The direction (1, 1) did not change.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>The model</h4>
+      <div class="math">P(<i>y</i> = 1 | <i>x</i>) = <i>σ</i>(<i>θ</i><sup>T</sup><i>x̃</i>) = 1 / (1 + e<sup>−<i>θ</i><sup>T</sup><i>x̃</i></sup>)</div>
+      <dl class="where">
+        <div><dt><i>x̃</i></dt><dd>features with a 1 in front: (1, <i>x</i><sub>1</sub>, …, <i>x</i><sub><i>d</i></sub>)</dd></div>
+        <div><dt><i>θ</i></dt><dd>intercept and weights (<i>θ</i><sub>0</sub>, …, <i>θ</i><sub><i>d</i></sub>)</dd></div>
+        <div><dt><i>σ</i></dt><dd>the sigmoid: squashes any score into (0, 1)</dd></div>
+      </dl>
+      <p class="use-when">you need a probability of "yes" from a weighted sum of features.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Decision rule</h4>
+      <div class="math"><i>ŷ</i> = 1 &nbsp;⇔&nbsp; <i>θ</i><sup>T</sup><i>x̃</i> ≥ ln(<i>t</i> / (1 − <i>t</i>))<span class="eq-note">usual threshold <i>t</i> = 0.5 gives <i>θ</i><sup>T</sup><i>x̃</i> ≥ 0</span></div>
+      <dl class="where">
+        <div><dt><i>t</i></dt><dd>probability threshold for saying "class 1"</dd></div>
+        <div><dt><i>θ</i><sup>T</sup><i>x̃</i> = 0</dt><dd>the decision boundary: a straight line or flat plane</dd></div>
+      </dl>
+      <p class="use-when">you turn a probability into a hard label, or move the threshold.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Sigmoid facts</h4>
+      <div class="math left"><i>σ</i>(−<i>z</i>) = 1 − <i>σ</i>(<i>z</i>)<br><i>σ</i>′(<i>z</i>) = <i>σ</i>(<i>z</i>)(1 − <i>σ</i>(<i>z</i>))<br><i>z</i> = ln(<i>p</i> / (1 − <i>p</i>))</div>
+      <dl class="where">
+        <div><dt><i>σ</i>′</dt><dd>slope of the S-curve, largest (0.25) at <i>z</i> = 0</dd></div>
+        <div><dt>ln(<i>p</i>/(1 − <i>p</i>))</dt><dd>the logit (log-odds): turns a probability back into a score</dd></div>
+      </dl>
+      <p class="use-when">you derive the gradient, or convert between probability and score.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Odds multiplier</h4>
+      <div class="math">odds(<i>x</i><sub><i>j</i></sub> + 1) = e<sup><i>θ</i><sub><i>j</i></sub></sup> × odds(<i>x</i><sub><i>j</i></sub>)</div>
+      <dl class="where">
+        <div><dt>odds</dt><dd><i>p</i> / (1 − <i>p</i>): 0.8 gives odds 4, "4 to 1"</dd></div>
+        <div><dt>e<sup><i>θ</i><sub><i>j</i></sub></sup></dt><dd>how much one extra unit of feature <i>j</i> multiplies the odds</dd></div>
+      </dl>
+      <p class="use-when">you explain a weight in words (e<sup>1.196</sup> ≈ 3.31: "each extra hour triples the odds").</p>
+    </li>
+    <li class="formula-card">
+      <h4>Cross-entropy (log-loss)</h4>
+      <div class="math left"><i>J</i>(<i>θ</i>) = −(1/<i>N</i>) Σ<sub><i>i</i></sub> [ <i>y</i><sub><i>i</i></sub> ln <i>h</i><sub><i>i</i></sub><br>&nbsp;&nbsp;&nbsp;&nbsp;+ (1 − <i>y</i><sub><i>i</i></sub>) ln(1 − <i>h</i><sub><i>i</i></sub>) ]</div>
+      <dl class="where">
+        <div><dt><i>N</i></dt><dd>number of training examples</dd></div>
+        <div><dt><i>y</i><sub><i>i</i></sub></dt><dd>true label, 0 or 1</dd></div>
+        <div><dt><i>h</i><sub><i>i</i></sub></dt><dd>predicted P(<i>y</i> = 1) for example <i>i</i></dd></div>
+      </dl>
+      <p class="use-when">you score how well predicted probabilities match 0/1 labels.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Gradient and update</h4>
+      <div class="math left">∇<i>J</i> = (1/<i>N</i>) <i>X</i><sup>T</sup>(<i>σ</i>(<i>Xθ</i>) − <i>y</i>)<br><i>θ</i> ← <i>θ</i> − <i>η</i> ∇<i>J</i></div>
+      <dl class="where">
+        <div><dt><i>X</i></dt><dd>table whose rows are the <i>x̃</i><sub><i>i</i></sub></dd></div>
+        <div><dt><i>σ</i>(<i>Xθ</i>) − <i>y</i></dt><dd>the errors: prediction minus truth</dd></div>
+        <div><dt><i>η</i></dt><dd>learning rate</dd></div>
+      </dl>
+      <p class="use-when">you train the model (Example 1). There is no closed-form answer.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Numerically stable loss</h4>
+      <div class="math"><i>J</i> = (1/<i>N</i>) Σ<sub><i>i</i></sub> [ ln(1 + e<sup><i>z</i><sub><i>i</i></sub></sup>) − <i>y</i><sub><i>i</i></sub><i>z</i><sub><i>i</i></sub> ]</div>
+      <dl class="where">
+        <div><dt><i>z</i><sub><i>i</i></sub></dt><dd>the raw score <i>θ</i><sup>T</sup><i>x̃</i><sub><i>i</i></sub></dd></div>
+      </dl>
+      <p class="use-when">you compute the loss on a computer and want to avoid ln 0.</p>
+    </li>
+    <li class="formula-card">
+      <h4>GDA boundary</h4>
+      <div class="math left"><i>θ</i> = Σ<sup>−1</sup>(<i>μ</i><sub>1</sub> − <i>μ</i><sub>0</sub>)<br><i>θ</i><sub>0</sub> = −½ <i>μ</i><sub>1</sub><sup>T</sup>Σ<sup>−1</sup><i>μ</i><sub>1</sub> + ½ <i>μ</i><sub>0</sub><sup>T</sup>Σ<sup>−1</sup><i>μ</i><sub>0</sub><br>&nbsp;&nbsp;&nbsp;&nbsp;+ ln(<i>φ</i>/(1 − <i>φ</i>))<br>P(<i>y</i> = 1 | <i>x</i>) = <i>σ</i>(<i>θ</i><sup>T</sup><i>x</i> + <i>θ</i><sub>0</sub>)</div>
+      <dl class="where">
+        <div><dt><i>μ</i><sub>0</sub>, <i>μ</i><sub>1</sub></dt><dd>class centres</dd></div>
+        <div><dt>Σ</dt><dd>shared covariance (shape of both clouds)</dd></div>
+        <div><dt><i>φ</i></dt><dd>prior: the fraction of class-1 examples</dd></div>
+      </dl>
+      <p class="use-when">you fitted a bell-shaped cloud per class and want the classifier in one go (Example 2).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Parameter count</h4>
+      <div class="math left">GDA: 1 + 2<i>d</i> + <i>d</i>(<i>d</i> + 1)/2<br>logistic regression: <i>d</i> + 1</div>
+      <dl class="where">
+        <div><dt><i>d</i></dt><dd>number of features</dd></div>
+      </dl>
+      <p class="use-when">you weigh how much data each model needs (GDA grows like <i>d</i><sup>2</sup>).</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"A weight is the change in probability"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>With <i>θ</i><sub>1</sub> = 1, one more unit of <i>x</i><sub>1</sub> always adds the same amount to P(<i>y</i> = 1).</p></div>
+        <div class="mistake-right"><p>It adds 1 to the <em>log-odds</em> and multiplies the odds by e ≈ 2.72. The probability moves a lot in the middle (score 0 to 1: +0.231) and hardly at all in the tails (score 3 to 4: +0.029).</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="An S-shaped sigmoid curve. Two equal one-unit steps in the score are marked: near the middle the curve rises by 0.231, near the top it rises by only 0.029."></svg>
+        <figcaption>Same +1 in the score, very different change in probability.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"The loss is convex, so any learning rate is safe"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Convex means gradient descent always goes down.</p></div>
+        <div class="mistake-right"><p>Convex means no bad valleys, not no overshoot. On the eight students, <i>η</i> = 0.1 lowers the loss from 0.6931 to 0.6701, but <i>η</i> = 0.5 raises it to 0.7229.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Perfectly separable data gives the best fit"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>If a line splits the classes cleanly, gradient descent settles on a neat final <i>θ</i>.</p></div>
+        <div class="mistake-right"><p>Scaling <i>θ</i> up always lowers the loss further, so the weights grow forever and no best <i>θ</i> exists. Add a penalty <i>λ</i>‖<i>θ</i>‖<sup>2</sup> to keep them finite.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"A rarer class tilts the GDA boundary"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Changing the prior <i>φ</i> rotates the line.</p></div>
+        <div class="mistake-right"><p><i>φ</i> only enters <i>θ</i><sub>0</sub>. The line slides parallel to itself: <i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> = 5.5 becomes <i>x</i><sub>1</sub> + <i>x</i><sub>2</sub> = 6.886 when <i>φ</i> = 0.2.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Pool all the data to estimate Σ"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Subtract the overall average from every point, then average the squares.</p></div>
+        <div class="mistake-right"><p>Subtract each point's <em>own class</em> centre. The overall average sits between the clouds, so it adds the gap between them to the spread and makes Σ too big.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="classifier-metrics.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Confusion matrix, precision/recall &amp; ROC</span><span class="lead-why">You now have probabilities. Next: how to judge a classifier and pick its threshold.</span></a></li>
+    <li><a class="lead-card" href="gradient-descent.html"><span class="lead-kicker">Look back</span><span class="lead-title">Gradient descent, SGD &amp; momentum</span><span class="lead-why">The training loop behind Example 1, and why the learning rate matters.</span></a></li>
+    <li><a class="lead-card" href="svm.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Support vector machines &amp; kernels</span><span class="lead-why">Another straight-line classifier, chosen for the widest margin instead of the best probabilities.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="gradient-descent.html"><small>← Previous</small><span class="title">Gradient descent, SGD &amp; momentum</span></a>
+  <a class="next" href="classifier-metrics.html"><small>Next →</small><span class="title">Confusion matrix, precision/recall &amp; ROC</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var sig = V.sigmoid;
+
+  /** Fill colour for probability p: blue for low, surface at ½, red for high. */
+  function heatColor(p) {
+    var c = V.colors();
+    return p < 0.5 ? V.mix(c.surface, c.blue, (0.5 - p) * 2 * 0.42) : V.mix(c.surface, c.red, (p - 0.5) * 2 * 0.42);
+  }
+  /** Endpoints of the line a*x + b*y + c = 0 across the plot's domain (or null). */
+  function lineEnds(P, a, b, c) {
+    var X0 = P.xs.domain[0], X1 = P.xs.domain[1], Y0 = P.ys.domain[0], Y1 = P.ys.domain[1];
+    if (Math.abs(a) < 1e-12 && Math.abs(b) < 1e-12) return null;
+    if (Math.abs(b) >= Math.abs(a)) return [[P.xs(X0), P.ys(-(a * X0 + c) / b)], [P.xs(X1), P.ys(-(a * X1 + c) / b)]];
+    return [[P.xs(-(b * Y0 + c) / a), P.ys(Y0)], [P.xs(-(b * Y1 + c) / a), P.ys(Y1)]];
+  }
+
+  /* ================= VIZ 1: 1-D sigmoid fit ================= */
+  var X1 = [1, 2, 2.5, 3, 4, 4.5, 5, 6, 7, 8], Y1 = [0, 0, 0, 0, 1, 0, 1, 1, 1, 1];
+  var svg1 = V.$('#v1-svg');
+  var P1 = V.plot(svg1, { w: 640, h: 300, m: { t: 20, r: 16, b: 36, l: 44 }, x: [0, 9], y: [-0.08, 1.08] });
+  V.axes(P1.layer('axes', true), P1.xs, P1.ys, { xTicks: 9, yTicks: 4, xLabel: 'hours studied x', yLabel: 'P(pass)' });
+  var half = V.svg('line', { x1: P1.x0, x2: P1.x1, y1: P1.ys(0.5), y2: P1.ys(0.5), 'class': 'leader' }, P1.layer('half'));
+  V.svg('text', { x: P1.x0 + 4, y: P1.ys(0.5) - 5, 'class': 'ann', text: 'p = ½' }, P1.layer('half'));
+  var gapG = P1.layer('gaps');
+  var curve1 = V.svg('path', { 'class': 'curve s-violet' }, P1.layer('curve'));
+  var bd1 = V.svg('line', { 'class': 'curve thin dashed s-accent' }, P1.layer('bd'));
+  var bdTxt = V.svg('text', { 'class': 'ann', 'text-anchor': 'middle' }, P1.layer('bdt', true));
+  var ptsG1 = P1.layer('pts');
+  X1.forEach(function (x, i) {
+    V.svg('circle', { cx: P1.xs(x), cy: P1.ys(Y1[i]), r: 7, 'class': Y1[i] ? 'f-red' : 'f-blue', 'fill-opacity': 0.9 }, ptsG1);
+  });
+  var svgB = V.$('#v1-bars');
+  var PB = V.plot(svgB, { w: 640, h: 130, m: { t: 14, r: 16, b: 24, l: 44 }, x: [0, 9], y: [0, 5] });
+  V.axes(PB.layer('axes', true), PB.xs, PB.ys, { xTicks: 9, yTicks: 2, grid: false, yLabel: 'loss per student (capped at 5)' });
+  var barsG = PB.layer('bars');
+  var s1 = { w: 1, b: -4 };
+
+  function J1(w, b) {
+    var s = 0, worst = 0, acc = 0;
+    X1.forEach(function (x, i) {
+      var p = sig(w * x + b), pt = Y1[i] ? p : 1 - p, l = -Math.log(Math.max(pt, 1e-300));
+      s += l; if (l > worst) worst = l;
+      if (((w * x + b) >= 0 ? 1 : 0) === Y1[i]) acc++;
+    });
+    return { J: s / X1.length, worst: worst, acc: acc };
+  }
+  function fit1() {
+    var w = 0, b = 0;
+    for (var it = 0; it < 60; it++) {
+      var g0 = 0, g1 = 0, h00 = 0, h01 = 0, h11 = 0;
+      X1.forEach(function (x, i) { var h = sig(w * x + b), s = h * (1 - h); g0 += h - Y1[i]; g1 += (h - Y1[i]) * x; h00 += s; h01 += s * x; h11 += s * x * x; });
+      var det = h00 * h11 - h01 * h01;
+      b -= (h11 * g0 - h01 * g1) / det; w -= (-h01 * g0 + h00 * g1) / det;
+    }
+    return { w: w, b: b };
+  }
+  function draw1() {
+    var w = s1.w, b = s1.b;
+    curve1.setAttribute('d', V.fnPath(function (x) { return sig(w * x + b); }, P1.xs, P1.ys, 0, 9, 300));
+    V.clear(gapG); V.clear(barsG);
+    X1.forEach(function (x, i) {
+      var p = sig(w * x + b), pt = Y1[i] ? p : 1 - p, l = -Math.log(Math.max(pt, 1e-300));
+      V.svg('line', { x1: P1.xs(x), x2: P1.xs(x), y1: P1.ys(Y1[i]), y2: P1.ys(p), 'class': 'curve thin dotted s-muted' }, gapG);
+      var hgt = Math.min(l, 5);
+      V.svg('rect', { x: PB.xs(x) - 9, width: 18, y: PB.ys(hgt), height: Math.max(PB.ys(0) - PB.ys(hgt), 0.5), rx: 2, 'class': Y1[i] ? 'f-red' : 'f-blue', 'fill-opacity': 0.75 }, barsG);
+    });
+    var bx = Math.abs(w) > 1e-9 ? -b / w : NaN;
+    var vis = isFinite(bx) && bx >= 0 && bx <= 9;
+    bd1.style.display = vis ? '' : 'none';
+    if (vis) { V.attr(bd1, { x1: P1.xs(bx), x2: P1.xs(bx), y1: P1.y1, y2: P1.y0 }); V.attr(bdTxt, { x: P1.xs(bx), y: P1.y1 - 6 }); }
+    V.text(bdTxt, vis ? 'boundary' : '');
+    var r = J1(w, b);
+    V.text('#v1-bd', isFinite(bx) ? V.fmt(bx, 2) + ' h' : 'none');
+    V.text('#v1-J', V.fmt(r.J, 4));
+    V.text('#v1-acc', r.acc + ' / 10');
+    V.text('#v1-worst', V.fmt(r.worst, 2));
+    var el = V.$('#v1-verdict'), msg, cls = '';
+    if (Math.abs(w) < 1e-9) msg = 'w = 0: the curve is flat, so every student gets the same probability σ(b). The model ignores hours.';
+    else if (w < 0) { msg = 'w is negative: the model thinks more study means less passing. The loss is large.'; cls = 'bad'; }
+    else if (r.worst > 2) { msg = 'Someone gets a confident wrong prediction (bar above 2). That one student dominates the loss.'; cls = 'bad'; }
+    else if (r.J < 0.235) { msg = 'This is (close to) the lowest possible log-loss for this data.'; cls = 'good'; }
+    else msg = 'Higher w makes the S steeper (more confident). Changing b slides it; the boundary sits at x = −b/w.';
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  var w1 = V.bindSlider('#v1-w', { out: '#v1-w-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s1.w = v; draw1(); } });
+  var b1 = V.bindSlider('#v1-b', { out: '#v1-b-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s1.b = v; draw1(); } });
+  function set1(w, b) { s1.w = w; s1.b = b; w1.set(w, true); b1.set(b, true); V.text('#v1-w-out', V.fmt(w, 2)); V.text('#v1-b-out', V.fmt(b, 2)); draw1(); }
+  V.$('#v1-fit').addEventListener('click', function () { var f = fit1(); set1(f.w, f.b); });
+  var TRY1 = { flat: [0, 0], slide: [1, -2], back: [-1, 4.5], steep: [5, -20] };
+  V.$$('[data-try]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var k = btn.getAttribute('data-try');
+      if (k === 'fit') { var f = fit1(); set1(f.w, f.b); } else set1(TRY1[k][0], TRY1[k][1]);
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  set1(1, -4);
+
+  /* ================= VIZ 2: 2-D logistic regression trained by GD ================= */
+  var X2 = [[4, 1], [2, 1], [3, 0], [3, 2], [7, 3], [6, 2], [4, 2], [3, 1]], Y2 = [0, 0, 0, 0, 1, 1, 1, 1];
+  var svg2 = V.$('#v2-svg');
+  var W2 = 640, H2 = 380, M2 = { t: 16, r: 16, b: 40, l: 40 };
+  var iw2 = W2 - M2.l - M2.r, ih2 = H2 - M2.t - M2.b, xr2 = [0, 9], yspan2 = (xr2[1] - xr2[0]) * ih2 / iw2;
+  var P2 = V.plot(svg2, { w: W2, h: H2, m: M2, x: xr2, y: [-0.8, -0.8 + yspan2] });
+  var heat2 = P2.layer('heat');
+  V.axes(P2.layer('axes', true), P2.xs, P2.ys, { xTicks: 9, yTicks: 5, grid: false, xLabel: 'hours studied x₁', yLabel: 'practice sessions x₂' });
+  var lvl2 = P2.layer('lvl'), bd2 = V.svg('line', { 'class': 'curve s-accent' }, P2.layer('bd'));
+  var pts2 = P2.layer('pts');
+  X2.forEach(function (x, i) {
+    V.svg('circle', { cx: P2.xs(x[0]), cy: P2.ys(x[1]), r: 8, 'class': (Y2[i] ? 'f-red' : 'f-blue') + ' s-ink', 'stroke-width': 1 }, pts2);
+  });
+  V.svg('text', { x: P2.xs(3) - 12, y: P2.ys(1) + 22, 'class': 'ann', 'text-anchor': 'end', text: 'passed, but among the fails' }, pts2);
+  var NX = 45, NY = 28, cells2 = [];
+  for (var j = 0; j < NY; j++) for (var i = 0; i < NX; i++) {
+    cells2.push(V.svg('rect', { x: P2.x0 + i * P2.iw / NX, y: P2.y1 + j * P2.ih / NY, width: P2.iw / NX + 0.6, height: P2.ih / NY + 0.6 }, heat2));
+  }
+  var svgL2 = V.$('#v2-loss');
+  var PL2 = V.plot(svgL2, { w: 640, h: 150, m: { t: 14, r: 16, b: 38, l: 44 }, x: [0, 10], y: [0.35, 0.75] });
+  var lossAx2 = PL2.layer('axes', true), lossLine2 = V.svg('path', { 'class': 'curve s-accent' }, PL2.layer('line'));
+  var bestLine2 = V.svg('line', { 'class': 'leader' }, PL2.layer('best'));
+
+  var s2 = { th: [0, 0, 0], t: 0, hist: [], eta: 0.1, done: false };
+  var BEST2 = null;
+  function J2(th) {
+    var s = 0, acc = 0;
+    X2.forEach(function (x, i) {
+      var z = th[0] + th[1] * x[0] + th[2] * x[1], h = sig(z);
+      s += -(Y2[i] * Math.log(Math.max(h, 1e-300)) + (1 - Y2[i]) * Math.log(Math.max(1 - h, 1e-300)));
+      if ((z >= 0 ? 1 : 0) === Y2[i]) acc++;
+    });
+    return { J: s / X2.length, acc: acc };
+  }
+  function grad2(th) {
+    var g = [0, 0, 0];
+    X2.forEach(function (x, i) { var xx = [1, x[0], x[1]], e = sig(th[0] + th[1] * x[0] + th[2] * x[1]) - Y2[i]; for (var a = 0; a < 3; a++) g[a] += e * xx[a] / X2.length; });
+    return g;
+  }
+  function newton2() {
+    var th = [0, 0, 0];
+    for (var it = 0; it < 50; it++) {
+      var g = [0, 0, 0], H = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+      X2.forEach(function (x, i) {
+        var xx = [1, x[0], x[1]], h = sig(th[0] + th[1] * x[0] + th[2] * x[1]);
+        for (var a = 0; a < 3; a++) { g[a] += (h - Y2[i]) * xx[a]; for (var b = 0; b < 3; b++) H[a][b] += h * (1 - h) * xx[a] * xx[b]; }
+      });
+      var d = V.mat.solve(H, g); if (!d) break;
+      th = [th[0] - d[0], th[1] - d[1], th[2] - d[2]];
+    }
+    return th;
+  }
+  BEST2 = newton2();
+  var Jbest2 = J2(BEST2).J;
+
+  function draw2() {
+    var th = s2.th, ci = 0;
+    for (var j2 = 0; j2 < NY; j2++) for (var i2 = 0; i2 < NX; i2++) {
+      var x = P2.xs.invert(P2.x0 + (i2 + 0.5) * P2.iw / NX), y = P2.ys.invert(P2.y1 + (j2 + 0.5) * P2.ih / NY);
+      cells2[ci++].setAttribute('fill', heatColor(sig(th[0] + th[1] * x + th[2] * y)));
+    }
+    V.clear(lvl2);
+    [-Math.log(9), Math.log(9)].forEach(function (c) {
+      var e = lineEnds(P2, th[1], th[2], th[0] - c);
+      if (e) V.svg('line', { x1: e[0][0], y1: e[0][1], x2: e[1][0], y2: e[1][1], 'class': 'curve thin dashed s-muted' }, lvl2);
+    });
+    var e0 = lineEnds(P2, th[1], th[2], th[0]);
+    bd2.style.display = e0 ? '' : 'none';
+    if (e0) V.attr(bd2, { x1: e0[0][0], y1: e0[0][1], x2: e0[1][0], y2: e0[1][1] });
+    var r = J2(th);
+    V.text('#v2-t', s2.t);
+    V.text('#v2-th', V.fmt(th[0], 3) + ', ' + V.fmt(th[1], 3) + ', ' + V.fmt(th[2], 3));
+    V.text('#v2-J', V.fmt(r.J, 4));
+    V.text('#v2-acc', r.acc + ' / 8');
+    // loss chart
+    var n = Math.max(10, s2.hist.length - 1), top = Math.max(0.75, Math.max.apply(null, s2.hist) * 1.05);
+    PL2.xs = V.scale([0, n], [PL2.x0, PL2.x1]); PL2.ys = V.scale([0.35, top], [PL2.y0, PL2.y1]);
+    V.axes(lossAx2, PL2.xs, PL2.ys, { xTicks: 5, yTicks: 3, xLabel: 'step', yLabel: 'log-loss J' });
+    V.attr(bestLine2, { x1: PL2.x0, x2: PL2.x1, y1: PL2.ys(Jbest2), y2: PL2.ys(Jbest2) });
+    var stride = Math.max(1, Math.floor(s2.hist.length / 400)), pts = [];
+    for (var k = 0; k < s2.hist.length; k += stride) pts.push([PL2.xs(k), PL2.ys(s2.hist[k])]);
+    if (s2.hist.length > 1) pts.push([PL2.xs(s2.hist.length - 1), PL2.ys(s2.hist[s2.hist.length - 1])]);
+    lossLine2.setAttribute('d', pts.length > 1 ? V.path(pts) : '');
+    var el = V.$('#v2-verdict'), msg, cls = '';
+    var prev = s2.hist.length > 1 ? s2.hist[s2.hist.length - 2] : null;
+    if (prev !== null && r.J > prev + 1e-12) { msg = 'The loss went UP on that step: η is too big for this landscape, so the step overshot.'; cls = 'bad'; }
+    else if (r.J - Jbest2 < 1e-4) { msg = 'At the best line (J ≈ ' + V.fmt(Jbest2, 4) + ', the dotted level in the chart). 7 of 8 correct: the passer at (3, 1) cannot be separated.'; cls = 'good'; }
+    else if (s2.t === 0) msg = 'θ = 0: every score is 0, so every student gets p = 0.5 and J = ln 2 ≈ 0.6931.';
+    else msg = 'Each step moves θ against the gradient (1/8) Σ (h − y) x̃. The dotted level in the chart is the best possible loss.';
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  function step2(silent) {
+    var g = grad2(s2.th), J0 = s2.hist[s2.hist.length - 1];
+    s2.th = [s2.th[0] - s2.eta * g[0], s2.th[1] - s2.eta * g[1], s2.th[2] - s2.eta * g[2]];
+    s2.t += 1;
+    var Jn = J2(s2.th).J;
+    s2.hist.push(Jn);
+    if ((Math.abs(Jn - J0) < 1e-7 && Jn - Jbest2 < 1e-4) || s2.t >= 20000 || !isFinite(Jn)) s2.done = true;
+    if (!silent) draw2();
+    return !s2.done;
+  }
+  function reset2() { run2.stop(); s2.th = [0, 0, 0]; s2.t = 0; s2.hist = [J2(s2.th).J]; s2.done = false; draw2(); }
+  var run2 = V.ticker(function () {
+    for (var q = 0; q < 40; q++) if (!step2(true)) break;
+    draw2();
+    return !s2.done;
+  }, 0.03).onStop(function () { V.text('#v2-run', 'Run'); });
+  var eta2 = V.bindSlider('#v2-eta', { out: '#v2-eta-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s2.eta = v; } });
+  V.$('#v2-step').addEventListener('click', function () { run2.stop(); s2.done = false; step2(false); });
+  V.$('#v2-reset').addEventListener('click', reset2);
+  V.$('#v2-best').addEventListener('click', function () { run2.stop(); s2.th = BEST2.slice(); s2.hist.push(J2(s2.th).J); draw2(); });
+  V.$('#v2-run').addEventListener('click', function () {
+    if (run2.running()) { run2.stop(); return; }
+    s2.done = false;
+    if (V.reducedMotion()) { while (step2(true)) { /* to the end */ } draw2(); return; }
+    V.text('#v2-run', 'Pause');
+    run2.start();
+  });
+  var TRY2 = { one: 0.1, big: 0.5, run: 0.1, best: 0.1 };
+  V.$$('[data-try2]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var k = btn.getAttribute('data-try2');
+      eta2.set(TRY2[k], true); s2.eta = TRY2[k];
+      reset2();
+      if (k === 'best') { s2.th = BEST2.slice(); s2.hist.push(J2(s2.th).J); draw2(); }
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  s2.eta = eta2.get();
+  reset2();
+
+  /* ================= VIZ 3: GDA ================= */
+  var svg3 = V.$('#v3-svg');
+  var P3 = V.plot(svg3, { w: W2, h: H2, m: M2, x: xr2, y: [-0.8, -0.8 + yspan2] });
+  var heat3 = P3.layer('heat');
+  V.axes(P3.layer('axes', true), P3.xs, P3.ys, { xTicks: 9, yTicks: 5, grid: false, xLabel: 'hours studied x₁', yLabel: 'practice sessions x₂' });
+  var ellG = P3.layer('ell'), bdG3 = P3.layer('bd'), dataG3 = P3.layer('data');
+  X2.forEach(function (x, i) { V.svg('circle', { cx: P3.xs(x[0]), cy: P3.ys(x[1]), r: 4, 'class': Y2[i] ? 'f-red' : 'f-blue', 'fill-opacity': 0.55 }, dataG3); });
+  var star = V.svg('path', { 'class': 'f-accent s-ink', 'stroke-width': 1, d: (function () { var p = [], cx = P3.xs(5), cy = P3.ys(1); for (var k = 0; k < 10; k++) { var r = k % 2 ? 4.5 : 11, a = -Math.PI / 2 + k * Math.PI / 5; p.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]); } return V.path(p) + 'Z'; })() }, P3.layer('star', true));
+  var cells3 = [];
+  for (var j3 = 0; j3 < NY; j3++) for (var i3 = 0; i3 < NX; i3++) {
+    cells3.push(V.svg('rect', { x: P3.x0 + i3 * P3.iw / NX, y: P3.y1 + j3 * P3.ih / NY, width: P3.iw / NX + 0.6, height: P3.ih / NY + 0.6 }, heat3));
+  }
+  function mkHandle(cls, label) {
+    var g = V.svg('g', {}, P3.layer('handles', true));
+    V.svg('circle', { r: 16, 'class': 'ring' }, g);
+    V.svg('circle', { r: 8, 'class': cls + ' s-ink', 'stroke-width': 2 }, g);
+    return g;
+  }
+  var h0 = mkHandle('f-blue'), h1 = mkHandle('f-red');
+  var SH = [[1.5, 0.5], [0.5, 0.5]], S0 = [[0.5, 0], [0, 0.5]], S1 = [[2.5, 1], [1, 0.5]];
+  var s3 = { mu0: [3, 1], mu1: [5, 2], phi: 0.5, mode: 'shared' };
+
+  function quad(A, d) { return A[0][0] * d[0] * d[0] + 2 * A[0][1] * d[0] * d[1] + A[1][1] * d[1] * d[1]; }
+  function covs() { return s3.mode === 'shared' ? [SH, SH] : [S0, S1]; }
+  /** log-posterior odds a(x) = log[φ f1(x) / ((1−φ) f0(x))] */
+  function aOf(x, y) {
+    var C = covs(), A0 = V.mat.inv2(C[0]), A1 = V.mat.inv2(C[1]);
+    return -0.5 * quad(A1, [x - s3.mu1[0], y - s3.mu1[1]]) + 0.5 * quad(A0, [x - s3.mu0[0], y - s3.mu0[1]])
+      - 0.5 * Math.log(V.mat.det2(C[1])) + 0.5 * Math.log(V.mat.det2(C[0])) + Math.log(s3.phi / (1 - s3.phi));
+  }
+  function ellipse(mu, S, k, cls) {
+    var l11 = Math.sqrt(S[0][0]), l21 = S[1][0] / l11, l22 = Math.sqrt(S[1][1] - l21 * l21), pts = [];
+    for (var q = 0; q <= 72; q++) { var t = q / 72 * 2 * Math.PI, u = Math.cos(t) * k, v = Math.sin(t) * k; pts.push([P3.xs(mu[0] + l11 * u), P3.ys(mu[1] + l21 * u + l22 * v)]); }
+    V.svg('path', { d: V.path(pts) + 'Z', 'class': cls }, ellG);
+  }
+  function draw3() {
+    var C = covs(), ci = 0;
+    for (var j = 0; j < NY; j++) for (var i = 0; i < NX; i++) {
+      var x = P3.xs.invert(P3.x0 + (i + 0.5) * P3.iw / NX), y = P3.ys.invert(P3.y1 + (j + 0.5) * P3.ih / NY);
+      cells3[ci++].setAttribute('fill', heatColor(sig(aOf(x, y))));
+    }
+    V.clear(ellG);
+    [1, 2].forEach(function (k) {
+      ellipse(s3.mu0, C[0], k, 'curve thin s-blue' + (k === 2 ? ' dashed' : ''));
+      ellipse(s3.mu1, C[1], k, 'curve thin s-red' + (k === 2 ? ' dashed' : ''));
+    });
+    // boundary: for each x, solve a(x, y) = 0 as a quadratic in y
+    V.clear(bdG3);
+    var Y0 = P3.ys.domain[0], Yt = P3.ys.domain[1], br = [[], []], paths = [];
+    function flush(b) { if (br[b].length > 1) paths.push(br[b]); br[b] = []; }
+    for (var q = 0; q <= 300; q++) {
+      var x = xr2[0] + (xr2[1] - xr2[0]) * q / 300;
+      var g = aOf(x, 0), al = (aOf(x, 1) + aOf(x, -1)) / 2 - g, be = (aOf(x, 1) - aOf(x, -1)) / 2;
+      var roots = [];
+      if (Math.abs(al) < 1e-9) { if (Math.abs(be) > 1e-12) roots = [-g / be, NaN]; }
+      else { var disc = be * be - 4 * al * g; if (disc >= 0) { var sd = Math.sqrt(disc); roots = [(-be + sd) / (2 * al), (-be - sd) / (2 * al)]; } }
+      for (var b = 0; b < 2; b++) {
+        var r = roots[b];
+        if (r !== undefined && isFinite(r) && r > Y0 - 2 && r < Yt + 2) br[b].push([P3.xs(x), P3.ys(r)]); else flush(b);
+      }
+    }
+    flush(0); flush(1);
+    paths.forEach(function (p) { V.svg('path', { d: V.path(p), 'class': 'curve s-ink' }, bdG3); });
+    h0.setAttribute('transform', 'translate(' + P3.xs(s3.mu0[0]) + ',' + P3.ys(s3.mu0[1]) + ')');
+    h1.setAttribute('transform', 'translate(' + P3.xs(s3.mu1[0]) + ',' + P3.ys(s3.mu1[1]) + ')');
+    var pStar = sig(aOf(5, 1));
+    V.text('#v3-p', V.fmt(pStar, 2) + (pStar >= 0.5 ? ' pass' : ' fail'));
+    V.text('#v3-mu', '(' + V.fmt(s3.mu0[0], 1) + ', ' + V.fmt(s3.mu0[1], 1) + ') / (' + V.fmt(s3.mu1[0], 1) + ', ' + V.fmt(s3.mu1[1], 1) + ')');
+    var el = V.$('#v3-verdict'), msg;
+    if (s3.mode === 'shared') {
+      var A = V.mat.inv2(SH), dmu = [s3.mu1[0] - s3.mu0[0], s3.mu1[1] - s3.mu0[1]];
+      var th = V.mat.mulVec(A, dmu);
+      var th0 = -0.5 * quad(A, s3.mu1) + 0.5 * quad(A, s3.mu0) + Math.log(s3.phi / (1 - s3.phi));
+      V.text('#v3-bd', V.fmt(th[0], 2) + 'x₁ + ' + V.fmt(th[1], 2) + 'x₂ = ' + V.fmt(-th0, 3));
+      msg = 'Shared shape: the curved parts cancel, so the boundary is a straight line with direction θ = Σ⁻¹(μ₁ − μ₀) = (' + V.fmt(th[0], 2) + ', ' + V.fmt(th[1], 2) + ').';
+    } else {
+      V.text('#v3-bd', 'curved (quadratic)');
+      msg = 'Separate shapes: the curved x-terms no longer cancel, so the boundary bends. Points far along the pass cloud\'s thin direction look "unusual" even if they are close.';
+    }
+    el.className = 'verdict';
+    V.text(el, msg);
+  }
+  function dragMu(h, key, label) {
+    V.drag(h, {
+      svg: svg3, label: label, keyStep: 6,
+      getPos: function () { return { x: P3.xs(s3[key][0]), y: P3.ys(s3[key][1]) }; },
+      onMove: function (p) {
+        s3[key] = [V.clamp(Math.round(P3.xs.invert(p.x) * 10) / 10, 0.3, 8.7), V.clamp(Math.round(P3.ys.invert(p.y) * 10) / 10, -0.5, 4.2)];
+        draw3();
+      }
+    });
+  }
+  dragMu(h0, 'mu0', 'Centre of the fail cloud. Drag, or use arrow keys.');
+  dragMu(h1, 'mu1', 'Centre of the pass cloud. Drag, or use arrow keys.');
+  var phi3 = V.bindSlider('#v3-phi', { out: '#v3-phi-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s3.phi = v; draw3(); } });
+  var mode3 = V.bindRadios('v3-mode', function (v) { s3.mode = v; draw3(); });
+  function set3(mode, phi, mu1) { s3.mu0 = [3, 1]; s3.mu1 = mu1 || [5, 2]; s3.mode = mode; s3.phi = phi; mode3.set(mode, true); phi3.set(phi, true); draw3(); }
+  V.$('#v3-reset').addEventListener('click', function () { set3('shared', 0.5); });
+  var TRY3 = { fit: ['shared', 0.5], rare: ['shared', 0.2], qda: ['separate', 0.5], tilt: ['shared', 0.5, [5, 3.5]] };
+  V.$$('[data-try3]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var p = TRY3[btn.getAttribute('data-try3')];
+      set3(p[0], p[1], p[2]);
+      V.$('#viz3').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  set3('shared', 0.5);
+
+  V.onTheme(function () { draw2(); draw3(); });
+})();
+/* ================= GO DEEPER: worked-example stepper and mistake picture ================= */
+(function () {
+  'use strict';
+  var sig = function (z) { return 1 / (1 + Math.exp(-z)); };
+
+  /* ---- Example 1: one gradient step on three examples ---- */
+  var DX = [1, 2, 3], DY = [0, 1, 1], ETA = 1;
+  var th0 = [-1, 0.5];
+  var h0 = DX.map(function (x) { return sig(th0[0] + th0[1] * x); });
+  var err = h0.map(function (h, i) { return h - DY[i]; });
+  var grad = [V.mean(err), V.mean(err.map(function (e, i) { return e * DX[i]; }))];
+  var th1 = [th0[0] - ETA * grad[0], th0[1] - ETA * grad[1]];
+  function loss(th) {
+    return V.mean(DX.map(function (x, i) { var h = sig(th[0] + th[1] * x); return DY[i] ? -Math.log(h) : -Math.log(1 - h); }));
+  }
+  var svg = V.$('#ws1-svg');
+  var P = V.plot(svg, { w: 320, h: 230, m: { t: 18, r: 12, b: 34, l: 36 }, x: [0, 4], y: [-0.05, 1.05] });
+  V.axes(P.layer('axes', true), P.xs, P.ys, { xTicks: 4, yTicks: 2, xLabel: 'x', yLabel: 'P(y = 1)' });
+  var ghost = V.svg('path', { 'class': 'curve thin dashed s-muted' }, P.layer('ghost'));
+  var curve = V.svg('path', { 'class': 'curve s-blue' }, P.layer('curve'));
+  var bound = V.svg('line', { 'class': 'curve thin dashed s-violet' }, P.layer('bound'));
+  var bars = P.layer('bars');
+  var dots = P.layer('dots');
+  DX.forEach(function (x, i) { V.svg('circle', { cx: P.xs(x), cy: P.ys(DY[i]), r: 5, 'class': DY[i] ? 'f-red' : 'f-blue' }, dots); });
+  var hdots = P.layer('hdots');
+  // per step: which θ, show probability dots, show error bars, show the old curve
+  var STATE = [
+    { th: th0, h: false, bars: false, ghost: false },
+    { th: th0, h: true, bars: false, ghost: false },
+    { th: th0, h: true, bars: false, ghost: false },
+    { th: th0, h: true, bars: false, ghost: false },
+    { th: th0, h: true, bars: true, ghost: false },
+    { th: th0, h: true, bars: true, ghost: false },
+    { th: th1, h: false, bars: false, ghost: true },
+    { th: th1, h: true, bars: true, ghost: true }
+  ];
+  function curvePath(th) { return V.fnPath(function (x) { return sig(th[0] + th[1] * x); }, P.xs, P.ys, 0, 4, 160); }
+  function draw(i) {
+    var st = STATE[i], th = st.th;
+    V.attr(curve, { d: curvePath(th) });
+    if (st.ghost) V.attr(ghost, { d: curvePath(th0), visibility: null }); else V.attr(ghost, { visibility: 'hidden' });
+    var xb = -th[0] / th[1];
+    V.attr(bound, { x1: P.xs(xb), x2: P.xs(xb), y1: P.ys(0), y2: P.ys(1) });
+    V.clear(bars); V.clear(hdots);
+    DX.forEach(function (x, k) {
+      var h = sig(th[0] + th[1] * x);
+      if (st.bars) V.svg('line', { x1: P.xs(x), x2: P.xs(x), y1: P.ys(h), y2: P.ys(DY[k]), 'class': 'curve thin s-red' }, bars);
+      if (st.h) V.svg('circle', { cx: P.xs(x), cy: P.ys(h), r: 4, 'class': 'f-accent' }, hdots);
+    });
+    V.text('#ws1-cap', 'θ = (' + V.fmt(th[0], 4) + ', ' + V.fmt(th[1], 4) + '), 50% point x = ' + V.fmt(xb, 3) + ', loss = ' + V.fmt(loss(th), 4));
+  }
+  V.stepper('#ws1', { onStep: draw });
+
+  /* ---- Mistake picture 1: equal score steps, unequal probability steps ---- */
+  var m = V.$('#mk1-svg');
+  V.attr(m, { viewBox: '0 0 420 170' });
+  var xs = V.scale([-5, 5], [30, 400]), ys = V.scale([0, 1], [150, 14]);
+  V.svg('line', { 'class': 'ax', x1: 30, x2: 400, y1: 150, y2: 150 }, m);
+  V.svg('path', { 'class': 'curve s-blue', d: V.fnPath(sig, xs, ys, -5, 5, 160) }, m);
+  [[0, 1], [3, 4]].forEach(function (p) {
+    var a = sig(p[0]), b = sig(p[1]);
+    V.svg('line', { x1: xs(p[0]), x2: xs(p[1]), y1: ys(a), y2: ys(a), 'class': 'curve thin dashed s-muted' }, m);
+    V.svg('line', { x1: xs(p[1]), x2: xs(p[1]), y1: ys(a), y2: ys(b), 'class': 'curve s-accent' }, m);
+    V.svg('text', { x: xs(p[1]) + 6, y: (ys(a) + ys(b)) / 2 + 14, 'class': 'lbl-sm', text: '+' + V.fmt(b - a, 3) }, m);
+    V.svg('text', { x: (xs(p[0]) + xs(p[1])) / 2, y: 166, 'text-anchor': 'middle', 'class': 'tick', text: p[0] + ' → ' + p[1] }, m);
+  });
+  V.svg('text', { x: 34, y: 24, 'class': 'lbl-muted', text: 'σ(z)' }, m);
+})();
+</script>
+</body>
+</html>

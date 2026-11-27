@@ -1,0 +1,594 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OOP and class diagrams · System design</title>
+<meta name="description" content="OOP pillars, composition over inheritance with a worked refactor, and how to read and draw UML class diagrams, with each relationship mapped to Python.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">OOP and class diagrams</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · LLD foundations 2 of 7</p>
+  <h1>OOP and class diagrams</h1>
+  <p class="big-idea">Inheritance shares <em>what a thing is</em>; composition shares <em>what a thing has or uses</em>. Most things that change are behaviours, so most designs should compose.</p>
+  <div class="hero-meta"><span>Concept question, ≈ 15 min</span><span>Level: mid to senior</span><span>Uses: <a href="solid.html">SOLID</a>, <a href="lld-playbook.html">LLD playbook</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">What's the difference between inheritance and composition, and why do people say "prefer composition"? Draw me a class diagram and tell me what each arrow means.</p>
+    <p class="sd-q-meta">The first ten minutes of most LLD rounds test this without saying so: every arrow you draw is a claim about lifetime and coupling.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you know the <strong>four OOP pillars</strong> as tools with a purpose, not as vocabulary?</li>
+      <li>Can you show <strong>why deep inheritance breaks</strong> (class explosion, fragile base class) and fix it with composition?</li>
+      <li>Can you <strong>read and draw UML</strong> correctly: composition vs aggregation vs association, multiplicities, and the code each one becomes?</li>
+    </ul>
+  </div>
+</section>
+
+<nav class="timebar sticky" aria-label="Talk time per part, about 15 minutes">
+  <span class="sd-label"><span>Talk time</span><span>≈ 15 min</span></span>
+  <ol>
+    <li style="--m:2"><a href="#p-answer"><span class="tb-n">1</span><span class="tb-name">The answer</span><span class="tb-min">≈2</span></a></li>
+    <li style="--m:7"><a href="#p-how"><span class="tb-n">2</span><span class="tb-name">How it works</span><span class="tb-min">≈7</span></a></li>
+    <li style="--m:2"><a href="#p-use"><span class="tb-n">3</span><span class="tb-name">In a design</span><span class="tb-min">≈2</span></a></li>
+    <li style="--m:2"><a href="#p-compare"><span class="tb-n">4</span><span class="tb-name">Compare</span><span class="tb-min">≈2</span></a></li>
+    <li style="--m:2"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">In code</span><span class="tb-min">≈2</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. THE ANSWER ===================== -->
+<section class="phase" id="p-answer" aria-labelledby="h-answer">
+  <div class="phase-head"><span class="phase-tag">1 · The answer</span><h2 id="h-answer">Pillars, then composition over inheritance</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Let me start with the four pillars, each as the problem it solves:</p>
+      <ul class="req">
+        <li><b>1</b> <strong>Encapsulation</strong>: an object guards its own invariants. Nobody outside can put an <code>Order</code> into a state it would refuse, like adding a line after payment.</li>
+        <li><b>2</b> <strong>Abstraction</strong>: callers see what an object does, not how. <code>PaymentGateway.charge()</code> hides the vendor SDK.</li>
+        <li><b>3</b> <strong>Inheritance</strong>: a subtype reuses and specialises a parent. It's the tightest coupling in OOP: the child sees the parent's internals.</li>
+        <li><b>4</b> <strong>Polymorphism</strong>: one call, many implementations, chosen at runtime. This is what lets me add a class instead of an <code>if</code>.</li>
+      </ul>
+      <p>Composition means an object <strong>holds</strong> other objects and delegates to them. Inheritance fixes behaviour at class-definition time; composition lets me pick and swap it at runtime.</p>
+      <ul class="script">
+        <li>I prefer composition because the things that change are usually behaviours, and behaviours vary independently. With inheritance, two independent choices multiply into subclasses; with composition, they're two fields.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>"Each pillar as the problem it solves" separates you from someone who memorised a list.</li>
+        <li><b>Seniority signal</b>Saying polymorphism, not inheritance, is the valuable pillar. You can have polymorphism through interfaces with no shared code at all.</li>
+        <li><b>Common mistake</b>"Inheritance is for code reuse." Reuse is better done by composing a helper; inheritance is for substitutability.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. HOW IT WORKS ===================== -->
+<section class="phase" id="p-how" aria-labelledby="h-how">
+  <div class="phase-head"><span class="phase-tag">2 · How it works</span><h2 id="h-how">Reading the arrows, then the refactor</h2><span class="phase-time">≈ 7 min</span></div>
+  <div class="beat full">
+    <div class="say">
+      <h3>The six relationships, and the code each becomes</h3>
+      <p>Every arrow on a class diagram is a claim about two things: <strong>who knows about whom</strong> (the arrow's direction) and <strong>who controls whose lifetime</strong> (the diamond). Here are the six I use, with the line of Python each one turns into.</p>
+    </div>
+  </div>
+
+  <div class="callout term" role="note">
+    <p><strong>The arrows I draw on a whiteboard.</strong> △ solid: <em>extends</em> (PremiumCustomer → Customer). △ dashed: <em>implements</em> (CardPayment ⇢ Payment). ◆: <em>owns</em>, the part dies with it (Order ◆— OrderLine). →: <em>holds or uses</em>, a field (Booking → Room). ⇢: <em>depends on</em>, a parameter or "creates" (Logger ⇢ LogRecord). ◇ hollow diamond: only when shared ownership is the point (Logger ◇— Appender).</p>
+  </div>
+
+  <figure class="sd-fig" id="notation" aria-labelledby="notation-title">
+    <p class="sd-fig-title" id="notation-title">UML class relationships, strongest coupling first</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="UML notation sheet, scrollable">
+      <svg class="sd-diagram" id="notation-svg" viewBox="0 0 880 400" role="img" aria-label="Six UML relationships. Inheritance: PremiumCustomer to Customer, solid line with hollow triangle. Realization: CardPayment to the Payment interface, dashed line with hollow triangle. Composition: Order owns OrderLine, filled diamond at Order, one to many. Aggregation: SalesTeam holds Customers, hollow diamond at SalesTeam. Association: Order refers to Customer, solid line with open arrow. Dependency: Order uses Payment as a parameter, dashed line with open arrow."></svg>
+    </div>
+    <figcaption>Diamonds sit on the owner's end. Triangles point at the parent. Open arrows point at the thing being used.</figcaption>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>The two people most often mix up are <strong>composition</strong> and <strong>aggregation</strong>. My test: if I delete the <code>Order</code>, do its lines die with it? Yes, so that's composition, and the <code>Order</code> creates them itself. If I delete a <code>SalesTeam</code>, the customers still exist, so that's aggregation: the team holds references to objects it was given.</p>
+      <p>And <strong>association versus dependency</strong>: if it's stored in a field, it's an association. If it's only a parameter or a local variable, it's a dependency, which is weaker and easier to change.</p>
+      <p class="stage">I write multiplicities on the ends: 1, 0..1, *, 1..*.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>"Delete the owner: does the part die?" is a test you can apply live to any pair of boxes.</li>
+        <li><b>Draw now</b>The arrow set every LLD page here uses: triangle (solid = extends, dashed = implements), filled diamond (owns), plain arrow (holds or uses), dashed arrow (depends on: a parameter or a "creates"). Draw the hollow diamond only when shared ownership matters, for example one appender shared by several loggers.</li>
+        <li><b>Common mistake</b>Diamonds at the wrong end, or arrows pointing from parent to child.</li>
+      </ul>
+    </aside>
+  </div>
+
+  <div class="beat">
+    <div class="say">
+      <h3>Why inheritance explodes, and the fix</h3>
+      <p>Here's a notifier that started with inheritance. Two channels, e-mail and SMS. Then someone needs retries, so <code>RetryingEmailNotifier</code>. Then logging. Each new behaviour multiplies with each channel: 2 channels × retry or not × logging or not is <strong>8 classes</strong>, and a third channel makes it 12.</p>
+      <p>The second problem is the <strong>fragile base class</strong>: a change in <code>NotifierBase</code> ripples into every subclass, because inheritance exposes internals. And I can't change a notifier's channel at runtime, since the class is fixed at construction.</p>
+      <p>The fix is to find the independent axes of change, here "how to deliver" and "how to retry", and give each its own object. The notifier <strong>has a</strong> channel and <strong>has a</strong> retry policy. Two axes are two fields, and the count of classes is additive, not multiplicative.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 3 min</span></p>
+      <ul>
+        <li><b>Why say this</b>The multiplication (2 × 2 × 2 = 8) makes the argument for you in one line.</li>
+        <li><b>Draw now</b>Step 1 quickly, then cross it out and draw step 2. The contrast is the point.</li>
+        <li><b>Seniority signal</b>Naming "fragile base class" and "axes of change".</li>
+      </ul>
+    </aside>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="compose" aria-labelledby="compose-title">
+    <p class="sd-fig-title" id="compose-title">The same notifier: inheritance tree vs composition</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Inheritance versus composition diagram, scrollable">
+      <svg class="sd-diagram" id="compose-svg" viewBox="0 0 880 380" role="img" aria-label="Step 1: an inheritance tree with NotifierBase, EmailNotifier and SmsNotifier, and subclasses RetryingEmail, LoggedEmail, RetryingSms and LoggedSms, with more combinations still to come. Step 2: composition. A Notifier holds a Channel interface and composes a RetryPolicy; EmailChannel and SmsChannel implement Channel. Step 3: adding push notifications is one new class, PushChannel, implementing Channel.">
+        <g id="cmp-inherit" data-only="1"></g>
+        <g id="cmp-compose" data-only="2,3"></g>
+        <g id="cmp-push" data-only="3"></g>
+      </svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Inheritance: combinations multiply"><b>Inheritance.</b> Every combination of channel and extra behaviour is its own subclass. Two channels and two extras already need 8 classes; behaviour is fixed when the object is created.</li>
+      <li data-title="Composition: one field per axis"><b>Composition.</b> Notifier holds a Channel (passed in, so swappable) and owns a RetryPolicy. Channels implement one small interface.</li>
+      <li data-title="A new channel is one class"><b>Extension.</b> Push notifications: one new class implementing Channel. Nothing else changes, and it works with every retry policy for free.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>△ inherits / implements</li><li>◆ composition</li><li>◇ aggregation</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>composition.py · runnable: <code>python3 composition.py</code></figcaption>
+        <pre><code>"""Composition over inheritance: the same notifier, built both ways.
+
+Run:  python3 composition.py
+"""
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+
+
+# ---------- BEFORE: one subclass per combination of "how" x "extra behaviour" ----------
+class NotifierBase:
+    def __init__(self) -&gt; None:
+        self.sent: list[str] = []
+
+    def send(self, to: str, text: str) -&gt; None:
+        raise NotImplementedError
+
+
+class EmailNotifier(NotifierBase):
+    def send(self, to: str, text: str) -&gt; None:
+        self.sent.append(f"email:{to}:{text}")
+
+
+class SmsNotifier(NotifierBase):
+    def send(self, to: str, text: str) -&gt; None:
+        self.sent.append(f"sms:{to}:{text[:160]}")
+
+
+class RetryingEmailNotifier(EmailNotifier):     # and RetryingSms, LoggedEmail,
+    def send(self, to: str, text: str) -&gt; None:  # LoggedRetryingSms... 2 x 2 x 2 = 8 classes
+        for _ in range(3):
+            try:
+                return super().send(to, text)
+            except ConnectionError:
+                continue
+
+
+# ---------- AFTER: each axis of change is its own small object ----------
+class Channel(ABC):
+    @abstractmethod
+    def deliver(self, to: str, text: str) -&gt; None: ...
+
+
+class EmailChannel(Channel):
+    def __init__(self) -&gt; None:
+        self.outbox: list[str] = []
+
+    def deliver(self, to: str, text: str) -&gt; None:
+        self.outbox.append(f"email:{to}:{text}")
+
+
+class FlakySmsChannel(Channel):
+    """Fails the first `failures` calls, to show retry working."""
+
+    def __init__(self, failures: int = 0) -&gt; None:
+        self.failures, self.outbox = failures, []
+
+    def deliver(self, to: str, text: str) -&gt; None:
+        if self.failures &gt; 0:
+            self.failures -= 1
+            raise ConnectionError("gateway timeout")
+        self.outbox.append(f"sms:{to}:{text[:160]}")
+
+
+@dataclass(frozen=True)
+class RetryPolicy:
+    attempts: int = 1
+
+    def run(self, fn) -&gt; int:
+        for n in range(1, self.attempts + 1):
+            try:
+                fn()
+                return n
+            except ConnectionError:
+                if n == self.attempts:
+                    raise
+        raise AssertionError("unreachable")
+
+
+@dataclass
+class Notifier:
+    channel: Channel                                     # has-a: swap at runtime
+    retry: RetryPolicy = field(default_factory=RetryPolicy)
+    audit: list[str] = field(default_factory=list)
+
+    def send(self, to: str, text: str) -&gt; None:
+        tries = self.retry.run(lambda: self.channel.deliver(to, text))
+        self.audit.append(f"{to} ok after {tries}")
+
+
+if __name__ == "__main__":
+    old = RetryingEmailNotifier()
+    old.send("a@shop.example", "hi")
+    assert old.sent == ["email:a@shop.example:hi"]
+
+    sms = FlakySmsChannel(failures=2)
+    n = Notifier(sms, RetryPolicy(attempts=3))
+    n.send("+10000000000", "Your OTP is 4821")
+    assert sms.outbox == ["sms:+10000000000:Your OTP is 4821"]
+    assert n.audit == ["+10000000000 ok after 3"]
+
+    n.channel = EmailChannel()                           # behaviour changed without a new class
+    n.send("b@shop.example", "receipt")
+    assert n.audit[-1] == "b@shop.example ok after 1"
+    print("composition: all checks passed")</code></pre>
+      </figure>
+      <p>Look at the last three lines of the demo: I change the notifier's channel at runtime, with no new class. That can't be done with the inheritance version.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Runnable proof beats a whiteboard argument.</li>
+        <li><b>Also mention</b>This is the Strategy pattern (channel) and, if retry wraps the channel instead, the Decorator pattern.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. WHEN I'D USE IT ===================== -->
+<section class="phase" id="p-use" aria-labelledby="h-use">
+  <div class="phase-head"><span class="phase-tag">3 · When I'd use it in a design</span><h2 id="h-use">When I inherit, and how I draw the diagram</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I still use inheritance, in four cases:</p>
+      <ul>
+        <li><strong>Implementing an interface</strong>, an ABC with no state. That's realization, the safe kind.</li>
+        <li><strong>A true is-a with a shared invariant</strong>, where every subclass passes the Liskov test. Exception hierarchies are the cleanest example: <code>NoRoomAvailable(BookingError)</code>.</li>
+        <li><strong>Template Method</strong>: the parent fixes the order of steps and children fill in a few.</li>
+        <li><strong>Framework hooks</strong>: subclassing <code>threading.Thread</code> or a test case, because the framework calls me.</li>
+      </ul>
+      <div class="callout term" role="note">
+        <p><strong>Data, behaviour or type?</strong> When I'm tempted to inherit, I ask: <span class="hl">is the difference data, behaviour, or type?</span> Data, like a vehicle's size, is a field or an enum. Behaviour, like a pricing rule, is a composed strategy. Only a real type difference with the same contract gets a subclass. Parking lot: Car, Bike and Truck differ only in size, so <code>Vehicle(plate, type: VehicleType)</code>, no subclasses.</p>
+      </div>
+      <p>When I draw the diagram, I go in this order: entities with their key fields, then relationships with multiplicities, then the interfaces at the points of variation, then public methods only. I stop at 8 to 10 boxes.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>"Data, behaviour or type?" stops the classic parking-lot mistake: Car, Bike and Truck subclasses that differ only in a size field.</li>
+        <li><b>Seniority signal</b>Knowing that Python mixins are inheritance used for composition-like reuse. Only if asked in a Python-specific round: the MRO (C3 linearisation) decides which <code>super()</code> runs.</li>
+        <li><b>Common mistake</b>Getters and setters for every field in the diagram.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. COMPARE ===================== -->
+<section class="phase" id="p-compare" aria-labelledby="h-compare">
+  <div class="phase-head"><span class="phase-tag">4 · Compare</span><h2 id="h-compare">Inheritance vs composition, and the arrows</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>Inheritance vs composition</caption>
+      <thead><tr><th scope="col">Question</th><th scope="col">Inheritance</th><th scope="col">Composition</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Relationship</th><td>is-a</td><td>has-a / uses-a</td></tr>
+        <tr><th scope="row">When behaviour is chosen</th><td><span class="mark meh">Class definition</span>, fixed</td><td><span class="mark good">Runtime</span>, swappable</td></tr>
+        <tr><th scope="row">Coupling</th><td><span class="mark bad">Tight</span>: child sees parent internals</td><td><span class="mark good">Loose</span>: only the public interface</td></tr>
+        <tr><th scope="row">Two independent variations</th><td><span class="mark bad">Multiply</span> (m × n classes)</td><td><span class="mark good">Add</span> (m + n classes)</td></tr>
+        <tr><th scope="row">Testing</th><td>Must build the whole parent</td><td>Pass a fake part</td></tr>
+        <tr><th scope="row">Good for</th><td>Interfaces, exception trees, Template Method, framework hooks</td><td>Strategies, policies, channels, decorators: most things that vary</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="table-wrap">
+    <table class="sd-compare">
+      <caption>The six UML relationships</caption>
+      <thead><tr><th scope="col">Relationship</th><th scope="col">Notation</th><th scope="col">Lifetime</th><th scope="col">Python</th><th scope="col">Example</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Inheritance</th><td>Solid line, hollow triangle at parent</td><td>Same object</td><td><code>class B(A)</code></td><td>PremiumCustomer → Customer</td></tr>
+        <tr><th scope="row">Realization</th><td>Dashed line, hollow triangle</td><td>Same object</td><td><code>class B(SomeABC)</code></td><td>CardPayment → Payment</td></tr>
+        <tr class="pick"><th scope="row">Composition</th><td>Filled diamond at owner</td><td>Part dies with owner</td><td>Owner creates part in <code>__init__</code></td><td>Order ◆ OrderLine</td></tr>
+        <tr><th scope="row">Aggregation</th><td>Hollow diamond at owner</td><td>Part outlives owner</td><td>Part passed in, kept in a field</td><td>SalesTeam ◇ Customer</td></tr>
+        <tr><th scope="row">Association</th><td>Solid line, open arrow</td><td>Independent</td><td>Reference stored in a field</td><td>Order → Customer</td></tr>
+        <tr><th scope="row">Dependency</th><td>Dashed line, open arrow</td><td>Only during a call</td><td>Parameter or local variable</td><td>Order ⇢ Payment</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="beat">
+    <div class="say">
+      <p>If I had to keep one row, it's "two independent variations": multiply versus add is the whole argument for composition in one line.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul><li><b>Why say this</b>Tables are for the interviewer to read; your spoken line should pick the one row that matters.</li><li><b>Common mistake</b>Reading the whole table aloud.</li></ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. IN CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · In code</span><h2 id="h-code">From the diagram to Python</h2><span class="phase-time">≈ 2 min</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Here is the notation sheet as one runnable program. Each relationship is commented where it appears, and the four pillars are visible: <code>Order</code> encapsulates its lines and refuses changes after payment; <code>Payment</code> abstracts the provider; <code>PremiumCustomer</code> inherits; and <code>discount_rate()</code> is polymorphic.</p>
+      <figure class="sd-code" data-lang="python" data-collapse="50">
+        <figcaption>uml_to_code.py · runnable: <code>python3 uml_to_code.py</code></figcaption>
+        <pre><code>"""Each UML relationship, as the Python it turns into.
+
+Run:  python3 uml_to_code.py
+"""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from datetime import datetime
+from decimal import Decimal
+from enum import Enum
+
+
+class OrderStatus(Enum):                    # «enumeration»
+    OPEN = "open"
+    PAID = "paid"
+
+
+@dataclass
+class Customer:                             # plain class
+    customer_id: int
+    name: str
+
+    def discount_rate(self) -&gt; Decimal:
+        return Decimal("0")
+
+
+class PremiumCustomer(Customer):            # inheritance: hollow triangle, is-a
+    def discount_rate(self) -&gt; Decimal:     # polymorphism: same call, different result
+        return Decimal("0.05")
+
+
+@dataclass(frozen=True)
+class OrderLine:                            # part in a composition
+    sku: str
+    qty: int
+    unit_price: Decimal
+
+    def amount(self) -&gt; Decimal:
+        return self.unit_price * self.qty
+
+
+class Payment(ABC):                         # «interface»
+    @abstractmethod
+    def pay(self, amount: Decimal) -&gt; str: ...
+
+
+class CardPayment(Payment):                 # realization: dashed line, hollow triangle
+    def __init__(self, last4: str) -&gt; None:
+        self._last4 = last4                 # encapsulation: not part of the interface
+
+    def pay(self, amount: Decimal) -&gt; str:
+        return f"charged {amount} to card *{self._last4}"
+
+
+class Order:
+    def __init__(self, order_id: int, customer: Customer) -&gt; None:
+        self.order_id = order_id
+        self.customer = customer            # association: refers to, does not own
+        self._lines: list[OrderLine] = []   # composition: created and owned here
+        self.status = OrderStatus.OPEN
+
+    def add_line(self, sku: str, qty: int, unit_price: Decimal) -&gt; None:
+        if self.status is not OrderStatus.OPEN:
+            raise ValueError("order is closed")       # invariant guarded by the owner
+        if qty &lt;= 0:
+            raise ValueError("qty must be positive")
+        self._lines.append(OrderLine(sku, qty, unit_price))
+
+    def total(self) -&gt; Decimal:
+        gross = sum((ln.amount() for ln in self._lines), Decimal("0"))
+        return (gross * (1 - self.customer.discount_rate())).quantize(Decimal("0.01"))
+
+    def checkout(self, payment: Payment, now: datetime) -&gt; str:  # dependency: used, not kept
+        receipt = payment.pay(self.total())
+        self.status = OrderStatus.PAID
+        return f"{now:%Y-%m-%d} {receipt}"
+
+
+@dataclass
+class SalesTeam:                            # aggregation: holds customers it did not create
+    name: str
+    accounts: list[Customer] = field(default_factory=list)
+
+
+if __name__ == "__main__":
+    vip = PremiumCustomer(7, "asha")
+    team = SalesTeam("enterprise", [vip])
+    order = Order(1, vip)
+    order.add_line("KB-01", 2, Decimal("50"))
+    order.add_line("MS-02", 1, Decimal("20"))
+    assert order.total() == Decimal("114.00")              # 120 less 5%
+    out = order.checkout(CardPayment("4242"), datetime(2026, 1, 5))
+    assert out == "2026-01-05 charged 114.00 to card *4242"
+    try:
+        order.add_line("X", 1, Decimal("1"))
+    except ValueError:
+        pass
+    del order                                  # the lines go with the order...
+    assert team.accounts[0].name == "asha"     # ...the customer lives on
+    print("uml_to_code: all checks passed")</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">≈ 2 min</span></p>
+      <ul>
+        <li><b>Why say this</b>Interviewers check that your code matches your diagram. A composition arrow means the owner creates the part.</li>
+        <li><b>Seniority signal</b>Python's encapsulation is by convention: a leading underscore marks internals by convention (nothing enforces it), <code>__name</code> mangles to avoid clashes in subclasses, <code>@property</code> exposes read-only views. Say so instead of pretending it's Java.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>Abstract class or interface?</summary><div class="ans"><p>An interface is a pure contract with no state, and a class can implement many. An abstract class can share state and code, but a class has one parent in Java. In Python both are <code>abc.ABC</code>; I keep "interfaces" free of state and use an abstract class only for Template Method.</p></div></details>
+    <details><summary>How does Python handle multiple inheritance? (Python-specific rounds only)</summary><div class="ans"><p>With the C3 method resolution order: <code>Class.__mro__</code> is one linear order, and every <code>super()</code> call moves to the next class in it. That makes cooperative mixins work, like <code>class Repo(LoggingMixin, BaseRepo)</code>. I keep mixins stateless and small; otherwise I compose.</p></div></details>
+    <details><summary>What's the fragile base class problem?</summary><div class="ans"><p>A subclass depends on how its parent works internally, not just on its contract. A change in the parent, such as one method now calling another overridable method, silently breaks subclasses. Composition avoids it because the wrapper only sees the public interface.</p></div></details>
+    <details><summary>Is encapsulation possible in Python without private fields?</summary><div class="ans"><p>Yes, by convention and design. A leading underscore marks internals, <code>@property</code> gives read-only access, frozen dataclasses make value objects immutable, and methods guard invariants. Double underscore triggers name mangling, which prevents accidental clashes in subclasses but isn't security.</p></div></details>
+    <details><summary>Is a "has-a" always composition?</summary><div class="ans"><p>No. "Has-a" with ownership is composition: the order creates and owns its lines. "Has-a" without ownership is aggregation or plain association: a team holds customers that exist anyway. The deciding question is lifetime: who creates it and who can delete it.</p></div></details>
+    <details><summary>How much detail goes on an interview class diagram?</summary><div class="ans"><p>Entities, key fields with types, public methods, the relationships with multiplicities, and interfaces at the points of variation. No getters, setters or private helpers. 8 to 10 boxes in 10 minutes; I add detail only where the interviewer probes.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"I'll make Car, Bike and Truck subclasses of Vehicle."</p><p class="yes">"They differ only in size, which is data, so Vehicle gets a size enum; no subclasses needed."</p></li>
+    <li><p class="no">"Inheritance is for code reuse."</p><p class="yes">"Inheritance is for substitutability; for reuse I compose a helper object."</p></li>
+    <li><p class="no">"Order has lines and has a customer, so both are composition."</p><p class="yes">"Lines die with the order, so composition; the customer outlives it, so association."</p></li>
+    <li><p class="no">"Prefer composition because inheritance is bad."</p><p class="yes">"Two independent choices with inheritance multiply into m × n subclasses; with composition they're two fields."</p></li>
+    <li><p class="no">"Python doesn't really have encapsulation."</p><p class="yes">"Encapsulation means the object guards its invariants; in Python I do that with methods, underscores and frozen dataclasses."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>Encapsulation guards invariants, abstraction hides how, inheritance specialises, polymorphism picks the implementation at runtime.</li>
+      <li>Inheritance fixes behaviour at definition time and multiplies classes; composition picks behaviour at runtime and adds them.</li>
+      <li>I inherit only for interfaces, true is-a types that pass Liskov, Template Method and framework hooks.</li>
+      <li>Composition is a filled diamond: the part dies with the owner; aggregation is hollow; association is a stored reference; dependency is a parameter.</li>
+      <li>On the board: entities and fields, relationships with multiplicities, interfaces where things vary, public methods only, 8 to 10 boxes.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="solid.html"><small>← Previous</small><span class="title">SOLID principles</span></a>
+  <a class="next" href="creational.html"><small>Next →</small><span class="title">Creational patterns</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+<script>
+(function () {
+  'use strict';
+  // ---------- Figure 1: notation sheet ----------
+  var ns = document.getElementById('notation-svg');
+  var cells = [
+    { t: 'Inheritance (is-a)', a: 'PremiumCustomer', b: 'Customer', kind: 'inherit', code: 'class PremiumCustomer(Customer): ...' },
+    { t: 'Realization (implements)', a: 'CardPayment', b: 'Payment', bk: 'interface', kind: 'implement', code: 'class CardPayment(Payment): ...  # ABC' },
+    { t: 'Composition (owns, same lifetime)', a: 'Order', b: 'OrderLine', kind: 'compose', m2: '1..*', code: 'self._lines = [OrderLine(...)]  # made here' },
+    { t: 'Aggregation (holds, outlives)', a: 'SalesTeam', b: 'Customer', kind: 'aggregate', m2: '*', code: 'SalesTeam(accounts=customers)  # given' },
+    { t: 'Association (refers to)', a: 'Order', b: 'Customer', kind: 'assoc', m2: '1', code: 'self.customer = customer  # a field' },
+    { t: 'Dependency (uses for a call)', a: 'Order', b: 'Payment', bk: 'interface', kind: 'depend', code: 'def checkout(self, payment): ...' }
+  ];
+  cells.forEach(function (c, i) {
+    var x = (i % 2) * 440 + 20, y = Math.floor(i / 2) * 132 + 10;
+    SD.svgEl('text', { 'class': 'sd-t sd-tl', x: x, y: y + 14, text: (i + 1) + '. ' + c.t }, ns);
+    var a = SD.classBox(ns, { x: x, y: y + 34, w: 140, name: c.a, fields: [] });
+    var b = SD.classBox(ns, { x: x + 250, y: y + 28, w: 140, name: c.b, kind: c.bk, fields: [] });
+    var ay = a.y + a.h / 2;
+    SD.relate(ns, a, b, { kind: c.kind, from: 'right', to: 'left', tt: (ay - b.y) / b.h, m2: c.m2 });
+    SD.svgEl('text', { 'class': 'sd-cmember', x: x, y: y + 104, text: c.code }, ns);
+  });
+
+  // ---------- Figure 2: inheritance vs composition ----------
+  var svg = document.getElementById('compose-svg');
+  var gi = document.getElementById('cmp-inherit');
+  var gc = document.getElementById('cmp-compose');
+  var gp = document.getElementById('cmp-push');
+  function box(parent, o) { o.parent = parent; return SD.classBox(svg, o); }
+  function up(child, parent, g) { SD.relate(svg, child, parent, { kind: 'inherit', from: 'top', to: 'bottom', elbow: 'v', parent: g }); }
+
+  var base = box(gi, { x: 340, y: 16, w: 200, name: 'NotifierBase', methods: ['+send(to, text)'] });
+  var em = box(gi, { x: 130, y: 136, w: 180, name: 'EmailNotifier', fields: [] });
+  var sm = box(gi, { x: 570, y: 136, w: 180, name: 'SmsNotifier', fields: [] });
+  up(em, base, gi); up(sm, base, gi);
+  var kids = [
+    [em, 30, 'RetryingEmail'], [em, 230, 'LoggedEmail'],
+    [sm, 470, 'RetryingSms'], [sm, 670, 'LoggedSms']
+  ];
+  kids.forEach(function (k) { up(box(gi, { x: k[1], y: 250, w: 170, name: k[2], fields: [] }), k[0], gi); });
+  SD.svgEl('text', { 'class': 'sd-ann', x: 30, y: 330, text: '+ LoggedRetryingEmail, LoggedRetryingSms … and ×1.5 again for each new channel' }, gi);
+
+  var n = box(gc, { x: 30, y: 130, w: 250, name: 'Notifier', focal: true, fields: ['channel: Channel', 'retry: RetryPolicy'], methods: ['+send(to, text)'] });
+  var ch = box(gc, { x: 380, y: 40, w: 210, name: 'Channel', kind: 'interface', methods: ['+deliver(to, text)'] });
+  var rp = box(gc, { x: 380, y: 250, w: 210, name: 'RetryPolicy', fields: ['attempts: int'], methods: ['+run(fn) int'] });
+  SD.relate(svg, n, ch, { kind: 'aggregate', from: 'right', ft: 0.3, to: 'left', elbow: 'h', m2: '1', parent: gc });
+  SD.relate(svg, n, rp, { kind: 'compose', from: 'right', ft: 0.75, to: 'left', elbow: 'h', m2: '1', parent: gc });
+  var e2 = box(gc, { x: 680, y: 16, w: 170, name: 'EmailChannel', fields: [] });
+  var s2 = box(gc, { x: 680, y: 76, w: 170, name: 'SmsChannel', fields: [] });
+  SD.relate(svg, e2, ch, { kind: 'implement', from: 'left', to: 'right', tt: 0.3, elbow: 'h', parent: gc });
+  SD.relate(svg, s2, ch, { kind: 'implement', from: 'left', to: 'right', tt: 0.6, elbow: 'h', parent: gc });
+  var p2 = box(gp, { x: 680, y: 136, w: 170, name: 'PushChannel', fields: [] });
+  SD.relate(svg, p2, ch, { kind: 'implement', from: 'left', to: 'right', tt: 0.9, elbow: 'h', parent: gp });
+  SD.svgEl('text', { 'class': 'sd-ann', x: 640, y: 210, text: 'new channel = 1 class' }, gp);
+})();
+</script>
+</body>
+</html>

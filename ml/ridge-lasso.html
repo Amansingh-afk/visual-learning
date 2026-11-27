@@ -1,0 +1,749 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ridge &amp; LASSO · Visual ML notes</title>
+<meta name="description" content="Ridge and LASSO regularization: shrinking coefficients, the disc and diamond constraints, exact zeros, coefficient paths and the elastic net.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+  .readouts.wide { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  svg text.f-blue { fill: var(--blue); } svg text.f-violet { fill: var(--violet); } svg text.f-red { fill: var(--red); }
+  svg text.f-green { fill: var(--green); } svg text.f-gold { fill: var(--gold); } svg text.f-ink2 { fill: var(--ink-2); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="index.html" aria-current="page">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Machine learning</a></li>
+    <li aria-current="page">Ridge &amp; LASSO</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<header class="hero">
+  <p class="kicker">Machine learning · Topic 7 of 16 · Regression &amp; model selection</p>
+  <h1>Ridge &amp; LASSO regularization</h1>
+  <p class="big-idea">Charge the model a <em>tax on big coefficients</em>. Ridge's round tax shrinks every coefficient a little; LASSO's pointy tax switches some off completely.</p>
+  <div class="hero-meta"><span>About 25 minutes</span><span>Needs: least squares (topic 5), bias-variance (topic 6)</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Imagine every coefficient in the model has to pay a tax. Without a tax the model books the fanciest of everything. With one, it spends where it matters most. Ridge taxes the <em>square</em> of each coefficient: a coefficient of 0.1 pays only 0.01, so tiny ones are almost free and survive. LASSO taxes the <em>size</em> itself: 0.1 pays 0.1, the same rate as a big one. So small coefficients that barely help are not worth their tax, and they get set to 0.</p>
+  </div>
+  <p>Plain least squares will use huge, opposite-signed coefficients if that lowers training error even slightly. With two near-identical features, +100·x<sub>1</sub> − 99·x<sub>2</sub> fits about as well as 1·x<sub>1</sub>, and OLS happily picks the wild one if it shaves off a little noise. That is often a sign it is fitting noise. <span class="t">Regularization</span> adds a penalty for large coefficients, trading a little bias for a big drop in variance.</p>
+  <ul>
+    <li>The <strong>tax rate</strong> is the <span class="t">regularization parameter</span> λ ("lambda"). Bigger λ, harder squeeze. λ = 0 means no tax: plain OLS.</li>
+    <li>The <strong>tax on squares</strong> is <span class="t">ridge regression</span>: penalty λ Σ β<sub><i>j</i></sub><sup>2</sup> (the squared ℓ<sub>2</sub> norm).</li>
+    <li>The <strong>tax on size</strong> is the <span class="t">LASSO</span>: penalty λ Σ |β<sub><i>j</i></sub>| (the ℓ<sub>1</sub> norm). It sets some coefficients exactly to zero.</li>
+    <li>A tax is the same as a <strong>budget</strong>: a higher tax rate acts like a smaller allowed total size <i>t</i>. The first picture below uses the budget view.</li>
+    <li>Coefficients exactly zero means those features are switched off: automatic <span class="t">feature selection</span>, and a <span class="t">sparse</span> model.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Where the error ellipse first touches the budget</h3>
+    <p>Each grey ellipse is a <strong>contour line</strong>: every pair (β<sub>1</sub>, β<sub>2</sub>) on it gives the same training error, like height lines on a map. Smaller ellipse = lower error. This is the space of two coefficients. The red dot is the OLS answer (lowest error of all) and the grey ellipses are equal-error contours around it. The blue shape is the budget. The orange dot is the best point inside the budget. Drag the red dot; change the shape and the budget.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="Coefficient plane with error contours around the OLS solution, a disc or diamond constraint region, and the constrained solution where a contour touches the region."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-red"><span class="swatch dot"></span><span class="c-muted">OLS (no penalty)</span></li>
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">budget region</span></li>
+    <li class="c-violet"><span class="swatch"></span><span class="c-muted">contour that touches the budget</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">regularized solution</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v1-pen-label">Penalty</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-pen-label">
+        <input type="radio" name="v1-pen" id="v1-pen-l2" value="l2" checked><label for="v1-pen-l2">Ridge (disc)</label>
+        <input type="radio" name="v1-pen" id="v1-pen-l1" value="l1"><label for="v1-pen-l1">LASSO (diamond)</label>
+      </div>
+    </div>
+    <div class="control grow"><label for="v1-t">Budget <span class="m"><i>t</i></span></label><input type="range" id="v1-t" min="0.1" max="3" step="0.05" value="1"><output id="v1-t-out" for="v1-t"></output></div>
+    <label class="switch"><input type="checkbox" id="v1-path" checked> Show the path as the budget shrinks</label>
+  </div>
+  <div class="readouts wide" aria-live="polite">
+    <div class="readout"><span class="k">OLS (β₁, β₂)</span><span class="v" id="v1-ols">0</span></div>
+    <div class="readout accent"><span class="k">regularized (β₁, β₂)</span><span class="v" id="v1-sol">0</span></div>
+    <div class="readout"><span class="k">budget used</span><span class="v" id="v1-used">0</span></div>
+    <div class="readout"><span class="k">extra training error</span><span class="v" id="v1-cost">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Ridge shrinks.</strong> Disc, budget 1. Both coefficients shrink toward 0, but neither reaches it: about (0.90, 0.44).</span><button class="btn small" type="button" data-try="ridge">Set it up</button></li>
+    <li><span><strong>LASSO selects.</strong> Same OLS point, diamond, budget 1. The ellipse first touches a corner: (1, 0). β₂ is exactly zero.</span><button class="btn small" type="button" data-try="lasso">Set it up</button></li>
+    <li><span><strong>A loose budget.</strong> Budget 3. The OLS point already fits inside, so the penalty does nothing and you get OLS back.</span><button class="btn small" type="button" data-try="loose">Set it up</button></li>
+    <li><span><strong>Both survive.</strong> Diamond, OLS at (1.5, 1.5), budget 1.5. Now the touch is on an edge, not a corner: both coefficients stay non-zero.</span><button class="btn small" type="button" data-try="edge">Set it up</button></li>
+    <li><span><strong>Follow the path.</strong> With "path" on, compare the two shapes. The ridge path curves smoothly into 0. The LASSO path runs onto an axis and stays there.</span><button class="btn small" type="button" data-try="path">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> training error = (β − b)<sup>T</sup>A(β − b) + constant, with b the OLS point and A = [[0.825, 0.303], [0.303, 0.475]] (tilted 30°, eigenvalues 1 and 0.3). "Extra training error" is this quadratic at the solution. Ridge: ‖β‖<sub>2</sub> ≤ <i>t</i>; LASSO: |β<sub>1</sub>| + |β<sub>2</sub>| ≤ <i>t</i>.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>A penalty is a budget.</strong> Minimising error + λ × size is the same as minimising error with a cap on size. Bigger λ means a smaller budget <i>t</i>.</li>
+    <li><strong>Grow the ellipse until it touches.</strong> Error contours are ellipses around the OLS answer. The first point where a growing ellipse meets the budget region is the solution.</li>
+    <li><strong>A round region has no corners.</strong> The ellipse touches the disc at a smooth spot, almost never exactly on an axis. So ridge shrinks but never zeros.</li>
+    <li><strong>A diamond has corners on the axes.</strong> A growing ellipse very often hits a corner first. At a corner one coefficient is exactly 0. In many dimensions there are many corners and edges, so several coefficients vanish at once.</li>
+    <li><strong>Why bother?</strong> Shrinking adds a little bias but removes a lot of variance. On new data that usually wins (topic 6).</li>
+  </ol>
+</section>
+
+<!-- ============ VIZ 2: coefficient paths ============ -->
+<section class="story" aria-labelledby="s-path">
+  <h2 id="s-path"><span class="num">03</span>Coefficient paths</h2>
+  <p>Turn λ up from almost 0 to very large and track every coefficient. This picture is the <span class="t">coefficient path</span>. It shows exactly how the two penalties behave on real-looking data.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Slide λ and watch five coefficients shrink</h3>
+    <p>Five standardised features (each rescaled to average 0 and spread 1). Feature 2 is strongly correlated with feature 1. The vertical orange line is the current λ.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Five coefficient paths against log lambda for ridge or LASSO, with a vertical line at the chosen lambda."></svg>
+  </div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-pen-label">Penalty</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-pen-label">
+        <input type="radio" name="v2-pen" id="v2-pen-l2" value="l2"><label for="v2-pen-l2">Ridge</label>
+        <input type="radio" name="v2-pen" id="v2-pen-l1" value="l1" checked><label for="v2-pen-l1">LASSO</label>
+      </div>
+    </div>
+    <div class="control grow"><label for="v2-lam">log<sub>10</sub> λ</label><input type="range" id="v2-lam" min="-1" max="3" step="0.05" value="1"><output id="v2-lam-out" for="v2-lam"></output></div>
+  </div>
+  <div class="readouts wide" aria-live="polite">
+    <div class="readout"><span class="k">β₁, β₂</span><span class="v" id="v2-b12">0</span></div>
+    <div class="readout"><span class="k">β₃, β₄, β₅</span><span class="v" id="v2-b345">0</span></div>
+    <div class="readout accent"><span class="k">exact zeros</span><span class="v" id="v2-zeros">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Sparsity.</strong> LASSO at λ = 60. β₂ and β₄ are exactly 0; three features remain.</span><button class="btn small" type="button" data-try2="l60">Set it up</button></li>
+    <li><span><strong>Ridge never zeros.</strong> Ridge at λ = 60. Every coefficient is smaller than OLS, but none is 0.</span><button class="btn small" type="button" data-try2="r60">Set it up</button></li>
+    <li><span><strong>Twins share or split.</strong> Feature 2 adds almost nothing once feature 1 is in (its OLS weight is −0.01). At λ = 30, ridge still gives it a real weight (about 0.57), sharing credit with feature 1. Switch to LASSO: it zeroes feature 2 and keeps feature 1 at about 1.87.</span><button class="btn small" type="button" data-try2="r30">Set it up</button></li>
+    <li><span><strong>Everything off.</strong> LASSO at λ = 1000. Above λ<sub>max</sub> ≈ 319 every coefficient is 0: the model predicts the average.</span><button class="btn small" type="button" data-try2="lmax">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Data:</strong> 60 samples (seeded); x₂ = 0.8x₁ + noise; true β = (2, 0, −1.5, 0, 0.8); noise σ = 1.5; features standardised, y centred, no intercept. Objectives: ‖y − Xβ‖<sup>2</sup> + λ‖β‖<sub>2</sub><sup>2</sup> (closed form) and ‖y − Xβ‖<sup>2</sup> + λ‖β‖<sub>1</sub> (coordinate descent). OLS here is (2.06, −0.01, −1.87, 0.40, 1.02).</figcaption>
+</figure>
+
+<!-- ============ STATIC: 1-D shrink ============ -->
+<section class="story" aria-labelledby="s-1d">
+  <h2 id="s-1d"><span class="num">04</span>One coefficient at a time</h2>
+  <p>Start with the easiest case: features that do not overlap at all (in maths, orthonormal: X<sup>T</sup>X = I, from topic 1). Then each coefficient can be treated alone. Call its OLS value <i>b</i>. Ridge divides it; LASSO subtracts from it and stops at zero.</p>
+  <figure class="fig">
+    <svg id="v3-svg" role="img" aria-label="Regularized coefficient against the OLS coefficient b: OLS is the diagonal line, ridge is a flatter line through zero, and LASSO is zero in a band around zero and parallel to OLS outside it."></svg>
+    <ul class="legend" aria-hidden="true">
+      <li class="c-muted"><span class="swatch dash"></span><span class="c-muted">OLS: β̂ = b</span></li>
+      <li class="c-blue"><span class="swatch"></span><span class="c-muted">ridge, λ = 1: β̂ = b / 2</span></li>
+      <li class="c-violet"><span class="swatch"></span><span class="c-muted">LASSO, λ = 2: soft-threshold at 1</span></li>
+    </ul>
+    <figcaption>Ridge with λ = 1 gives <i>b</i>/2. LASSO with λ = 2 subtracts λ/2 = 1 and sets anything with |<i>b</i>| ≤ 1 to exactly 0. This is <strong>soft-thresholding</strong>.</figcaption>
+  </figure>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Method</th><th>Rule</th><th class="num">b = (2, 4) becomes</th></tr></thead>
+      <tbody>
+        <tr><td>OLS</td><td>β̂ = b</td><td class="num">(2, 4)</td></tr>
+        <tr><td>Ridge, λ = 1</td><td>b / (1 + λ)</td><td class="num">(1, 2)</td></tr>
+        <tr><td>Ridge, λ = 3</td><td>b / (1 + λ)</td><td class="num">(0.5, 1)</td></tr>
+        <tr><td>LASSO, λ = 2</td><td>sign(b) · max(|b| − 1, 0)</td><td class="num">(1, 3)</td></tr>
+        <tr><td>LASSO, λ = 6</td><td>sign(b) · max(|b| − 3, 0)</td><td class="num">(0, 1)</td></tr>
+      </tbody>
+      <caption>Orthonormal features. Ridge never reaches 0; LASSO drops the first feature once λ/2 ≥ 2.</caption>
+    </table>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">05</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Regularization</dt><dd>Adding a penalty on coefficient size to the training loss to reduce overfitting.</dd></div>
+    <div><dt>Empirical risk minimisation (ERM)</dt><dd>Choosing parameters to minimise average loss on the training data; least squares is one example.</dd></div>
+    <div><dt>Regularization parameter λ</dt><dd>The penalty strength, a hyperparameter. λ = 0 is OLS; huge λ shrinks everything to 0.</dd></div>
+    <div><dt>Ridge regression</dt><dd>Minimise ‖Y − Xβ‖<sup>2</sup> + λ‖β‖<sub>2</sub><sup>2</sup>. Closed form (X<sup>T</sup>X + λI)<sup>−1</sup>X<sup>T</sup>Y.</dd></div>
+    <div><dt>ℓ<sub>2</sub> regularizer</dt><dd>‖β‖<sub>2</sub><sup>2</sup> = Σ β<sub><i>j</i></sub><sup>2</sup>. Its constraint region is a disc or sphere.</dd></div>
+    <div><dt>LASSO</dt><dd>Least Absolute Shrinkage and Selection Operator: minimise ‖Y − Xβ‖<sup>2</sup> + λ‖β‖<sub>1</sub>. No closed form.</dd></div>
+    <div><dt>ℓ<sub>1</sub> regularizer</dt><dd>‖β‖<sub>1</sub> = Σ |β<sub><i>j</i></sub>|. Its constraint region is a diamond (cross-polytope).</dd></div>
+    <div><dt>Shrinkage</dt><dd>Pulling coefficients toward 0.</dd></div>
+    <div><dt>Sparsity, feature selection</dt><dd>Many coefficients exactly 0, so those features are dropped.</dd></div>
+    <div><dt>Soft-thresholding</dt><dd>β̂ = sign(b) · max(|b| − λ/2, 0): LASSO's rule for orthonormal features.</dd></div>
+    <div><dt>Centring</dt><dd>Subtract the mean from each feature and from y, so no intercept is needed and the intercept is not penalised.</dd></div>
+    <div><dt>Standardising</dt><dd>Scale each feature to unit variance first, so the penalty treats all features fairly.</dd></div>
+    <div><dt>Ill-conditioned X<sup>T</sup>X</dt><dd>Nearly singular, for example from highly correlated features. Ridge always fixes it: X<sup>T</sup>X + λI is invertible.</dd></div>
+    <div><dt>Biased estimator</dt><dd>Ridge's average answer is not β (bias = −λ(X<sup>T</sup>X + λI)<sup>−1</sup>β), but its variance is lower.</dd></div>
+    <div><dt>Constrained form, budget t</dt><dd>Minimise error subject to ‖β‖ ≤ <i>t</i>. Each λ matches some <i>t</i>; λ plays the role of a Lagrange multiplier.</dd></div>
+    <div><dt>Coordinate descent</dt><dd>Update one coefficient at a time, holding the rest fixed; a standard way to solve LASSO.</dd></div>
+    <div><dt>Coefficient path</dt><dd>Every coefficient plotted against λ.</dd></div>
+    <div><dt>Elastic net</dt><dd>Penalty λ<sub>1</sub>‖β‖<sub>1</sub> + λ<sub>2</sub>‖β‖<sub>2</sub><sup>2</sup>: LASSO's sparsity with ridge's stability on correlated features.</dd></div>
+    <div><dt>Choosing λ</dt><dd>By cross-validation over a grid, never by training error (which is always lowest at λ = 0).</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">06</span>The maths, gently</h2>
+
+  <h3>Ridge</h3>
+  <div class="math left"><i>β̂</i><sup>RR</sup> = argmin<sub>β</sub> ‖Y − Xβ‖<sup>2</sup> + λ‖β‖<sub>2</sub><sup>2</sup><br>−2X<sup>T</sup>Y + 2X<sup>T</sup>Xβ + 2λβ = 0&nbsp; ⇒&nbsp; <i>β̂</i><sup>RR</sup> = (X<sup>T</sup>X + λI)<sup>−1</sup>X<sup>T</sup>Y</div>
+  <dl class="where">
+    <div><dt>Y, X</dt><dd>centred outputs and standardised features (no intercept column)</dd></div>
+    <div><dt>λ</dt><dd>the penalty strength, λ &gt; 0</dd></div>
+    <div><dt>‖β‖<sub>2</sub><sup>2</sup></dt><dd>Σ β<sub><i>j</i></sub><sup>2</sup></dd></div>
+    <div><dt>I</dt><dd>the identity matrix; λI adds λ to every diagonal entry</dd></div>
+  </dl>
+  <p>X<sup>T</sup>X has eigenvalues ≥ 0, so X<sup>T</sup>X + λI has eigenvalues ≥ λ &gt; 0 and is always invertible. Example with twin features: X has rows (1, 1) and (2, 2), Y = (1, 2). OLS fails (det X<sup>T</sup>X = 25 − 25 = 0). Ridge with λ = 1: X<sup>T</sup>X + I has rows (6, 5) and (5, 6), det = 11, X<sup>T</sup>Y = (5, 5), so β̂ = (1/11)(5, 5) ≈ (0.455, 0.455). The weight is split equally between the twins.</p>
+
+  <h3>LASSO</h3>
+  <div class="math"><i>β̂</i><sup>LASSO</sup> = argmin<sub>β</sub> ‖Y − Xβ‖<sup>2</sup> + λ Σ<sub><i>j</i>=1</sub><sup><i>p</i></sup> |β<sub><i>j</i></sub>|</div>
+  <dl class="where">
+    <div><dt>|β<sub><i>j</i></sub>|</dt><dd>absolute value: it has a sharp corner at 0, so there is no closed form</dd></div>
+    <div><dt><i>p</i></dt><dd>number of features</dd></div>
+  </dl>
+  <p>The objective is still convex (topic 4), so there are no bad local minima. With one coefficient and OLS value <i>b</i>, for β &gt; 0 the slope is 2(β − <i>b</i>) + λ. Setting it to 0 gives β = <i>b</i> − λ/2, valid only if <i>b</i> &gt; λ/2. Otherwise the best β is exactly 0.</p>
+
+  <details class="more">
+  <summary>After topic 11: constraints and Lagrange multipliers</summary>
+  <div class="math">min<sub>β</sub> ‖Y − Xβ‖<sup>2</sup>&nbsp; subject to&nbsp; ‖β‖<sup>2</sup> ≤ <i>t</i>&nbsp;&nbsp; (ridge)&nbsp;&nbsp; or&nbsp;&nbsp; ‖β‖<sub>1</sub> ≤ <i>t</i>&nbsp;&nbsp; (LASSO)</div>
+  <dl class="where">
+    <div><dt><i>t</i></dt><dd>the budget; larger λ matches a smaller <i>t</i></dd></div>
+  </dl>
+  <p>Its Lagrangian is <span class="m">‖Y − Xβ‖<sup>2</sup> + α(‖β‖<sup>2</sup> − <i>t</i>)</span>. The −α<i>t</i> part doesn't depend on β, so at the optimal multiplier α* the problem is ridge with λ = α* (topic 11 explains multipliers).</p>
+  </details>
+
+  <h3>Comparing penalties</h3>
+  <p>Two models for 6 features: A = (0.8, 0.6, 0.4, 0.3, 0.2, 0.15) and B = (1.1, 0, 0, 0.7, 0, 0). ‖A‖<sub>1</sub> = 2.45 and ‖A‖<sub>2</sub><sup>2</sup> = 1.3125. ‖B‖<sub>1</sub> = 1.8 and ‖B‖<sub>2</sub><sup>2</sup> = 1.70. With equal training error, LASSO prefers B (1.8 &lt; 2.45) and ridge prefers A (1.3125 &lt; 1.70). Spreading weight thinly is cheap under squares; concentrating it is cheap under absolute values.</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th></th><th>Ridge (ℓ<sub>2</sub>)</th><th>LASSO (ℓ<sub>1</sub>)</th></tr></thead>
+      <tbody>
+        <tr><td>Penalty</td><td>λ Σ β<sub><i>j</i></sub><sup>2</sup></td><td>λ Σ |β<sub><i>j</i></sub>|</td></tr>
+        <tr><td>Closed form</td><td>yes</td><td>no, solved numerically</td></tr>
+        <tr><td>Region</td><td>disc / sphere</td><td>diamond, corners on the axes</td></tr>
+        <tr><td>Exact zeros</td><td>no</td><td>yes: feature selection</td></tr>
+        <tr><td>Correlated useful features</td><td>spreads weight across them</td><td>tends to keep one</td></tr>
+        <tr><td>Best when</td><td>many features each carry some signal</td><td>only a few features matter</td></tr>
+      </tbody>
+      <caption>Both are biased for λ &gt; 0, both trade bias for lower variance, and both choose λ by cross-validation.</caption>
+    </table>
+  </div>
+
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>Standardise features before ridge or LASSO, or the penalty hits features unevenly. Never pick λ by training error. And software scales λ differently: one library's "alpha" for LASSO divides the error by 2<i>n</i>, so the same number does not mean the same strength as λ here.</p>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">07</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>Ridge: minimise ‖Y − Xβ‖<sup>2</sup> + λ‖β‖<sub>2</sub><sup>2</sup>; <span class="m">β̂ = (X<sup>T</sup>X + λI)<sup>−1</sup>X<sup>T</sup>Y</span>, always invertible for λ &gt; 0.</li>
+      <li>Ridge shrinks toward 0 but never to exactly 0. Biased, lower variance.</li>
+      <li>LASSO: minimise ‖Y − Xβ‖<sup>2</sup> + λΣ|β<sub><i>j</i></sub>|; no closed form; the diamond's corners give exact zeros.</li>
+      <li>Orthonormal case: ridge b/(1 + λ); LASSO sign(b)·max(|b| − λ/2, 0).</li>
+      <li>Centre and standardise first; choose λ by cross-validation. Elastic net mixes both penalties.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">08</span>Go deeper</h2>
+  <p>Ridge and LASSO worked by hand one line at a time, then every formula in one place and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" role="group" id="ws1" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: ridge rescues twin features</h4>
+      <p>Two identical features: X has rows (1, 1) and (2, 2), and <span class="m">Y = (1, 2)</span>. Fit by OLS, then by ridge with <span class="m">λ = 1</span>. The picture shows the coefficient plane (<i>β</i><sub>1</sub>, <i>β</i><sub>2</sub>). (The features are not standardised here, to keep the numbers small; the idea is the same.)</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="The plane of the two coefficients. A dashed line holds every perfect OLS fit. Later steps add the ridge solution and the circle through it centred at the origin."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">X<sup>T</sup>X = [[1 + 4, 1 + 4], [1 + 4, 1 + 4]] = [[5, 5], [5, 5]], &nbsp;det = 25 − 25 = 0.</div>
+          <p class="step-why">The two columns are the same, so X<sup>T</sup>X has no inverse. OLS has no single answer.</p></li>
+        <li><div class="step-work">Any β with <i>β</i><sub>1</sub> + <i>β</i><sub>2</sub> = 1 fits perfectly: (1, 0), (0, 1), (100, −99), …</div>
+          <p class="step-why">Every point on the dashed line gives the same predictions (1, 2). OLS cannot choose, and wild splits such as (100, −99) are allowed.</p></li>
+        <li><div class="step-work">X<sup>T</sup>Y = (1 × 1 + 2 × 2, &nbsp;1 × 1 + 2 × 2) = (5, 5).</div>
+          <p class="step-why">Each column dotted with Y. Both columns are equal, so both entries are equal.</p></li>
+        <li><div class="step-work">X<sup>T</sup>X + λI = [[6, 5], [5, 6]], &nbsp;det = 36 − 25 = 11.</div>
+          <p class="step-why">Adding λ = 1 to the diagonal makes the determinant positive. Ridge always has an inverse when λ &gt; 0.</p></li>
+        <li><div class="step-work">β̂ = (1/11) [[6, −5], [−5, 6]] (5, 5) = (1/11)(5, 5) ≈ (0.455, 0.455).</div>
+          <p class="step-why">The 2 × 2 inverse recipe, then multiply. Ridge splits the weight equally between the twins.</p></li>
+        <li><div class="step-work">Predictions: 1 × 0.455 + 1 × 0.455 ≈ 0.909 and 2 × 0.909 ≈ 1.818, against Y = (1, 2).</div>
+          <p class="step-why">The fit is slightly worse than OLS (a little bias), in exchange for one stable, small answer. The total weight 0.909 is shrunk from 1.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" role="group" id="ws2" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: why LASSO lands exactly on zero</h4>
+      <p>One feature column <i>x</i> of length 1, with OLS value <span class="m"><i>b</i> = 2</span>. We first show the LASSO objective is <span class="m">g(β) = (β − 2)<sup>2</sup> + λ|β|</span> (plus a constant), then try λ = 2 and λ = 6.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="The objective g of beta for the current lambda, with its lowest point marked. For lambda 6 the lowest point sits at the sharp corner at zero."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">With <i>x</i><sup>T</sup><i>x</i> = 1: ‖Y − <i>x</i>β‖<sup>2</sup> = Y<sup>T</sup>Y − 2β<i>x</i><sup>T</sup>Y + β<sup>2</sup> = (β − <i>b</i>)<sup>2</sup> + (Y<sup>T</sup>Y − <i>b</i><sup>2</sup>), with <i>b</i> = <i>x</i><sup>T</sup>Y = 2.</div>
+          <p class="step-why">We expanded the squared error and completed the square. The bracket does not depend on β, so it cannot move the best β: we drop it. <i>b</i> = <i>x</i><sup>T</sup>Y is the plain OLS answer, the bottom of the curve with no penalty.</p></li>
+        <li><div class="step-work">λ = 2, β &gt; 0: g′(β) = 2(β − 2) + 2 = 0 &nbsp;⇒&nbsp; β = 1 = <i>b</i> − λ/2.</div>
+          <p class="step-why">|β| has a sharp corner at 0, so it has no single slope there. We solve each side (β &gt; 0 and β &lt; 0) separately, then also check the corner β = 0. On the positive side |β| = β, so the penalty adds a constant slope λ. The bottom moves left by λ/2 = 1.</p></li>
+        <li><div class="step-work">Check: g(1) = 1 + 2 = 3 &lt; g(0) = 4.</div>
+          <p class="step-why">The smooth bottom at 1 beats the corner at 0, so LASSO keeps the feature, shrunk from 2 to 1.</p></li>
+        <li><div class="step-work">λ = 6, β &gt; 0: 2(β − 2) + 6 = 0 &nbsp;⇒&nbsp; β = −1. &nbsp;Not positive, so no bottom on this side.</div>
+          <p class="step-why">The penalty's slope (6) is stronger than the error's pull (2<i>b</i> = 4), so the curve rises all the way from 0 to the right.</p></li>
+        <li><div class="step-work">β &lt; 0: 2(β − 2) − 6 = 0 &nbsp;⇒&nbsp; β = 5. &nbsp;Not negative either. So β̂ = 0: g(0) = 4, g(0.5) = 5.25, g(−0.5) = 9.25.</div>
+          <p class="step-why">Neither side has a flat bottom. The lowest point is the sharp corner at exactly 0: the feature is switched off.</p></li>
+        <li><div class="step-work">Ridge with λ = 6: (β − 2)<sup>2</sup> + 6β<sup>2</sup> &nbsp;⇒&nbsp; β = 2 / (1 + 6) ≈ 0.286.</div>
+          <p class="step-why">A squared penalty is flat at 0, with no corner, so ridge only shrinks. It never reaches exactly 0.</p></li>
+        <li><div class="step-work">Rule: LASSO β̂ = sign(<i>b</i>) · max(|<i>b</i>| − λ/2, 0). &nbsp;For <i>b</i> = (2, 4), λ = 6: (0, 1).</div>
+          <p class="step-why">Soft-thresholding: subtract λ/2 from the size, stop at zero. Small coefficients vanish, big ones shrink by the same amount.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Ridge</h4>
+      <div class="math left"><i>β̂</i><sup>RR</sup> = argmin<sub>β</sub> ‖Y − Xβ‖<sup>2</sup> + λ‖β‖<sub>2</sub><sup>2</sup><br><i>β̂</i><sup>RR</sup> = (X<sup>T</sup>X + λI)<sup>−1</sup>X<sup>T</sup>Y</div>
+      <dl class="where">
+        <div><dt>X, Y</dt><dd>standardised features, centred outputs</dd></div>
+        <div><dt>λ</dt><dd>penalty strength, λ &gt; 0</dd></div>
+        <div><dt>λI</dt><dd>adds λ to every diagonal entry</dd></div>
+      </dl>
+      <p class="use-when">features are correlated or many, and every one probably carries some signal.</p>
+    </li>
+    <li class="formula-card">
+      <h4>LASSO</h4>
+      <div class="math"><i>β̂</i><sup>LASSO</sup> = argmin<sub>β</sub> ‖Y − Xβ‖<sup>2</sup> + λ Σ<sub><i>j</i></sub> |β<sub><i>j</i></sub>|</div>
+      <dl class="where">
+        <div><dt>|β<sub><i>j</i></sub>|</dt><dd>size of coefficient <i>j</i>; its corner at 0 makes exact zeros</dd></div>
+        <div><dt><i>p</i></dt><dd>number of features (the sum runs over <i>j</i> = 1 … <i>p</i>)</dd></div>
+      </dl>
+      <p class="use-when">you expect only a few features to matter and want them picked for you.</p>
+    </li>
+    <li class="formula-card">
+      <h4>The two penalties</h4>
+      <div class="math">‖β‖<sub>2</sub><sup>2</sup> = Σ β<sub><i>j</i></sub><sup>2</sup>, &nbsp;‖β‖<sub>1</sub> = Σ |β<sub><i>j</i></sub>|</div>
+      <dl class="where">
+        <div><dt>A</dt><dd>(0.8, 0.6, 0.4, 0.3, 0.2, 0.15): ℓ<sub>1</sub> = 2.45, ℓ<sub>2</sub><sup>2</sup> = 1.3125</dd></div>
+        <div><dt>B</dt><dd>(1.1, 0, 0, 0.7, 0, 0): ℓ<sub>1</sub> = 1.8, ℓ<sub>2</sub><sup>2</sup> = 1.70</dd></div>
+      </dl>
+      <p class="use-when">you compare which model each penalty prefers (LASSO: B, ridge: A).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Budget form</h4>
+      <div class="math left">min ‖Y − Xβ‖<sup>2</sup><br>subject to ‖β‖<sup>2</sup> ≤ <i>t</i> &nbsp;or &nbsp;‖β‖<sub>1</sub> ≤ <i>t</i><br>Lagrangian:<br>‖Y − Xβ‖<sup>2</sup> + α(‖β‖<sup>2</sup> − <i>t</i>)</div>
+      <dl class="where">
+        <div><dt><i>t</i></dt><dd>budget on total size; larger λ ↔ smaller <i>t</i></dd></div>
+        <div><dt>α</dt><dd>Lagrange multiplier; at its best value it plays the role of λ</dd></div>
+      </dl>
+      <p class="use-when">you want the ellipse-meets-disc-or-diamond picture.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Orthonormal shrink rules</h4>
+      <div class="math left">ridge: β̂ = <i>b</i> / (1 + λ)<br>LASSO: β̂ = sign(<i>b</i>) · max(|<i>b</i>| − λ/2, 0)</div>
+      <dl class="where">
+        <div><dt><i>b</i></dt><dd>OLS coefficient when X<sup>T</sup>X = I</dd></div>
+        <div><dt>sign(<i>b</i>)</dt><dd>+1 or −1, keeps the direction</dd></div>
+      </dl>
+      <p class="use-when">you want to see each penalty's effect on one coefficient at a time (Example 2).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Elastic net</h4>
+      <div class="math">‖Y − Xβ‖<sup>2</sup> + λ<sub>1</sub>‖β‖<sub>1</sub> + λ<sub>2</sub>‖β‖<sub>2</sub><sup>2</sup></div>
+      <dl class="where">
+        <div><dt>λ<sub>1</sub>, λ<sub>2</sub></dt><dd>strengths of the LASSO and ridge parts</dd></div>
+      </dl>
+      <p class="use-when">you want exact zeros but also stable shared weights on correlated features.</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"Ridge also switches useless features off"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Turn λ up far enough and ridge sets small coefficients to 0, like LASSO.</p></div>
+        <div class="mistake-right"><p>Ridge divides: <i>b</i>/(1 + λ) gets close to 0 but never reaches it. With <i>b</i> = 2, ridge gives 0.286 at λ = 6 while LASSO is already 0 from λ = 4.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Coefficient against lambda for b equals 2. The ridge curve falls slowly and never touches zero. The LASSO line falls straight to zero at lambda 4 and stays there."></svg>
+        <figcaption><i>b</i> = 2. Ridge (blue) only approaches 0; LASSO (violet) hits 0 at λ = 4.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"Standardising is optional"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Feed raw features in any units to ridge or LASSO.</p></div>
+        <div class="mistake-right"><p>The penalty sees coefficient sizes, which depend on units. A distance in km with β = 2 becomes β = 0.002 in metres, which is almost free to keep. Rescale every feature to spread 1 first.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Pick λ by training error"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Try several λ values and keep the one with the lowest training error.</p></div>
+        <div class="mistake-right"><p>That always picks λ = 0, plain OLS, because the penalty only ever adds training error. Choose λ by cross-validation.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"LASSO finds the one true feature among twins"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>When LASSO keeps feature 1 and drops its near-copy feature 2, feature 2 is useless.</p></div>
+        <div class="mistake-right"><p>With correlated features LASSO tends to keep one almost arbitrarily; a slightly different sample may flip the choice. Ridge or elastic net share the weight instead.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="gradient-descent.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Gradient descent, SGD &amp; momentum</span><span class="lead-why">How to minimise a loss when there is no closed form, as for LASSO.</span></a></li>
+    <li><a class="lead-card" href="lagrange-kkt.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Constrained optimization, Lagrange &amp; KKT</span><span class="lead-why">Why a penalty and a budget are the same problem in two outfits.</span></a></li>
+    <li><a class="lead-card" href="../dl/regularization-normalization.html"><span class="lead-kicker">Deep learning</span><span class="lead-title">Regularization, dropout &amp; normalization</span><span class="lead-why">Ridge's penalty returns as weight decay in neural networks.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="bias-variance.html"><small>← Previous</small><span class="title">Bias-variance, overfitting &amp; cross-validation</span></a>
+  <a class="next" href="gradient-descent.html"><small>Next →</small><span class="title">Gradient descent, SGD &amp; momentum</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var vec = V.vec, mat = V.mat;
+
+  /* ================= VIZ 1: contours meet the budget ================= */
+  var TH = V.rad(30), Qm = [[Math.cos(TH), -Math.sin(TH)], [Math.sin(TH), Math.cos(TH)]], LAM = [1, 0.3];
+  var A = mat.mul(mat.mul(Qm, [[LAM[0], 0], [0, LAM[1]]]), mat.T(Qm));
+  function loss(beta, b) { var d = [beta[0] - b[0], beta[1] - b[1]]; return vec.dot(d, mat.mulVec(A, d)); }
+  function solveL1(b, t) {
+    if (Math.abs(b[0]) + Math.abs(b[1]) <= t) return b.slice();
+    var C = [[t, 0], [0, t], [-t, 0], [0, -t]], best = null;
+    for (var k = 0; k < 4; k++) {
+      // the error is a quadratic along each edge: minimise it exactly, then clamp to the edge
+      var P0 = C[k], P1 = C[(k + 1) % 4], D = [P1[0] - P0[0], P1[1] - P0[1]];
+      var AD = mat.mulVec(A, D), sv = V.clamp(vec.dot(AD, [b[0] - P0[0], b[1] - P0[1]]) / vec.dot(D, AD), 0, 1);
+      var p = sv === 0 ? P0.slice() : sv === 1 ? P1.slice() : [P0[0] + sv * D[0], P0[1] + sv * D[1]];
+      var l = loss(p, b);
+      if (!best || l < best.l) best = { p: p, l: l };
+    }
+    return best.p;
+  }
+  function solveL2(b, t) {
+    if (vec.norm(b) <= t) return b.slice();
+    function at(a) { return [t * Math.cos(a), t * Math.sin(a)]; }
+    var bestA = 0, bl = Infinity;
+    for (var i = 0; i < 720; i++) { var a = i / 720 * 2 * Math.PI, l = loss(at(a), b); if (l < bl) { bl = l; bestA = a; } }
+    var lo = bestA - Math.PI / 360, hi = bestA + Math.PI / 360, g = (Math.sqrt(5) - 1) / 2;
+    for (var it = 0; it < 60; it++) { var m1 = hi - g * (hi - lo), m2 = lo + g * (hi - lo); if (loss(at(m1), b) < loss(at(m2), b)) hi = m2; else lo = m1; }
+    return at((lo + hi) / 2);
+  }
+  // ellipse {β : (β − b)ᵀA(β − b) = c} as pixel points
+  var E = mat.eig2(A), q1 = E.vectors[0], q2 = E.vectors[1];
+  function ellipsePts(b, c, xs, ys) {
+    var pts = [], r1 = Math.sqrt(c / E.values[0]), r2 = Math.sqrt(c / E.values[1]);
+    for (var i = 0; i <= 120; i++) {
+      var a = i / 120 * 2 * Math.PI, u = Math.cos(a) * r1, v = Math.sin(a) * r2;
+      pts.push([xs(b[0] + q1[0] * u + q2[0] * v), ys(b[1] + q1[1] * u + q2[1] * v)]);
+    }
+    return pts;
+  }
+
+  var svg1 = V.$('#v1-svg');
+  var W = 640, H = 440, M = { t: 12, r: 12, b: 24, l: 28 };
+  var iw = W - M.l - M.r, ih = H - M.t - M.b, XR = 3.4, YR = XR * ih / iw;
+  var P1 = V.plot(svg1, { w: W, h: H, m: M, x: [-XR, XR], y: [-YR, YR] });
+  V.axes(P1.layer('axes', true), P1.xs, P1.ys, { xTicks: 7, yTicks: 5, origin: true });
+  var xs = P1.xs, ys = P1.ys;
+  V.svg('text', { x: P1.x1 - 4, y: ys(0) - 8, 'text-anchor': 'end', 'class': 'lbl-math', text: 'β₁' }, P1.layer('axes', true));
+  V.svg('text', { x: xs(0) + 8, y: P1.y1 + 14, 'class': 'lbl-math', text: 'β₂' }, P1.layer('axes', true));
+  var contG = P1.layer('cont'), regionEl = V.svg('path', { 'class': 'fs-blue s-blue thin', 'fill-opacity': 0.8 }, P1.layer('region'));
+  var touchEl = V.svg('path', { 'class': 'curve s-violet' }, P1.layer('touch'));
+  var pathEl = V.svg('path', { 'class': 'curve thin dashed s-accent' }, P1.layer('path'));
+  var solEl = V.svg('circle', { r: 7, 'class': 'f-accent' }, P1.layer('sol'));
+  var solLbl = V.svg('text', { 'class': 'lbl-sm' }, P1.layer('sol', true));
+  var hO = V.svg('g', {}, P1.layer('ols', true));
+  V.svg('circle', { r: 16, 'class': 'ring' }, hO);
+  V.svg('circle', { r: 6, 'class': 'f-red' }, hO);
+  var s1 = { pen: 'l2', t: 1, b: [2, 0.8], path: true };
+
+  function solve(b, t) { if (t <= 1e-12) return [0, 0]; return s1.pen === 'l1' ? solveL1(b, t) : solveL2(b, t); }
+  function draw1() {
+    var b = s1.b, t = s1.t, k = xs(1) - xs(0);
+    V.clear(contG);
+    [0.05, 0.2, 0.45, 0.8, 1.25, 1.8, 2.45, 3.2].forEach(function (c) { V.svg('path', { d: V.path(ellipsePts(b, c, xs, ys)) + 'Z', 'class': 'f-none s-line thin', 'stroke-opacity': 0.7 }, contG); });
+    if (s1.pen === 'l2') regionEl.setAttribute('d', 'M' + (xs(0) + t * k) + ',' + ys(0) + ' A' + t * k + ',' + t * k + ' 0 1 0 ' + (xs(0) - t * k) + ',' + ys(0) + ' A' + t * k + ',' + t * k + ' 0 1 0 ' + (xs(0) + t * k) + ',' + ys(0) + ' Z');
+    else regionEl.setAttribute('d', V.path([[xs(t), ys(0)], [xs(0), ys(t)], [xs(-t), ys(0)], [xs(0), ys(-t)]]) + 'Z');
+    var sol = solve(b, t), c = loss(sol, b), inside = c < 1e-12;
+    touchEl.style.display = inside ? 'none' : '';
+    if (!inside) touchEl.setAttribute('d', V.path(ellipsePts(b, c, xs, ys)) + 'Z');
+    if (s1.path) {
+      var top = s1.pen === 'l1' ? Math.abs(b[0]) + Math.abs(b[1]) : vec.norm(b), pts = [];
+      for (var i = 0; i <= 120; i++) { var p = solve(b, top * i / 120); pts.push([xs(p[0]), ys(p[1])]); }
+      pathEl.setAttribute('d', V.path(pts)); pathEl.style.display = '';
+    } else pathEl.style.display = 'none';
+    V.attr(solEl, { cx: xs(sol[0]), cy: ys(sol[1]) });
+    V.attr(solLbl, { x: xs(sol[0]) + 10, y: ys(sol[1]) + 18, text: '(' + V.fmt(sol[0], 2) + ', ' + V.fmt(sol[1], 2) + ')' });
+    hO.setAttribute('transform', 'translate(' + xs(b[0]) + ',' + ys(b[1]) + ')');
+    var used = s1.pen === 'l1' ? Math.abs(sol[0]) + Math.abs(sol[1]) : vec.norm(sol);
+    V.text('#v1-ols', '(' + V.fmt(b[0], 2) + ', ' + V.fmt(b[1], 2) + ')');
+    V.text('#v1-sol', '(' + V.fmt(sol[0], 3) + ', ' + V.fmt(sol[1], 3) + ')');
+    V.text('#v1-used', V.fmt(used, 3) + ' of ' + V.fmt(t, 2));
+    V.text('#v1-cost', V.fmt(c, 4));
+    var el = V.$('#v1-verdict'), msg, cls = '';
+    var zero = s1.pen === 'l1' && !inside && (Math.abs(sol[0]) < 1e-9 || Math.abs(sol[1]) < 1e-9);
+    if (inside) msg = 'The OLS point already fits inside the budget, so the constraint is inactive: you get OLS back.';
+    else if (zero) { msg = 'The ellipse first touches a corner of the diamond: β' + (Math.abs(sol[0]) < 1e-9 ? '₁' : '₂') + ' is exactly 0. That feature is dropped.'; cls = 'good'; }
+    else if (s1.pen === 'l1') msg = 'The ellipse touches an edge of the diamond, not a corner, so both coefficients stay non-zero (but both shrink).';
+    else msg = 'The ellipse touches the round disc at a smooth spot. Both coefficients shrink toward 0, but neither is exactly 0.';
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  V.drag(hO, {
+    svg: svg1, label: 'OLS point. Drag, or use arrow keys.', keyStep: (xs(1) - xs(0)) / 10,
+    getPos: function () { return { x: xs(s1.b[0]), y: ys(s1.b[1]) }; },
+    onMove: function (p) { s1.b = [V.clamp(Math.round(xs.invert(p.x) * 10) / 10, -3, 3), V.clamp(Math.round(ys.invert(p.y) * 10) / 10, -2, 2)]; draw1(); }
+  });
+  var PEN = V.bindRadios('v1-pen', function (v) { s1.pen = v; draw1(); });
+  var ST = V.bindSlider('#v1-t', { out: '#v1-t-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s1.t = v; draw1(); } });
+  var PC = V.bindCheck('#v1-path', function (on) { s1.path = on; draw1(); });
+  var TRY1 = { ridge: ['l2', 1, [2, 0.8], true], lasso: ['l1', 1, [2, 0.8], true], loose: ['l2', 3, [2, 0.8], true], edge: ['l1', 1.5, [1.5, 1.5], true], path: ['l1', 0.6, [2, 0.8], true] };
+  V.$$('[data-try]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var t = TRY1[btn.getAttribute('data-try')];
+      s1.pen = t[0]; s1.t = t[1]; s1.b = t[2].slice(); s1.path = t[3];
+      PEN.set(t[0], true); ST.set(t[1], true); PC.set(t[3], true);
+      draw1();
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw1();
+
+  /* ================= VIZ 2: coefficient paths ================= */
+  var D = (function () {
+    var r = V.rng(4), n = 60, X = [], y = [], tb = [2, 0, -1.5, 0, 0.8], i, j;
+    for (i = 0; i < n; i++) { var z1 = V.gauss(r); X.push([z1, 0.8 * z1 + 0.6 * V.gauss(r), V.gauss(r), V.gauss(r), V.gauss(r)]); }
+    for (j = 0; j < 5; j++) {
+      var col = X.map(function (rw) { return rw[j]; }), m = V.mean(col), sd = Math.sqrt(V.variance(col));
+      X.forEach(function (rw) { rw[j] = (rw[j] - m) / sd; });
+    }
+    X.forEach(function (rw) { y.push(vec.dot(rw, tb) + V.gauss(r, 0, 1.5)); });
+    var my = V.mean(y);
+    return { X: X, y: y.map(function (v) { return v - my; }) };
+  })();
+  var XtX = mat.mul(mat.T(D.X), D.X), Xty = mat.mulVec(mat.T(D.X), D.y);
+  function ridge(lam) { var G = XtX.map(function (row, i) { return row.map(function (v, j) { return v + (i === j ? lam : 0); }); }); return mat.solve(G, Xty); }
+  function lasso(lam, warm) {
+    var X = D.X, y = D.y, n = X.length, p = 5, b = warm ? warm.slice() : [0, 0, 0, 0, 0], i, j;
+    var res = y.map(function (v, i2) { return v - vec.dot(X[i2], b); });
+    for (var it = 0; it < 3000; it++) {
+      var maxd = 0;
+      for (j = 0; j < p; j++) {
+        var rho = 0; for (i = 0; i < n; i++) rho += X[i][j] * (res[i] + X[i][j] * b[j]);
+        var nb = Math.sign(rho) * Math.max(Math.abs(rho) - lam / 2, 0) / XtX[j][j];
+        var dlt = nb - b[j];
+        if (dlt) { for (i = 0; i < n; i++) res[i] -= X[i][j] * dlt; b[j] = nb; if (Math.abs(dlt) > maxd) maxd = Math.abs(dlt); }
+      }
+      if (maxd < 1e-11) break;
+    }
+    return b;
+  }
+  var LGRID = V.linspace(-1, 3, 81), PR = [], PL = [], warm = null;
+  LGRID.forEach(function (lg, i) { PR[i] = ridge(Math.pow(10, lg)); warm = lasso(Math.pow(10, lg), warm); PL[i] = warm.slice(); });
+  var COLS = ['blue', 'violet', 'red', 'gold', 'green'];
+  var svg2 = V.$('#v2-svg');
+  var P2 = V.plot(svg2, { w: 640, h: 320, m: { t: 16, r: 44, b: 40, l: 44 }, x: [-1, 3], y: [-2.2, 2.4] });
+  V.axes(P2.layer('axes', true), P2.xs, P2.ys, { xTicks: 4, yTicks: 5, xLabel: 'λ (log scale)', yLabel: 'coefficient', fmtX: function (v) { return v === 0 ? '1' : v === 1 ? '10' : '10' + V.supText(v); }, origin: false });
+  V.svg('line', { x1: P2.x0, x2: P2.x1, y1: P2.ys(0), y2: P2.ys(0), 'class': 'curve thin s-muted' }, P2.layer('zero'));
+  var linesG = P2.layer('lines'), markG = P2.layer('mark', true);
+  var s2 = { pen: 'l1', lg: 1 };
+  function coefAt(lg) {
+    var lam = Math.pow(10, lg);
+    if (s2.pen === 'l2') return ridge(lam);
+    var i = Math.round((lg + 1) / 0.05); i = V.clamp(i, 0, LGRID.length - 1);
+    return lasso(lam, PL[i]);
+  }
+  function draw2() {
+    var arr = s2.pen === 'l2' ? PR : PL;
+    V.clear(linesG);
+    for (var j = 0; j < 5; j++) {
+      var pts = LGRID.map(function (lg, i) { return [P2.xs(lg), P2.ys(arr[i][j])]; });
+      V.svg('path', { d: V.path(pts), 'class': 'curve s-' + COLS[j] }, linesG);
+      V.svg('text', { x: P2.x1 + 4, y: P2.ys(arr[arr.length - 1][j]) + 4 + (j - 2) * 9, 'class': 'lbl-sm f-' + COLS[j], text: 'β' + V.subText(j + 1) }, linesG);
+    }
+    var b = coefAt(s2.lg);
+    V.clear(markG);
+    V.svg('line', { x1: P2.xs(s2.lg), x2: P2.xs(s2.lg), y1: P2.y1, y2: P2.y0, 'class': 'curve thin s-accent' }, markG);
+    b.forEach(function (v, j) { V.svg('circle', { cx: P2.xs(s2.lg), cy: P2.ys(v), r: 4, 'class': 'f-' + COLS[j] }, markG); });
+    var zeros = b.filter(function (v) { return Math.abs(v) < 1e-9; }).length;
+    function f(v) { return Math.abs(v) < 1e-9 ? '0' : V.fmt(v, 2); }
+    V.text('#v2-b12', f(b[0]) + ', ' + f(b[1]));
+    V.text('#v2-b345', f(b[2]) + ', ' + f(b[3]) + ', ' + f(b[4]));
+    V.text('#v2-zeros', zeros + ' of 5');
+    var el = V.$('#v2-verdict'), lam = Math.pow(10, s2.lg), msg, cls = '';
+    if (s2.pen === 'l2') msg = 'Ridge at λ = ' + V.num(lam, 3) + ': every coefficient is pulled toward 0, none exactly 0. Correlated features 1 and 2 share the weight.';
+    else if (zeros === 5) { msg = 'LASSO at λ = ' + V.num(lam, 3) + ': all coefficients are 0. The model predicts the average of y.'; cls = 'bad'; }
+    else { msg = 'LASSO at λ = ' + V.num(lam, 3) + ': ' + zeros + ' coefficient' + (zeros === 1 ? ' is' : 's are') + ' exactly 0, so ' + (5 - zeros) + ' feature' + (5 - zeros === 1 ? '' : 's') + ' remain.'; cls = zeros ? 'good' : ''; }
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+  var PEN2 = V.bindRadios('v2-pen', function (v) { s2.pen = v; draw2(); });
+  var SL = V.bindSlider('#v2-lam', { out: '#v2-lam-out', fmt: function (v) { return V.fmt(v, 2) + '  (λ ≈ ' + V.num(Math.pow(10, v), 3) + ')'; }, onInput: function (v) { s2.lg = v; draw2(); } });
+  var TRY2 = { l60: ['l1', Math.log10(60)], r60: ['l2', Math.log10(60)], r30: ['l2', Math.log10(30)], lmax: ['l1', 3] };
+  V.$$('[data-try2]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var t = TRY2[btn.getAttribute('data-try2')];
+      s2.pen = t[0]; s2.lg = t[1];
+      PEN2.set(t[0], true); SL.set(t[1], true);
+      s2.lg = t[1];
+      draw2();
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw2();
+
+  /* ================= Static figure: 1-D shrinkage ================= */
+  var svg3 = V.$('#v3-svg');
+  var P3 = V.plot(svg3, { w: 640, h: 300, m: { t: 16, r: 16, b: 36, l: 44 }, x: [-4, 4], y: [-4, 4] });
+  V.axes(P3.layer('axes', true), P3.xs, P3.ys, { xTicks: 8, yTicks: 8, xLabel: 'OLS value b', yLabel: 'regularized β̂', origin: true });
+  var g3 = P3.layer('lines');
+  V.svg('path', { d: V.fnPath(function (b) { return b; }, P3.xs, P3.ys, -4, 4, 2), 'class': 'curve thin dashed s-muted' }, g3);
+  V.svg('path', { d: V.fnPath(function (b) { return b / 2; }, P3.xs, P3.ys, -4, 4, 2), 'class': 'curve s-blue' }, g3);
+  V.svg('path', { d: V.fnPath(function (b) { return Math.sign(b) * Math.max(Math.abs(b) - 1, 0); }, P3.xs, P3.ys, -4, 4, 400), 'class': 'curve s-violet' }, g3);
+  var lab = P3.layer('lab', true);
+  V.svg('line', { x1: P3.xs(-1.6), y1: P3.ys(2.1), x2: P3.xs(-0.5), y2: P3.ys(0.05), 'class': 'leader' }, lab);
+  V.svg('text', { x: P3.xs(-1.7), y: P3.ys(2.3), 'text-anchor': 'end', 'class': 'ann', text: 'LASSO: exactly 0 for |b| ≤ 1' }, lab);
+})();
+/* ================= GO DEEPER: worked-example steppers and mistake picture ================= */
+(function () {
+  'use strict';
+  function vis(el, on) { V.attr(el, { visibility: on ? null : 'hidden' }); }
+
+  /* ---- Example 1: ridge on twin features ---- */
+  var X = [[1, 1], [2, 2]], Y = [1, 2], LAM = 1;
+  var XtX = V.mat.mul(V.mat.T(X), X), XtY = V.mat.mulVec(V.mat.T(X), Y);
+  var A = [[XtX[0][0] + LAM, XtX[0][1]], [XtX[1][0], XtX[1][1] + LAM]];
+  var beta = V.mat.mulVec(V.mat.inv2(A), XtY);
+  var svgA = V.$('#ws1-svg');
+  var W = 320, H = 230, M = { t: 18, r: 12, b: 34, l: 36 };
+  var yR = [-0.6, 1.4], ppu = (H - M.t - M.b) / (yR[1] - yR[0]);
+  var PA = V.plot(svgA, { w: W, h: H, m: M, x: [-0.9, -0.9 + (W - M.l - M.r) / ppu], y: yR });
+  V.axes(PA.layer('axes', true), PA.xs, PA.ys, { xTicks: 5, yTicks: 4, origin: true, xLabel: 'β₁', yLabel: 'β₂' });
+  var lineG = PA.layer('ols');
+  V.svg('line', { x1: PA.xs(-0.6), y1: PA.ys(1.6), x2: PA.xs(1.6), y2: PA.ys(-0.6), 'class': 'curve thin dashed s-muted' }, lineG);
+  V.svg('text', { x: PA.xs(1.05), y: PA.ys(0.05) - 6, 'class': 'lbl-sm', text: 'β₁ + β₂ = 1' }, lineG);
+  var r = Math.sqrt(beta[0] * beta[0] + beta[1] * beta[1]);
+  var circ = V.svg('circle', { cx: PA.xs(0), cy: PA.ys(0), r: r * ppu, 'class': 'curve thin s-violet', fill: 'none' }, PA.layer('circ'));
+  var pt = V.svg('circle', { cx: PA.xs(beta[0]), cy: PA.ys(beta[1]), r: 6, 'class': 'f-accent' }, PA.layer('pt'));
+  var ex = PA.layer('ex');
+  [[1, 0], [0, 1]].forEach(function (p) { V.svg('circle', { cx: PA.xs(p[0]), cy: PA.ys(p[1]), r: 4, 'class': 'f-blue' }, ex); });
+  function drawA(i) {
+    vis(lineG, i >= 1); vis(ex, i === 1); vis(pt, i >= 4); vis(circ, i >= 4);
+    var cap = 'det XᵀX = ' + V.num(V.mat.det2(XtX), 3);
+    if (i === 1) cap = 'every point on the dashed line fits perfectly';
+    if (i === 2) cap = 'XᵀY = (' + XtY[0] + ', ' + XtY[1] + ')';
+    if (i === 3) cap = 'det(XᵀX + I) = ' + V.num(V.mat.det2(A), 3);
+    if (i === 4) cap = 'β̂ = (' + V.fmt(beta[0], 3) + ', ' + V.fmt(beta[1], 3) + ')';
+    if (i === 5) cap = 'ŷ = (' + X.map(function (row) { return V.fmt(V.vec.dot(row, beta), 3); }).join(', ') + ')';
+    V.text('#ws1-cap', cap);
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Example 2: LASSO objective in one coefficient ---- */
+  var B = 2;
+  function gl(l) { return function (x) { return (x - B) * (x - B) + l * Math.abs(x); }; }
+  function gr(l) { return function (x) { return (x - B) * (x - B) + l * x * x; }; }
+  function soft(l) { return Math.sign(B) * Math.max(Math.abs(B) - l / 2, 0); }
+  var svgB = V.$('#ws2-svg');
+  var PB = V.plot(svgB, { w: 320, h: 230, m: { t: 18, r: 12, b: 34, l: 36 }, x: [-1, 3], y: [0, 12] });
+  V.axes(PB.layer('axes', true), PB.xs, PB.ys, { xTicks: 4, yTicks: 4, xLabel: 'β', yLabel: 'g(β)' });
+  var curL = V.svg('path', { 'class': 'curve s-violet' }, PB.layer('lasso'));
+  var curR = V.svg('path', { 'class': 'curve thin dashed s-blue' }, PB.layer('ridge'));
+  var dotR = V.svg('circle', { r: 5, 'class': 'f-blue' }, PB.layer('dotr'));
+  var dotL = V.svg('circle', { r: 6, 'class': 'f-accent' }, PB.layer('dotl'));
+  var STEP = [0, 2, 2, 6, 6, 6, 6];
+  var probe = PB.layer('probe');
+  [-0.5, 0.5].forEach(function (x) { V.svg('circle', { cx: PB.xs(x), cy: PB.ys(gl(6)(x)), r: 4, 'class': 'f-red' }, probe); });
+  function drawB(i) {
+    var l = STEP[i], m = soft(l);
+    V.attr(curL, { d: V.fnPath(gl(l), PB.xs, PB.ys, -1, 3, 200) });
+    V.attr(dotL, { cx: PB.xs(m), cy: PB.ys(gl(l)(m)) });
+    var rb = B / (1 + l);
+    V.attr(curR, { d: V.fnPath(gr(l), PB.xs, PB.ys, -1, 3, 200) });
+    V.attr(dotR, { cx: PB.xs(rb), cy: PB.ys(gr(l)(rb)) });
+    vis(curR, i === 5); vis(dotR, i === 5); vis(probe, i === 4);
+    var cap = 'λ = ' + l + ': LASSO β̂ = ' + V.num(m, 3) + ', g = ' + V.num(gl(l)(m), 3);
+    if (i === 0) cap = 'no penalty: (β − 2)², lowest at b = 2';
+    if (i === 4) cap = 'λ = 6: g(−0.5) = ' + V.num(gl(6)(-0.5), 3) + ', g(0) = ' + V.num(gl(6)(0), 3) + ', g(0.5) = ' + V.num(gl(6)(0.5), 3);
+    if (i === 5) cap = 'λ = 6: ridge β̂ = ' + V.fmt(rb, 3) + ' (blue), LASSO 0';
+    if (i === 6) cap = 'soft-threshold: (' + [2, 4].map(function (b) { return V.num(Math.max(b - l / 2, 0), 3); }).join(', ') + ')';
+    V.text('#ws2-cap', cap);
+  }
+  V.stepper('#ws2', { onStep: drawB });
+
+  /* ---- Mistake picture: coefficient vs lambda ---- */
+  var svgM = V.$('#mk1-svg');
+  V.attr(svgM, { viewBox: '0 0 420 170' });
+  var xs = V.scale([0, 10], [40, 400]), ys = V.scale([0, 2.2], [140, 12]);
+  V.svg('line', { x1: 40, x2: 400, y1: ys(0), y2: ys(0), 'class': 'ax' }, svgM);
+  V.svg('line', { x1: 40, x2: 40, y1: ys(0), y2: ys(2.2), 'class': 'ax' }, svgM);
+  [0, 2, 4, 6, 8, 10].forEach(function (t) { V.svg('text', { x: xs(t), y: 156, 'text-anchor': 'middle', 'class': 'tick', text: t }, svgM); });
+  [0, 1, 2].forEach(function (t) { V.svg('text', { x: 34, y: ys(t) + 4, 'text-anchor': 'end', 'class': 'tick', text: t }, svgM); });
+  V.svg('path', { d: V.fnPath(function (l) { return B / (1 + l); }, xs, ys, 0, 10, 120), 'class': 'curve s-blue' }, svgM);
+  V.svg('path', { d: V.fnPath(function (l) { return Math.max(B - l / 2, 0); }, xs, ys, 0, 10, 201), 'class': 'curve s-violet' }, svgM);
+  V.svg('circle', { cx: xs(4), cy: ys(0), r: 4, 'class': 'f-accent' }, svgM);
+  V.svg('text', { x: xs(4) + 6, y: ys(0) - 8, 'class': 'lbl-sm', text: 'LASSO hits 0 at λ = 4' }, svgM);
+  V.svg('text', { x: xs(8), y: ys(B / 9) - 8, 'text-anchor': 'middle', 'class': 'lbl-sm', text: 'ridge: ' + V.fmt(B / 9, 2) + ' at λ = 8' }, svgM);
+  V.svg('text', { x: 400, y: 168, 'text-anchor': 'end', 'class': 'lbl-muted', text: 'λ' }, svgM);
+})();
+</script>
+</body>
+</html>

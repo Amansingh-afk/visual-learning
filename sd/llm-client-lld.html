@@ -1,0 +1,1003 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM client SDK (LLD) · System design</title>
+<meta name="description" content="How to answer &quot;build a resilient LLM client SDK&quot; out loud: a provider strategy, error classification, retries with full jitter and Retry-After, a fallback chain with circuit breakers, a streaming SSE parser, token budgets and structured-output repair, with complete stdlib Python and tests.">
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/sd.css">
+<script src="../assets/viz.js"></script>
+<script src="../assets/sd.js"></script>
+<style>
+.sd-spine{margin:1.6rem 0 .75rem;padding:14px 18px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--radius);background:var(--surface)}
+.sd-spine ol{margin:.5rem 0 .7rem;padding-left:1.5rem}
+.sd-spine li{margin:.25rem 0}
+.sd-spine .ph{font-size:.72rem;font-weight:600;color:var(--muted);margin-left:.35rem;white-space:nowrap}
+.sd-spine .depth-note{font-size:.9rem;color:var(--muted);margin:0}
+.sd-words{margin:.5rem 0 .6rem;padding:8px 12px;list-style:none;border:1px dashed var(--line-strong);border-radius:var(--radius-sm);font-size:.88rem;color:var(--ink-2)}
+.sd-words li{margin:.2rem 0}
+.sd-words b{color:var(--ink)}
+.sd-words-label{display:block;font-size:.72rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-top:.4rem}
+.depth-rule{display:flex;align-items:center;gap:12px;margin:1.25rem 0 1.5rem;font-size:.72rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.depth-rule::before,.depth-rule::after{content:"";flex:1;border-top:1px dashed var(--line-strong)}
+.nd { display: inline-block; margin-left: 4px; padding: 0 7px; border: 1px solid var(--gold); border-radius: 999px; font-size: 0.7rem; font-weight: 600; line-height: 1.5; color: var(--gold); background: var(--gold-soft); white-space: nowrap; vertical-align: 1px; }
+.wb-lead { margin: 1em 0 0.3em; }
+details.full-code > summary { font-family: var(--mono); font-size: 0.86rem; }
+details.full-code .sd-code { margin-bottom: 0.4em; }
+ul.sd-push { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+ul.sd-push > li { margin: 0; padding: 12px 16px; border: 1px solid var(--line); border-left: 3px solid var(--gold); border-radius: var(--radius); background: var(--surface); }
+ul.sd-push .pb-q { margin: 0 0 4px; font-weight: 650; color: var(--ink); }
+ul.sd-push .pb-a { margin: 0; color: var(--ink-2); }
+</style>
+</head>
+<body class="sd-page">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <a href="index.html" aria-current="page">System design</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">System design</a></li>
+    <li aria-current="page">LLM client SDK (LLD)</li>
+  </ol>
+</nav>
+
+<main id="main">
+<div class="sd-wrap">
+
+<header class="hero">
+  <p class="kicker">System design · AI-era design 13 of 16</p>
+  <h1>Build a resilient LLM client SDK</h1>
+  <p class="big-idea">Every LLM call fails sometimes. The marks are in <em>classifying the error before you retry it</em>, never retrying a stream after the first token, and paying for tokens before you spend them.</p>
+  <div class="hero-meta"><span>45-60 minute machine coding</span><span>Level: mid to senior</span><span>Uses: <a href="behavioral.html">strategy, chain of responsibility</a>, <a href="reliability.html">retries, circuit breakers</a>, <a href="llm-gateway.html">the gateway version</a></span></div>
+</header>
+
+<section class="sd-ask" aria-label="The question">
+  <div class="sd-q">
+    <span class="sd-label">The question</span>
+    <p class="sd-q-text">Our services call several LLM providers. Design the client library they all use. It should retry sensibly, fall back to another provider, support streaming, stop a team from overspending, and return valid JSON when asked for it.</p>
+    <p class="sd-q-meta">A common machine-coding round at AI product companies. Tricky because streaming, retries and budgets interact.</p>
+  </div>
+  <div class="sd-testing">
+    <span class="sd-label">What they are really testing</span>
+    <ul>
+      <li>Do you sort errors into "retry", "fall back" and "fail now", with reasons?</li>
+      <li>Do you see why a stream cannot be retried once tokens reach the user?</li>
+      <li>Is it testable: injected clock, sleep and random, and a fake provider?</li>
+    </ul>
+  </div>
+</section>
+
+<section class="sd-sec" id="spine" aria-labelledby="h-spine">
+  <div class="sd-spine">
+    <span class="sd-label" id="h-spine">The spine: the 12 lines to actually say, in order</span>
+    <span class="sd-words-label">Words you need first</span>
+    <ul class="sd-words">
+      <li><b>Full jitter</b>: wait a random time between 0 and the capped backoff, so clients don't retry in sync.</li>
+      <li><b>Circuit breaker</b>: closed (calls pass), open (skip the provider), half-open (one trial call decides).</li>
+      <li><b>Retry-After</b>: a header where the provider says how long to wait.</li>
+      <li><b>SSE</b>: server-sent events: <code>data:</code> lines separated by blank lines, streamed over one response.</li>
+    </ul>
+    <ol>
+      <li>It's an in-process library every service imports. One call shape, many providers behind it. <span class="ph">clarify</span></li>
+      <li>Three methods: <code>complete</code>, <code>stream</code> and <code>complete_json</code>. <span class="ph">classes</span></li>
+      <li>Provider is a strategy: one adapter per vendor, plus a fake one for tests. <span class="ph">patterns</span></li>
+      <li>I classify errors first. 429, 5xx and timeouts retry. 400, auth and context-too-long never do. <span class="ph">code</span></li>
+      <li>Retries use exponential backoff with full jitter, capped, and they honour Retry-After. <span class="ph">code</span></li>
+      <li>Four attempts per provider, all inside one overall deadline of about 60 seconds. <span class="ph">code</span></li>
+      <li>Then a fallback chain tries the next provider. A circuit breaker skips a dead one for 30 seconds. <span class="ph">patterns</span></li>
+      <li>Streams retry only before the first token. After that I raise StreamInterrupted. <span class="ph">code</span></li>
+      <li>The SSE parser buffers bytes and decodes only whole events, so split reads are safe. <span class="ph">code</span></li>
+      <li>Budgets reserve the worst case before a call, then settle to real usage after. <span class="ph">code</span></li>
+      <li>JSON output: repair locally first, then one re-ask with the error, then fail. <span class="ph">code</span></li>
+      <li>Clock, sleep and random are injected, so every test is exact and nothing sleeps. <span class="ph">tests</span></li>
+    </ol>
+    <p class="depth-note">Everything below the spine is depth. Say the spine first, then open the part the interviewer digs into.</p>
+  </div>
+</section>
+
+<p class="depth-rule">Depth below</p>
+
+<nav class="timebar sticky" aria-label="Time budget for a 60-minute LLD round">
+  <span class="sd-label"><span>Time budget</span><span>60 min</span></span>
+  <ol>
+    <li style="--m:5"><a href="#p-clarify"><span class="tb-n">1</span><span class="tb-name">Clarify</span><span class="tb-min">0-5</span></a></li>
+    <li style="--m:5"><a href="#p-entities"><span class="tb-n">2</span><span class="tb-name">Entities</span><span class="tb-min">5-10</span></a></li>
+    <li style="--m:10"><a href="#p-classes"><span class="tb-n">3</span><span class="tb-name">Class diagram</span><span class="tb-min">10-20</span></a></li>
+    <li style="--m:5"><a href="#p-patterns"><span class="tb-n">4</span><span class="tb-name">Patterns</span><span class="tb-min">20-25</span></a></li>
+    <li style="--m:20"><a href="#p-code"><span class="tb-n">5</span><span class="tb-name">Code</span><span class="tb-min">25-45</span></a></li>
+    <li style="--m:7"><a href="#p-concurrency"><span class="tb-n">6</span><span class="tb-name">Concurrency</span><span class="tb-min">45-52</span></a></li>
+    <li style="--m:5"><a href="#p-tests"><span class="tb-n">7</span><span class="tb-name">Tests</span><span class="tb-min">52-57</span></a></li>
+    <li style="--m:3"><a href="#p-wrap"><span class="tb-n">8</span><span class="tb-name">Wrap-up</span><span class="tb-min">57-60</span></a></li>
+  </ol>
+</nav>
+
+<!-- ===================== 1. CLARIFY ===================== -->
+<section class="phase" id="p-clarify" aria-labelledby="h-clarify">
+  <div class="phase-head"><span class="phase-tag">1 · Clarify</span><h2 id="h-clarify">Scope: a library, not a gateway</h2><span class="phase-time">min 0-5</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Let me check the scope first. This is a library inside each service, not a central gateway. A gateway is the HLD version, and I'll say where they meet at the end.</li>
+      </ul>
+      <ul class="req">
+        <li><b>F1</b> <code>complete(req)</code> returns text, token usage, cost and which provider answered.</li>
+        <li><b>F2</b> <code>stream(req)</code> yields text pieces as they arrive over server-sent events (SSE).</li>
+        <li><b>F3</b> Retries on 429, 5xx and timeouts, with backoff. A fallback chain across providers.</li>
+        <li><b>F4</b> A token budget per team or tenant. Refuse before calling, not after.</li>
+        <li><b>F5</b> <code>complete_json(req, schema)</code> returns a dict that passed validation, or raises.</li>
+        <li><b>N1</b> Thread-safe: one client shared by a whole web server's threads.</li>
+        <li><b>N2</b> Testable offline: no network, no real sleeps, deterministic jitter.</li>
+        <li class="out"><b>—</b> Out of scope: a shared limit across pods, prompt caching, the HTTP transport itself.</li>
+      </ul>
+      <p>Three questions change the code. "Is a mid-stream failure shown to the user? If yes, I can't silently retry." "Is the budget per process or shared? I'll do per process, and say how Redis shares it." "Do all providers speak the same message format? I'll normalise to <code>(role, content)</code> pairs; each adapter converts."</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 0-5</span></p>
+      <ul>
+        <li><b>Why say this</b>"Library vs gateway" shows you know both exist. It also keeps the round on classes.</li>
+        <li><b>Draw now</b>The three method signatures and the Response fields.</li>
+        <li><b>Seniority signal</b>Asking about mid-stream failure up front. Most people find it only when coding.</li>
+        <li><b>Common mistake</b>Writing a 30-line retry decorator and calling it done.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 2. ENTITIES ===================== -->
+<section class="phase" id="p-entities" aria-labelledby="h-entities">
+  <div class="phase-head"><span class="phase-tag">2 · Entities</span><h2 id="h-entities">Errors first, then the objects</h2><span class="phase-time">min 5-10</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>The error table drives everything else, so I write it first.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <caption>What the client does per failure. "Fall back" means: after this provider's retries are used up, try the next one.</caption>
+          <thead><tr><th scope="col">Failure</th><th scope="col">Retry same provider?</th><th scope="col">Fall back?</th><th scope="col">Why</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">429 rate limited</th><td><span class="mark good">yes</span>, wait at least Retry-After</td><td>yes</td><td>Capacity comes back in seconds</td></tr>
+            <tr class="pick"><th scope="row">500, 502, 503, overloaded</th><td><span class="mark good">yes</span>, with backoff</td><td>yes</td><td>Usually transient on the provider side</td></tr>
+            <tr><th scope="row">Timeout before first token</th><td><span class="mark good">yes</span></td><td>yes</td><td>Nothing reached the user yet</td></tr>
+            <tr><th scope="row">400, 401, 403, context too long</th><td><span class="mark bad">no</span></td><td><span class="mark bad">no</span></td><td>Same request fails the same way. Fix the request. One exception: on context too long, fall back if the chain has a model with a larger context window.</td></tr>
+            <tr><th scope="row">Failure after first token</th><td><span class="mark bad">no</span></td><td><span class="mark bad">no</span></td><td>User saw text; a retry writes different text</td></tr>
+            <tr><th scope="row">Invalid JSON</th><td><span class="mark meh">one re-ask</span></td><td>no</td><td>Model's fault, so tell it the error</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Then the objects. <strong>Request</strong> and <strong>Response</strong> are frozen value objects. <strong>Provider</strong> is the abstract strategy. <strong>RetryPolicy</strong>, <strong>CircuitBreaker</strong> and <strong>TokenBudget</strong> are small policies. <strong>SSEParser</strong> turns bytes into events. <strong>LLMClient</strong> ties them together.</p>
+      <ul class="script">
+        <li>Retry decisions hang on the error class, not the status code in an if-chain. Each error class carries a <code>retryable</code> flag.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 5-10</span></p>
+      <ul>
+        <li><b>Why say this</b>The table is the design. Interviewers grade the "no" rows more than the "yes" rows.</li>
+        <li><b>Draw now</b>The table, or at least its first column and the yes/no.</li>
+        <li><b>Seniority signal</b>Context-too-long is a 400: no retry. Truncating or summarising is the caller's choice.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 3. CLASS DIAGRAM ===================== -->
+<section class="phase" id="p-classes" aria-labelledby="h-classes">
+  <div class="phase-head"><span class="phase-tag">3 · Class diagram</span><h2 id="h-classes">Class diagram, built up in four steps</h2><span class="phase-time">min 10-20</span></div>
+  <div class="beat full">
+    <div class="say">
+      <p>One client class owns the flow. Everything it depends on is an object I can replace in a test.</p>
+    </div>
+  </div>
+
+  <figure class="sd-fig" data-stepper id="uml" aria-labelledby="uml-title">
+    <p class="sd-fig-title" id="uml-title">LLM client SDK: class diagram</p>
+    <div class="sd-canvas" tabindex="0" role="region" aria-label="Class diagram, scrollable">
+      <svg class="sd-diagram" id="uml-svg" viewBox="0 0 880 460" role="img" aria-label="Class diagram. LLMClient takes a Request and returns a Response. It holds a list of Provider strategies, which HttpProvider and FakeProvider extend. LLMClient also owns a RetryPolicy, one CircuitBreaker per provider, an optional TokenBudget, and uses an SSEParser for streams."></svg>
+    </div>
+    <ol class="sd-steptext">
+      <li data-title="Client and values"><b>Client and values.</b> LLMClient has three public methods. Request and Response are frozen. Response carries usage, cost and which provider answered.</li>
+      <li data-title="Provider strategy"><b>Provider strategy.</b> Provider is abstract: <code>complete</code>, <code>stream</code> and its prices. HttpProvider is one per vendor. FakeProvider plays a script of replies and errors.</li>
+      <li data-title="Retry and breaker"><b>Retry and breaker.</b> RetryPolicy computes the delay. One CircuitBreaker per provider counts failures in a row.</li>
+      <li data-title="Stream and budget"><b>Stream and budget.</b> SSEParser turns any split of bytes into whole events. TokenBudget reserves and settles under a lock.</li>
+    </ol>
+    <ul class="sd-legend" aria-hidden="true"><li>△ extends</li><li>◆ owns</li><li>◇ holds</li><li>⇢ uses</li></ul>
+  </figure>
+
+  <div class="beat">
+    <div class="say">
+      <p>Retries live in the client, not in each provider. If each vendor SDK also retried, three SDK retries times four of mine would be 12 calls for one request.</p>
+      <ul class="script">
+        <li>Providers are dumb: one call, one attempt, raise a typed error. All policy lives in one place.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 10-20</span></p>
+      <ul>
+        <li><b>Why say this</b>"Where do retries live" is the classic layering question here. Answer it before they ask.</li>
+        <li><b>Seniority signal</b>Saying you set vendor SDK retries to zero.</li>
+        <li><b>Common mistake</b>A <code>BaseProvider</code> with retry logic copied into every subclass.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 4. PATTERNS ===================== -->
+<section class="phase" id="p-patterns" aria-labelledby="h-patterns">
+  <div class="phase-head"><span class="phase-tag">4 · Patterns</span><h2 id="h-patterns">Patterns and the core formulas</h2><span class="phase-time">min 20-25</span></div>
+  <div class="beat">
+    <div class="say">
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Pattern</th><th scope="col">Here</th><th scope="col">Why</th></tr></thead>
+          <tbody>
+            <tr class="pick"><th scope="row">Strategy</th><td>Provider adapters</td><td>Add a vendor without touching the client</td></tr>
+            <tr class="pick"><th scope="row">Chain of responsibility</th><td>The fallback list of providers</td><td>Order is config: cheap first, or best first</td></tr>
+            <tr><th scope="row">Circuit breaker</th><td>One per provider</td><td>Stop paying timeouts to a dead provider</td></tr>
+            <tr><th scope="row">Reserve then settle</th><td>TokenBudget</td><td>Concurrent calls can't all pass the check and overspend</td></tr>
+            <tr><th scope="row">Dependency injection</th><td>Clock, sleep, random seed</td><td>Exact tests with no sleeping</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The formulas, said once each:</p>
+      <ul>
+        <li><strong>Full jitter</strong>: <code>delay = uniform(0, min(cap, base * 2 ** attempt))</code>. With base 0.5 s, the caps are 0.5, 1 and 2 s, so three waits cost at most 3.5 s. Jitter stops a thousand clients retrying in lockstep.</li>
+        <li><strong>Retry-After</strong>: <code>delay = max(jittered, retry_after)</code>. The server knows when capacity comes back.</li>
+        <li><strong>Deadline</strong>: if <code>now + delay</code> passes the overall deadline, stop retrying and fall back now.</li>
+        <li><strong>Budget</strong>: reserve <code>estimated input + max_output_tokens</code>; after the call, add <code>actual − reserved</code>. On failure, refund all of it.</li>
+        <li><strong>Cost</strong>: <code>(in × price_in + out × price_out) ÷ 1,000,000</code>. 2,000 in and 500 out at $3 and $15 per million is about $0.014.</li>
+      </ul>
+      <p>Prices are rough 2026 ranges: about $0.10 to $15 per million input tokens and $0.40 to $75 per million output tokens, from small to frontier models. So the cost has to be per provider, not a constant.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 20-25</span></p>
+      <ul>
+        <li><b>Why say this</b>Write the five formulas before the code. The code becomes transcription.</li>
+        <li><b>Seniority signal</b>Output tokens cost 3 to 5 times input tokens. That's why <code>max_output_tokens</code> goes into the reservation.</li>
+        <li><b>Common mistake</b>Backoff with no jitter and no cap: synchronised retries and a 64-second wait.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 5. CODE ===================== -->
+<section class="phase" id="p-code" aria-labelledby="h-code">
+  <div class="phase-head"><span class="phase-tag">5 · Code</span><h2 id="h-code">Code</h2><span class="phase-time">min 25-45</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>I type the retry-and-fallback core first and run it. Then I grow it: typed errors, the breaker, streaming, the budget, then JSON.</p>
+      <p class="wb-lead"><strong>Whiteboard version</strong> (25 lines, about 10 minutes). The loop that matters: fallback chain outside, retries inside, full jitter, Retry-After as a floor.</p>
+      <figure class="sd-code core" data-lang="python">
+        <figcaption>retry_core.py · whiteboard version · runnable: <code>python3 retry_core.py</code></figcaption>
+        <pre><code>"""Whiteboard core: a fallback chain, each provider retried with full jitter."""
+import random
+import time
+
+
+class Retryable(Exception):                  # 429, 5xx, timeout. A 400 is not this.
+    def __init__(self, retry_after: float | None = None) -&gt; None:
+        self.retry_after = retry_after
+
+
+def call(providers, prompt, attempts=4, base=0.5, cap=20.0, sleep=time.sleep, rng=random.Random()):
+    last = None
+    for provider in providers:               # primary first, then fallbacks
+        for i in range(attempts):
+            try:
+                return provider(prompt)
+            except Retryable as e:
+                last = e
+                delay = rng.uniform(0, min(cap, base * 2 ** i))       # full jitter
+                if e.retry_after:
+                    delay = max(delay, e.retry_after)                 # server knows best
+                if i &lt; attempts - 1: sleep(delay)                     # no wait after the last try
+    raise RuntimeError("all providers failed") from last
+
+
+if __name__ == "__main__":
+    def down(p): raise Retryable(retry_after=2.0)
+    waits = []
+    assert call([down, lambda p: "ok " + p], "hi", sleep=waits.append) == "ok hi"
+    assert waits == [2.0, 2.0, 2.0]            # 4 attempts, 3 waits; Retry-After beat the jitter
+    print("core ok")</code></pre>
+      </figure>
+      <details class="more full-code">
+        <summary>Full runnable file: llm_client.py (424 lines)</summary>
+        <figure class="sd-code" data-lang="python">
+          <figcaption>llm_client.py · typed errors, providers, SSE parser, breaker, budget, JSON repair · runnable: <code>python3 llm_client.py</code></figcaption>
+          <pre><code>"""Resilient LLM client SDK: provider strategy, retries, fallback, streaming, budgets.
+
+Standard library only. The providers are fakes, so nothing leaves the process.
+Run:  python3 llm_client.py
+"""
+from __future__ import annotations
+
+import json
+import math
+import random
+import re
+import threading
+import time
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import Callable, Iterator
+
+
+# ---------- errors: the class decides retry, fall back, or fail ----------
+class LLMError(Exception):
+    retryable = False
+
+
+class RateLimited(LLMError):            # HTTP 429
+    retryable = True
+
+    def __init__(self, msg: str = "429", retry_after: float | None = None) -&gt; None:
+        super().__init__(msg)
+        self.retry_after = retry_after
+
+
+class ServerError(LLMError):            # HTTP 500, 502, 503, overloaded
+    retryable = True
+
+
+class Timeout(LLMError):                # connect, first-token or idle timeout
+    retryable = True
+
+
+class BadRequest(LLMError):             # 400, 401, 403, context too long: never retry
+    pass
+
+
+class StreamInterrupted(LLMError):      # failed after tokens reached the caller
+    pass
+
+
+class BudgetExceeded(LLMError):
+    pass
+
+
+class AllProvidersFailed(LLMError):
+    pass
+
+
+class InvalidOutput(LLMError):
+    pass
+
+
+# ---------- value objects ----------
+@dataclass(frozen=True)
+class Request:
+    messages: tuple[tuple[str, str], ...]      # (role, content)
+    max_output_tokens: int = 256
+    timeout_s: float = 30.0                    # handed to the HTTP client per attempt
+
+
+@dataclass(frozen=True)
+class Usage:
+    input_tokens: int
+    output_tokens: int
+
+
+@dataclass(frozen=True)
+class Response:
+    text: str
+    usage: Usage
+    provider: str
+    attempts: int
+    cost_usd: float
+
+
+def estimate_tokens(text: str) -&gt; int:
+    """Rough: about 4 characters per token for English. Real SDKs call the tokenizer."""
+    return max(1, math.ceil(len(text) / 4))
+
+
+# ---------- provider interface (strategy) ----------
+class Provider(ABC):
+    def __init__(self, name: str, usd_per_m_in: float, usd_per_m_out: float) -&gt; None:
+        self.name, self.usd_in, self.usd_out = name, usd_per_m_in, usd_per_m_out
+
+    @abstractmethod
+    def complete(self, req: Request) -&gt; tuple[str, Usage]: ...
+
+    @abstractmethod
+    def stream(self, req: Request) -&gt; Iterator[bytes]: ...   # raw SSE bytes, any split
+
+    def cost(self, u: Usage) -&gt; float:
+        return (u.input_tokens * self.usd_in + u.output_tokens * self.usd_out) / 1_000_000
+
+
+class FakeProvider(Provider):
+    """Plays a script of outcomes: a string reply, or an exception to raise.
+
+    A ("partial", text, exc) outcome streams some tokens and then fails.
+    """
+
+    def __init__(self, name: str, script: list, usd_in: float = 1.0, usd_out: float = 4.0) -&gt; None:
+        super().__init__(name, usd_in, usd_out)
+        self._script, self._lock, self.calls = list(script), threading.Lock(), 0
+
+    def _next(self):
+        with self._lock:
+            self.calls += 1
+            return self._script.pop(0) if len(self._script) &gt; 1 else self._script[0]
+
+    def complete(self, req: Request) -&gt; tuple[str, Usage]:
+        out = self._next()
+        if isinstance(out, Exception):
+            raise out
+        text = out if isinstance(out, str) else out[1]
+        prompt = " ".join(c for _, c in req.messages)
+        return text, Usage(estimate_tokens(prompt), estimate_tokens(text))
+
+    def stream(self, req: Request) -&gt; Iterator[bytes]:
+        out = self._next()
+        if isinstance(out, Exception):
+            raise out
+        text, fail = (out, None) if isinstance(out, str) else (out[1], out[2])
+        wire = b"".join(b"data: " + json.dumps({"delta": w}).encode() + b"\r\n\r\n"
+                        for w in re.findall(r"\S+\s*", text))
+        wire = b": keep-alive\n\n" + wire + (b"" if fail else b"data: [DONE]\n\n")
+        for i in range(0, len(wire), 7):          # 7-byte reads split events and characters
+            yield wire[i:i + 7]
+        if fail:
+            raise fail
+
+
+# ---------- streaming: server-sent events parser ----------
+class SSEParser:
+    """Feed raw bytes in any split; get complete `data:` payloads out."""
+
+    def __init__(self) -&gt; None:
+        self._buf = b""
+
+    def feed(self, chunk: bytes) -&gt; list[str]:
+        self._buf = (self._buf + chunk).replace(b"\r\n", b"\n")
+        events = []
+        while b"\n\n" in self._buf:
+            raw, self._buf = self._buf.split(b"\n\n", 1)
+            lines = raw.decode("utf-8").split("\n")       # decode only whole events
+            data = [ln[5:].lstrip() for ln in lines if ln.startswith("data:")]
+            if data:                                     # ": keep-alive" lines are skipped
+                events.append("\n".join(data))
+        return events
+
+
+# ---------- policies ----------
+@dataclass
+class RetryPolicy:
+    max_attempts: int = 4
+    base_s: float = 0.5
+    cap_s: float = 20.0
+
+    def delay(self, attempt: int, err: LLMError, rng: random.Random) -&gt; float:
+        d = rng.uniform(0, min(self.cap_s, self.base_s * 2 ** attempt))    # full jitter
+        hint = getattr(err, "retry_after", None)
+        return max(d, hint) if hint else d                                  # honour Retry-After
+
+
+class CircuitBreaker:
+    """Skip a provider after `threshold` failures in a row, for `cooldown_s`.
+
+    After the cooldown one trial call goes through (half-open). If it fails,
+    the breaker opens again at once.
+    """
+
+    def __init__(self, clock: Callable[[], float], threshold: int = 5, cooldown_s: float = 30.0) -&gt; None:
+        self.clock, self.threshold, self.cooldown = clock, threshold, cooldown_s
+        self.failures, self.open_until, self.tripped = 0, 0.0, False
+        self.probing = False                   # half-open: a trial call is in flight
+        self._lock = threading.Lock()
+
+    def allow(self) -&gt; bool:
+        with self._lock:
+            if self.clock() &lt; self.open_until:
+                return False                   # open: skip this provider
+            if self.tripped:                   # half-open: only the first caller gets through
+                if self.probing:
+                    return False
+                self.probing = True
+            return True
+
+    def record(self, ok: bool) -&gt; None:
+        with self._lock:
+            self.probing = False
+            if ok:
+                self.failures, self.tripped = 0, False
+                return
+            self.failures += 1
+            if self.failures &gt;= self.threshold or self.tripped:
+                self.open_until = self.clock() + self.cooldown
+                self.failures, self.tripped = 0, True
+
+
+class TokenBudget:
+    """Reserve the worst case before a call, settle to the real usage after."""
+
+    def __init__(self, limit_tokens: int) -&gt; None:
+        self.limit, self.used, self._lock = limit_tokens, 0, threading.Lock()
+
+    def reserve(self, n: int) -&gt; None:
+        with self._lock:
+            if self.used + n &gt; self.limit:
+                raise BudgetExceeded(f"need {n}, left {self.limit - self.used}")
+            self.used += n
+
+    def settle(self, reserved: int, actual: int) -&gt; None:
+        with self._lock:
+            self.used += actual - reserved
+
+
+# ---------- the client: fallback chain of providers, each with retries ----------
+class LLMClient:
+    def __init__(self, providers: list[Provider], retry: RetryPolicy | None = None,
+                 budget: TokenBudget | None = None, clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep, seed: int | None = None,
+                 deadline_s: float = 60.0) -&gt; None:
+        if not providers:
+            raise ValueError("need at least one provider")
+        self.providers, self.retry = providers, retry or RetryPolicy()
+        self.budget, self.clock, self.sleep = budget, clock, sleep
+        self.breakers = {p.name: CircuitBreaker(clock) for p in providers}
+        self.rng, self.deadline_s = random.Random(seed), deadline_s
+        self.log: list[str] = []
+        self._log_lock = threading.Lock()
+
+    def _note(self, s: str) -&gt; None:
+        with self._log_lock:
+            self.log.append(s)
+
+    def _healthy(self) -&gt; Iterator[Provider]:
+        for p in self.providers:
+            if self.breakers[p.name].allow():
+                yield p
+            else:
+                self._note(f"{p.name}:skipped-open")
+
+    def _retry_same(self, p: Provider, attempt: int, err: LLMError, deadline: float) -&gt; bool:
+        """True: sleep done, try this provider again. False: move down the chain."""
+        self._note(f"{p.name}:{type(err).__name__}")
+        self.breakers[p.name].record(False)
+        if not err.retryable:
+            raise err                                  # a 400 fails the same way everywhere
+        if not self.breakers[p.name].allow():
+            return False                               # breaker just opened
+        d = self.retry.delay(attempt, err, self.rng)
+        if attempt == self.retry.max_attempts - 1 or self.clock() + d &gt; deadline:
+            return False
+        self.sleep(d)
+        return True
+
+    def complete(self, req: Request) -&gt; Response:
+        reserved = self._reserve(req)
+        deadline, n, last_err = self.clock() + self.deadline_s, 0, None
+        try:
+            for p in self._healthy():
+                for attempt in range(self.retry.max_attempts):
+                    n += 1
+                    try:
+                        text, usage = p.complete(req)
+                    except LLMError as e:
+                        last_err = e
+                        if self._retry_same(p, attempt, e, deadline):
+                            continue
+                        break
+                    self.breakers[p.name].record(True)
+                    self._settle(reserved, usage)
+                    reserved = 0
+                    return Response(text, usage, p.name, n, p.cost(usage))
+            raise AllProvidersFailed(f"{n} attempts") from last_err
+        finally:
+            if reserved:                               # failed: give the reservation back
+                self._settle(reserved, None)
+
+    def stream(self, req: Request) -&gt; Iterator[str]:
+        """Retry and fall back only before the first token; after it, fail loudly."""
+        deadline, last_err = self.clock() + self.deadline_s, None
+        for p in self._healthy():
+            for attempt in range(self.retry.max_attempts):
+                started, parser = False, SSEParser()
+                try:
+                    for raw in p.stream(req):
+                        for data in parser.feed(raw):
+                            if data == "[DONE]":
+                                self.breakers[p.name].record(True)
+                                return
+                            started = True
+                            yield json.loads(data)["delta"]
+                    raise ServerError("stream ended without [DONE]")
+                except LLMError as e:
+                    if started:
+                        self._note(f"{p.name}:interrupted")
+                        raise StreamInterrupted(str(e)) from e
+                    last_err = e
+                    if not self._retry_same(p, attempt, e, deadline):
+                        break
+        raise AllProvidersFailed("stream") from last_err
+
+    def complete_json(self, req: Request, schema: dict[str, type], max_repairs: int = 1) -&gt; dict:
+        """Parse, validate, and on failure ask once more with the error attached."""
+        for i in range(max_repairs + 1):
+            resp = self.complete(req)
+            try:
+                return parse_json(resp.text, schema)
+            except InvalidOutput as e:
+                self._note(f"repair:{e}")
+                fix = ("user", f"Your reply was invalid ({e}). Reply with only a JSON object.")
+                req = Request(req.messages + (("assistant", resp.text), fix),
+                              req.max_output_tokens, req.timeout_s)
+        raise InvalidOutput("still invalid after repair")
+
+    def _reserve(self, req: Request) -&gt; int:
+        if not self.budget:
+            return 0
+        n = sum(estimate_tokens(c) for _, c in req.messages) + req.max_output_tokens
+        self.budget.reserve(n)
+        return n
+
+    def _settle(self, reserved: int, usage: Usage | None) -&gt; None:
+        if self.budget and reserved:
+            actual = usage.input_tokens + usage.output_tokens if usage else 0
+            self.budget.settle(reserved, actual)
+
+
+def parse_json(text: str, schema: dict[str, type]) -&gt; dict:
+    """Cheap local repair first: strip code fences, take the outermost {...}."""
+    s = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
+    start, end = s.find("{"), s.rfind("}")
+    if start &lt; 0 or end &lt; start:
+        raise InvalidOutput("no JSON object")
+    try:
+        obj = json.loads(s[start:end + 1])
+    except json.JSONDecodeError as e:
+        raise InvalidOutput(f"bad JSON: {e.msg}") from None
+    for key, typ in schema.items():
+        if not isinstance(obj.get(key), typ):
+            raise InvalidOutput(f"field '{key}' must be {typ.__name__}")
+    return obj
+
+
+if __name__ == "__main__":
+    waits: list[float] = []
+    ask = Request((("user", "Say hello"),), max_output_tokens=20)
+
+    # 1. 429 twice on the primary, then success: retries honour Retry-After.
+    primary = FakeProvider("primary", [RateLimited(retry_after=2.0), RateLimited(), "hello there"])
+    c = LLMClient([primary], sleep=waits.append, seed=1)
+    r = c.complete(ask)
+    assert (r.text, r.provider, r.attempts) == ("hello there", "primary", 3)
+    assert waits[0] &gt;= 2.0 and len(waits) == 2
+
+    # 2. Primary keeps failing with 503: fall back to the second provider.
+    down = FakeProvider("primary", [ServerError("503")])
+    backup = FakeProvider("backup", ["from backup"])
+    c = LLMClient([down, backup], sleep=lambda s: None, seed=1)
+    assert c.complete(ask).provider == "backup"
+    assert c.log == ["primary:ServerError"] * 4
+
+    # 3. A 400 is not retried and not sent to the backup.
+    bad = FakeProvider("primary", [BadRequest("context too long")])
+    c = LLMClient([bad, FakeProvider("backup", ["x"])], sleep=lambda s: None)
+    try:
+        c.complete(ask)
+        raise AssertionError("expected BadRequest")
+    except BadRequest:
+        assert bad.calls == 1
+
+    # 4. Streaming: 7-byte reads, CRLF, keep-alive and a split UTF-8 character.
+    text = "Grüße from the stream, ok"
+    c = LLMClient([FakeProvider("p", [Timeout("first token"), text])], sleep=lambda s: None)
+    assert "".join(c.stream(ask)) == text
+
+    # 5. Mid-stream failure: never silently retried (the user already saw tokens).
+    c = LLMClient([FakeProvider("p", [("partial", "one two three", ServerError("reset"))]),
+                   FakeProvider("q", ["never used"])], sleep=lambda s: None)
+    got: list[str] = []
+    try:
+        for tok in c.stream(ask):
+            got.append(tok)
+        raise AssertionError("expected StreamInterrupted")
+    except StreamInterrupted:
+        assert "".join(got) == "one two three" and c.log == ["p:interrupted"]
+
+    # 6. Structured output: fenced JSON is repaired locally; wrong type costs one re-ask.
+    c = LLMClient([FakeProvider("p", ['```json\n{"city": 7}\n```', 'Sure: {"city": "Pune"}'])],
+                  sleep=lambda s: None)
+    assert c.complete_json(ask, {"city": str}) == {"city": "Pune"}
+    assert c.log == ["repair:field 'city' must be str"]
+
+    # 7. Budget under 16 threads: reserve worst case, settle real usage, never overspend.
+    budget = TokenBudget(limit_tokens=500)
+    shared = LLMClient([FakeProvider("p", ["ok"])], budget=budget)
+    results: list[str] = []
+    lock = threading.Lock()
+
+    def worker() -&gt; None:
+        for _ in range(10):
+            try:
+                shared.complete(ask)
+                out = "ok"
+            except BudgetExceeded:
+                out = "refused"
+            with lock:
+                results.append(out)
+
+    threads = [threading.Thread(target=worker) for _ in range(16)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert budget.used &lt;= budget.limit and results.count("ok") == budget.used // 4
+    print(f"all checks passed ({results.count('ok')} calls fit a 500-token budget)")</code></pre>
+        </figure>
+      </details>
+      <p>Walking the demo. The primary returns 429 with Retry-After 2, then 429, then text: three attempts, and the first wait is at least 2 s. A provider stuck on 503 is tried four times, then the backup answers. A 400 is tried once and never reaches the backup. The stream test splits the bytes every 7, so events and the two-byte "ü" are cut in half; the text still comes out whole. A stream that dies after "one two three" raises StreamInterrupted, and the backup is never called.</p>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 25-45</span></p>
+      <ul>
+        <li><b>Why say this</b>The core runs in 10 minutes. Each later feature is one class plus one assert.</li>
+        <li><b>Seniority signal</b>The budget refund in a <code>finally</code>: a failed call must not eat the team's budget.</li>
+        <li><b>If short on time</b>Core, typed errors and the stream rule. Describe the breaker and budget with the formulas.</li>
+        <li><b>Common mistake</b>Decoding each network read as UTF-8. A character split across two reads raises an error.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 6. CONCURRENCY ===================== -->
+<section class="phase" id="p-concurrency" aria-labelledby="h-concurrency">
+  <div class="phase-head"><span class="phase-tag">6 · Concurrency + extensibility</span><h2 id="h-concurrency">Shared client, shared budget</h2><span class="phase-time">min 45-52</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>One client serves a whole server's threads. Three things are shared and mutable: the budget, each breaker, and the log. Each has its own small lock, held for a few arithmetic steps. Retry state is local to each call, so two calls never see each other's attempt counts.</p>
+      <p>The race to name: two threads both see 400 tokens left, both spend 300. Reserve-then-settle fixes it, because the check and the take happen under one lock. The demo runs 16 threads against a 500-token budget and asserts it never goes over.</p>
+      <div class="table-wrap">
+        <table class="sd-compare">
+          <thead><tr><th scope="col">Next requirement</th><th scope="col">What changes</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Budget shared by 200 pods</th><td>TokenBudget becomes a Redis counter. Reserve is a Lua script: check and <code>INCRBY</code> in one step.</td></tr>
+            <tr><th scope="row">asyncio services</th><td>An async Provider and client with the same shape. <code>asyncio.timeout</code> for deadlines, a Semaphore to cap concurrent calls.</td></tr>
+            <tr><th scope="row">Hedged requests <span class="nd">only if you can explain it in 2 sentences</span></th><td>If no first token after the p95 time, send a second request to another provider and keep the first that answers. Costs up to 2× tokens.</td></tr>
+            <tr><th scope="row">Native JSON mode</th><td>Use the provider's constrained decoding where it exists. Still validate: schema support differs by vendor.</td></tr>
+            <tr><th scope="row">Tracing</th><td>An observer hook per attempt: provider, status, latency, tokens. Feeds the cost dashboard.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 45-52</span></p>
+      <ul>
+        <li><b>Why say this</b>Naming the exact race, then the fix, is the whole concurrency answer.</li>
+        <li><b>Seniority signal</b>Per-call retry state. A shared "attempt" field on the client is a hidden bug.</li>
+        <li><b>Common mistake</b>One global lock around the whole HTTP call. Then the client does one request at a time.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 7. TESTS ===================== -->
+<section class="phase" id="p-tests" aria-labelledby="h-tests">
+  <div class="phase-head"><span class="phase-tag">7 · Tests</span><h2 id="h-tests">Tests and edge cases</h2><span class="phase-time">min 52-57</span></div>
+  <div class="beat">
+    <div class="say">
+      <p>Edge cases: delays stay under the cap; Retry-After beats jitter; a 90-second Retry-After past a 60-second deadline falls back at once; the breaker opens after five failures and half-opens after 30 s, letting only one trial call through; the SSE parser survives every possible split; a failed call refunds its reservation.</p>
+      <figure class="sd-code" data-lang="python">
+        <figcaption>test_llm_client.py · <code>python3 -m unittest test_llm_client</code></figcaption>
+        <pre><code>import unittest
+
+from llm_client import (BudgetExceeded, CircuitBreaker, FakeProvider, LLMClient, RateLimited,
+                        Request, RetryPolicy, SSEParser, ServerError, TokenBudget, parse_json,
+                        InvalidOutput)
+
+ASK = Request((("user", "Hi"),), max_output_tokens=10)
+
+
+class LLMClientTest(unittest.TestCase):
+    def test_backoff_is_capped_and_jittered(self) -&gt; None:
+        import random
+        rng, p = random.Random(3), RetryPolicy(base_s=0.5, cap_s=4.0)
+        delays = [p.delay(a, ServerError(), rng) for a in range(10)]
+        self.assertTrue(all(0 &lt;= d &lt;= 4.0 for d in delays))
+        self.assertGreater(len(set(delays)), 5)          # jitter: no two clients in lockstep
+
+    def test_retry_after_is_a_floor(self) -&gt; None:
+        waits: list[float] = []
+        c = LLMClient([FakeProvider("p", [RateLimited(retry_after=7.0), "ok"])],
+                      sleep=waits.append, seed=0)
+        c.complete(ASK)
+        self.assertGreaterEqual(waits[0], 7.0)
+
+    def test_deadline_stops_retries_and_falls_back(self) -&gt; None:
+        c = LLMClient([FakeProvider("a", [RateLimited(retry_after=90.0)]),
+                       FakeProvider("b", ["ok"])], sleep=lambda s: None, deadline_s=60)
+        self.assertEqual(c.complete(ASK).provider, "b")
+        self.assertEqual(c.log, ["a:RateLimited"])       # a 90 s wait would blow the deadline
+
+    def test_breaker_opens_after_five_failures(self) -&gt; None:
+        t = [0.0]
+        flaky = FakeProvider("a", [ServerError()])
+        c = LLMClient([flaky, FakeProvider("b", ["ok"])], sleep=lambda s: None,
+                      clock=lambda: t[0], retry=RetryPolicy(max_attempts=5))
+        c.complete(ASK)                                  # 5 failures: breaker opens
+        c.complete(ASK)
+        self.assertEqual(flaky.calls, 5)                 # second call skipped "a"
+        t[0] = 31.0                                      # cooldown over: half-open trial
+        c.complete(ASK)
+        self.assertEqual(flaky.calls, 6)
+
+    def test_half_open_lets_one_trial_through(self) -&gt; None:
+        t = [0.0]
+        b = CircuitBreaker(lambda: t[0], threshold=1, cooldown_s=30)
+        b.record(False)                                  # trips
+        t[0] = 31.0
+        self.assertEqual([b.allow(), b.allow()], [True, False])   # second caller waits
+        b.record(True)
+        self.assertTrue(b.allow())                       # trial passed: closed again
+
+    def test_sse_parser_any_split(self) -&gt; None:
+        wire = 'data: {"delta": "é"}\n\ndata: [DONE]\n\n'.encode()
+        for cut in range(1, len(wire)):
+            p = SSEParser()
+            out = p.feed(wire[:cut]) + p.feed(wire[cut:])
+            self.assertEqual(out, ['{"delta": "é"}', "[DONE]"])
+
+    def test_failed_call_refunds_budget(self) -&gt; None:
+        b = TokenBudget(100)
+        c = LLMClient([FakeProvider("a", [ServerError()])], budget=b, sleep=lambda s: None)
+        with self.assertRaises(Exception):
+            c.complete(ASK)
+        self.assertEqual(b.used, 0)
+
+    def test_budget_refuses_before_calling(self) -&gt; None:
+        p = FakeProvider("a", ["ok"])
+        c = LLMClient([p], budget=TokenBudget(5))
+        with self.assertRaises(BudgetExceeded):
+            c.complete(ASK)
+        self.assertEqual(p.calls, 0)
+
+    def test_parse_json_rejects_prose(self) -&gt; None:
+        with self.assertRaises(InvalidOutput):
+            parse_json("I cannot help with that.", {"x": int})
+
+
+if __name__ == "__main__":
+    unittest.main()</code></pre>
+      </figure>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 52-57</span></p>
+      <ul>
+        <li><b>Why say this</b>The "every split point" loop is a cheap, complete test of the parser. It finds the UTF-8 bug at once.</li>
+        <li><b>Common mistake</b>Tests that call a real API. They are slow, cost money and flake.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== 8. WRAP-UP ===================== -->
+<section class="phase" id="p-wrap" aria-labelledby="h-wrap">
+  <div class="phase-head"><span class="phase-tag">8 · Wrap-up</span><h2 id="h-wrap">Wrap-up</h2><span class="phase-time">min 57-60</span></div>
+  <div class="beat">
+    <div class="say">
+      <ul class="script">
+        <li>Errors are classified first, so only 429, 5xx and early timeouts retry. Retries use capped full jitter under one deadline, then a fallback chain with breakers. Streams never retry after the first token. Budgets reserve before and settle after. Everything time-based is injected, so the tests are exact.</li>
+      </ul>
+    </div>
+    <aside class="coach" aria-label="Coach note">
+      <p class="coach-label">Coach note <span class="coach-time">min 57-60</span></p>
+      <ul>
+        <li><b>Why say this</b>End by linking to the gateway: "across 200 services, this policy moves into a gateway, and this client gets thin."</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================== PUSH BACK ===================== -->
+<section class="sd-sec" id="push-back" aria-labelledby="h-push">
+  <div class="sd-sec-head"><span class="sd-label">Hold your ground</span><h2 id="h-push">They push back</h2><p>Three challenges to the main choices, each with a two-sentence reply.</p></div>
+  <ul class="sd-push">
+    <li><p class="pb-q">"Why not just use each vendor's SDK and its built-in retries?"</p><p class="pb-a">Vendor retries only know one provider, so they can't fall back, respect my deadline or charge my budget. I set them to zero and keep one policy, otherwise retries multiply to 12 calls for one request.</p></li>
+    <li><p class="pb-q">"Why not retry a failed stream on the backup provider?"</p><p class="pb-a">The user has already read part of an answer, and a new call writes different text, so splicing gives nonsense. I raise StreamInterrupted and let the UI offer "regenerate", which clears the old text first.</p></li>
+    <li><p class="pb-q">"Why reserve tokens up front? Just count after the call."</p><p class="pb-a">Counting after lets 50 concurrent calls all pass the check and overspend together. Reserving the worst case makes check-and-take one step, and settling gives back what wasn't used.</p></li>
+  </ul>
+</section>
+
+<!-- ===================== FOLLOW-UPS ===================== -->
+<section class="sd-sec" id="follow-ups" aria-labelledby="h-follow">
+  <div class="sd-sec-head"><span class="sd-label">After the main answer</span><h2 id="h-follow">Follow-ups they will ask</h2><p>Short spoken answers. Open one, answer it aloud yourself first, then compare.</p></div>
+  <div class="sd-follows">
+    <details><summary>How do you count tokens exactly?</summary><div class="ans"><p>Exactly means the model's own tokenizer, which each adapter can load. For a pre-call budget check, an estimate of about 4 characters per token for English is enough, with a 10-20% margin. Code and many non-English languages use more tokens per character, so the estimate is per provider. The real count comes back in the response usage, and that's what I settle with.</p></div></details>
+    <details><summary>200 pods all get 429s at once. What stops a retry storm?</summary><div class="ans"><p>Jitter spreads the retries out, and Retry-After pushes them later. On top, I'd add a retry budget: retries may be at most about 10% of calls in the last minute, else fail fast. And a client-side token bucket per provider, sized to our rate limit, so we stop sending before the provider says 429.</p></div></details>
+    <details><summary>What timeouts do you set?</summary><div class="ans"><p>Three, plus the deadline. Connect, about 3 seconds. Time to first token, about 10-30 seconds, because long prompts on big models take a while to prefill. Idle time between chunks, about 30 seconds, so a stuck stream doesn't hang forever. The overall deadline caps all retries together, about 60 seconds for a chat call.</p></div></details>
+    <details><summary>The backup model formats answers differently. Is fallback safe?</summary><div class="ans"><p>Not automatically. Each adapter owns its prompt tweaks, and I'd run the same eval set against every model in the chain before it goes in. Response records which provider answered, so we can see quality by provider. For JSON, the validator catches format drift either way.</p></div></details>
+    <details><summary>Should a 429 open the circuit breaker?</summary><div class="ans"><p>Usually not on its own. A 429 means "slow down", not "I'm down", so I'd count only 5xx and timeouts toward the breaker. My demo counts every failure for simplicity. A long run of 429s is better handled by the client-side rate limiter.</p></div></details>
+    <details><summary>How would you add caching?</summary><div class="ans"><p>As a decorator around <code>complete</code>, keyed by model, prompt version and the exact messages, only for temperature 0 calls. Many providers also cache long shared prompt prefixes on their side, with a discount on cached input tokens, so I keep system prompts stable at the front. A semantic cache is a separate component, with its own threshold.</p></div></details>
+  </div>
+</section>
+
+<!-- ===================== SAY THIS, NOT THAT ===================== -->
+<section class="sd-sec" id="say-this" aria-labelledby="h-say">
+  <div class="sd-sec-head"><span class="sd-label">Phrasing</span><h2 id="h-say">Say this, not that</h2></div>
+  <ul class="sd-pairs">
+    <li><p class="no">"I'll wrap the call in a retry loop, three times."</p><p class="yes">"Only 429, 5xx and early timeouts retry. A 400 fails now, and it never goes to the backup."</p></li>
+    <li><p class="no">"Exponential backoff: 1, 2, 4, 8 seconds."</p><p class="yes">"Full jitter, capped at 20 seconds, Retry-After as a floor, all under one 60-second deadline."</p></li>
+    <li><p class="no">"If the stream breaks, I retry on another provider."</p><p class="yes">"Streams retry only before the first token. After it, I raise StreamInterrupted."</p></li>
+    <li><p class="no">"I'll check the budget after the call returns."</p><p class="yes">"Reserve input plus max output under a lock, settle real usage after, refund on failure."</p></li>
+    <li><p class="no">"I'll ask the model nicely to return JSON."</p><p class="yes">"Validate against a schema; strip fences locally; one re-ask with the error; then fail."</p></li>
+  </ul>
+</section>
+
+<!-- ===================== 60-SECOND SUMMARY ===================== -->
+<section class="sd-sec" id="summary" aria-labelledby="h-sum">
+  <div class="sd-sec-head"><span class="sd-label">Rehearse</span><h2 id="h-sum">The 60-second summary</h2><p>Say these five lines aloud, under a minute, without looking.</p></div>
+  <div class="sd-summary" data-timer="60">
+    <ol>
+      <li>A client library with complete, stream and complete_json, over provider adapters as strategies.</li>
+      <li>Errors are typed: 429, 5xx and early timeouts retry; 400s and context-too-long fail at once.</li>
+      <li>Retries use capped full jitter with Retry-After as a floor, then a fallback chain with a breaker per provider.</li>
+      <li>Streams parse SSE from buffered bytes and never retry after the first token.</li>
+      <li>Budgets reserve the worst case and settle after; JSON gets one repair; clock, sleep and random are injected.</li>
+    </ol>
+  </div>
+</section>
+
+<nav class="pager" aria-label="Previous and next page">
+  <a class="prev" href="image-generation-service.html"><small>← Previous</small><span class="title">Design a text-to-image / video generation service</span></a>
+  <a class="next" href="agent-framework-lld.html"><small>Next →</small><span class="title">Build a minimal agent framework</span></a>
+</nav>
+
+</div>
+</main>
+
+<footer class="site-foot">Free, open-source system design notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  var svg = document.getElementById('uml-svg');
+  function box(o) { return SD.classBox(svg, o); }
+  // Step 1: client and value objects
+  var client = box({ x: 250, y: 20, w: 330, name: 'LLMClient', focal: true,
+    fields: ['-providers: list[Provider]', '-retry: RetryPolicy', '-breakers: dict[str, CircuitBreaker]', '-budget: TokenBudget | None'],
+    methods: ['+complete(req) Response', '+stream(req) Iterator[str]', '+complete_json(req, schema) dict'], step: 1 });
+  var req = box({ x: 20, y: 20, w: 180, name: 'Request', stereo: '«value object»', fields: ['messages: tuple', 'max_output_tokens', 'timeout_s: float'], step: 1 });
+  var resp = box({ x: 20, y: 150, w: 180, name: 'Response', stereo: '«value object»', fields: ['text: str', 'usage: Usage', 'provider: str', 'attempts: int', 'cost_usd: float'], step: 1 });
+  SD.relate(svg, client, req, { kind: 'depend', from: 'left', ft: 50 / client.h, to: 'right', tt: 50 / req.h, label: 'takes', step: 1 });
+  SD.relate(svg, client, resp, { kind: 'depend', from: 'left', ft: 150 / client.h, to: 'right', tt: 20 / resp.h, label: 'returns', step: 1 });
+  // Step 2: provider strategy
+  var prov = box({ x: 620, y: 20, w: 240, name: 'Provider', kind: 'abstract', fields: ['name: str', 'usd_in, usd_out: float'], methods: ['+complete(req) (str, Usage)', '+stream(req) Iterator[bytes]', '+cost(usage) float'], step: 2 });
+  SD.relate(svg, client, prov, { kind: 'aggregate', from: 'right', ft: 70 / client.h, to: 'left', tt: 70 / prov.h, m2: '1..*', step: 2 });
+  var http = box({ x: 620, y: 206, w: 115, name: 'HttpProvider', fields: ['one per vendor'], step: 2 });
+  var fake = box({ x: 745, y: 206, w: 115, name: 'FakeProvider', fields: ['script: list'], step: 2 });
+  SD.relate(svg, http, prov, { kind: 'inherit', from: 'top', to: 'bottom', tt: 57.5 / 240, step: 2 });
+  SD.relate(svg, fake, prov, { kind: 'inherit', from: 'top', to: 'bottom', tt: 182.5 / 240, step: 2 });
+  // Step 3: retry policy and breaker
+  var retry = box({ x: 20, y: 320, w: 200, name: 'RetryPolicy', fields: ['max_attempts: int = 4', 'base_s: float = 0.5', 'cap_s: float = 20'], methods: ['+delay(n, err, rng) float'], step: 3 });
+  var brk = box({ x: 240, y: 320, w: 190, name: 'CircuitBreaker', fields: ['failures: int', 'open_until: float'], methods: ['+allow() bool', '+record(ok)'], step: 3 });
+  SD.relate(svg, client, retry, { kind: 'compose', from: 'bottom', ft: 20 / 330, via: [[270, 300], [120, 300]], to: 'top', step: 3 });
+  SD.relate(svg, client, brk, { kind: 'compose', from: 'bottom', ft: (335 - 250) / 330, to: 'top', tt: (335 - 240) / 190, m2: '1 per provider', step: 3 });
+  // Step 4: stream parser and budget
+  var sse = box({ x: 450, y: 320, w: 190, name: 'SSEParser', fields: ['-buf: bytes'], methods: ['+feed(chunk) list[str]'], step: 4 });
+  var bud = box({ x: 660, y: 320, w: 200, name: 'TokenBudget', fields: ['limit: int', 'used: int'], methods: ['+reserve(n)', '+settle(reserved, actual)'], step: 4 });
+  SD.relate(svg, client, sse, { kind: 'depend', from: 'bottom', ft: (545 - 250) / 330, to: 'top', tt: 0.5, label: 'stream()', step: 4 });
+  SD.relate(svg, client, bud, { kind: 'aggregate', from: 'bottom', ft: (570 - 250) / 330, via: [[570, 290], [760, 290]], to: 'top', step: 4 });
+})();
+</script>
+</body>
+</html>

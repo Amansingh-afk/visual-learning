@@ -1,0 +1,1059 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vectors &amp; projection · Visual ML notes</title>
+<meta name="description" content="Vectors, the dot product, length, angle, independence, rank and projection, explained with arrows you can drag.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+  svg text.f-blue { fill: var(--blue); } svg text.f-violet { fill: var(--violet); } svg text.f-accent { fill: var(--accent); }
+  svg text.f-red { fill: var(--red); } svg text.f-green { fill: var(--green); }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="index.html" aria-current="page">Machine learning</a>
+    <a href="../dl/index.html" class="hide-sm">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Machine learning</a></li>
+    <li aria-current="page">Vectors &amp; projection</li>
+  </ol>
+</nav>
+
+<main id="main">
+
+<!-- ============ HERO ============ -->
+<header class="hero">
+  <p class="kicker">Machine learning · Topic 1 of 16 · Foundations</p>
+  <h1>Vectors, dot product &amp; projection</h1>
+  <p class="big-idea">A row of numbers is an arrow. One small sum, the <em>dot product</em>, tells you how long arrows are, how far apart, and how much they point the same way.</p>
+  <div class="hero-meta"><span>About 25 minutes</span><span>Needs: adding, multiplying, Pythagoras</span></div>
+</header>
+
+<!-- ============ 1. IN PLAIN WORDS ============ -->
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>A shop describes a customer with three numbers: age 30, income 50, visits 4. Treat those numbers as directions on a map: 30 steps east, 50 steps north, 4 steps up. Every customer becomes one spot in space. Two customers with similar numbers stand close together.</p>
+    <p>Later we need one more picture. At noon your shadow falls straight down. It is the point on the ground closest to your head.</p>
+  </div>
+
+  <p>Machine learning stores every data point as a list of numbers. Once those lists are arrows, questions like "are these two customers similar?" become geometry: how long, how far, what angle.</p>
+
+  <ul>
+    <li>The <strong>list of numbers</strong> is a <span class="t">vector</span>: an ordered list such as (2, 1). Each number is a <span class="t">component</span>.</li>
+    <li>The <strong>spot or arrow</strong> is the same vector drawn from the origin (0, 0) to that point.</li>
+    <li>"<strong>How much do two arrows agree?</strong>" is the <span class="t">dot product</span> (also called <span class="t">inner product</span>): multiply matching numbers and add.</li>
+    <li>The <strong>length of an arrow</strong> is its <span class="t">norm</span>. The <strong>gap between two spots</strong> is the <span class="t">distance</span>.</li>
+    <li>The <strong>shadow</strong> of one arrow on the line of another is the <span class="t">projection</span>. The leftover piece always stands at a right angle.</li>
+  </ul>
+</section>
+
+<!-- ============ VIZ 1 ============ -->
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Drag two arrows and watch the dot product</h3>
+    <p>Drag the tips of <span class="c-blue"><strong>a</strong></span> and <span class="c-violet"><strong>b</strong></span>. They snap to half-steps. The orange arrow is the shadow of <strong>a</strong> on the line through <strong>b</strong>.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v1-svg" role="img" aria-label="Grid with two draggable arrows a and b from the origin, the angle between them, and the projection of a onto the line through b."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">vector a</span></li>
+    <li class="c-violet"><span class="swatch"></span><span class="c-muted">vector b</span></li>
+    <li class="c-accent"><span class="swatch"></span><span class="c-muted">projection of a onto b (the shadow)</span></li>
+    <li class="c-muted"><span class="swatch dash"></span><span class="c-muted">leftover a − shadow</span></li>
+  </ul>
+
+  <div class="controls">
+    <label class="switch"><input type="checkbox" id="v1-sum"> Show a + b</label>
+    <label class="switch"><input type="checkbox" id="v1-dist"> Show the gap a − b</label>
+    <div class="btn-row">
+      <button class="btn" type="button" id="v1-reset">Reset</button>
+    </div>
+  </div>
+
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">a</span><span class="v" id="v1-a">0</span></div>
+    <div class="readout"><span class="k">b</span><span class="v" id="v1-b">0</span></div>
+    <div class="readout accent"><span class="k">a · b</span><span class="v" id="v1-dot">0</span></div>
+    <div class="readout"><span class="k">length ‖a‖</span><span class="v" id="v1-na">0</span></div>
+    <div class="readout"><span class="k">length ‖b‖</span><span class="v" id="v1-nb">0</span></div>
+    <div class="readout"><span class="k">cos θ</span><span class="v" id="v1-cos">0</span></div>
+    <div class="readout"><span class="k">angle θ</span><span class="v" id="v1-ang">0</span></div>
+    <div class="readout"><span class="k">shadow proj<sub>b</sub>(a)</span><span class="v" id="v1-proj">0</span></div>
+    <div class="readout"><span class="k">distance ‖a − b‖</span><span class="v" id="v1-d">0</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>The worked example.</strong> <span class="m">a = (2, 1)</span>, <span class="m">b = (1, 2)</span>. The dot product is 2·1 + 1·2 = 4, the angle about 36.9°, and the shadow lands at (0.8, 1.6).</span><button class="btn small" type="button" data-try="ex">Set it up</button></li>
+    <li><span><strong>Right angle.</strong> Turn <strong>b</strong> to (−1, 2). The dot product becomes 0 and the shadow shrinks to nothing.</span><button class="btn small" type="button" data-try="perp">Set it up</button></li>
+    <li><span><strong>Opposite ways.</strong> Point <strong>b</strong> backwards. The dot product turns negative and the shadow points away from <strong>b</strong>.</span><button class="btn small" type="button" data-try="opp">Set it up</button></li>
+    <li><span><strong>The shadow ignores b's length.</strong> Same <strong>a</strong>, but <strong>b</strong> = (2, 4), twice as long. The dot product doubles, yet the shadow stays at (0.8, 1.6). Only b's direction matters.</span><button class="btn small" type="button" data-try="long">Set it up</button></li>
+    <li><span><strong>The biggest a dot product can be.</strong> Put <strong>b</strong> on the same line as <strong>a</strong>. Now <span class="m">a · b = ‖a‖ ‖b‖</span> exactly. Any other angle gives less.</span><button class="btn small" type="button" data-try="same">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Formulas used:</strong> <span class="m">a · b = a<sub>1</sub>b<sub>1</sub> + a<sub>2</sub>b<sub>2</sub></span>, <span class="m">‖a‖ = √(a · a)</span>, <span class="m">cos θ = a · b / (‖a‖ ‖b‖)</span>, <span class="m">proj<sub>b</sub>(a) = (a · b / b · b) b</span>. The grid is drawn with equal scales so angles look true.</figcaption>
+</figure>
+
+<!-- ============ 2. WHAT IS HAPPENING ============ -->
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>Multiply and add.</strong> The dot product pairs up the numbers: first with first, second with second. Multiply each pair, then add. The answer is one number, not an arrow.</li>
+    <li><strong>Length is a dot product with yourself.</strong> <span class="m">a · a = a<sub>1</sub><sup>2</sup> + a<sub>2</sub><sup>2</sup></span>. Its square root is the length. That is Pythagoras.</li>
+    <li><strong>The sign tells the angle.</strong> Positive means the arrows lean the same way (angle under 90°). Zero means a right angle. Negative means they lean apart (over 90°).</li>
+    <li><strong>Divide out the lengths to get pure direction.</strong> <span class="m">a · b / (‖a‖ ‖b‖)</span> is the cosine of the angle. It is always between −1 and 1.</li>
+    <li><strong>Drop a perpendicular to get the shadow.</strong> The shadow is the point on b's line closest to a's tip. The leftover piece (dashed) meets the line at exactly 90°.</li>
+  </ol>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Quantity</th><th>Recipe</th><th class="num">a = (2, 1), b = (1, 2)</th></tr></thead>
+      <tbody>
+        <tr><td>dot product</td><td>2·1 + 1·2</td><td class="num">4</td></tr>
+        <tr><td>lengths</td><td>√(4 + 1), √(1 + 4)</td><td class="num">√5 ≈ 2.236 each</td></tr>
+        <tr><td>cosine of angle</td><td>4 / (√5 · √5)</td><td class="num">0.8, so θ ≈ 36.9°</td></tr>
+        <tr><td>distance</td><td>‖(1, −1)‖</td><td class="num">√2 ≈ 1.414</td></tr>
+        <tr><td>shadow of a on b</td><td>(4 / 5) · (1, 2)</td><td class="num">(0.8, 1.6)</td></tr>
+        <tr><td>leftover</td><td>(2, 1) − (0.8, 1.6)</td><td class="num">(1.2, −0.6); its dot with b is 0</td></tr>
+      </tbody>
+      <caption>Every number here matches the "worked example" setting in the picture above.</caption>
+    </table>
+  </div>
+</section>
+
+<!-- ============ 3. INDEPENDENCE / SPAN ============ -->
+<section class="story" aria-labelledby="s-span">
+  <h2 id="s-span"><span class="num">03</span>Mixing arrows: span, independence and rank</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>A spreadsheet has the columns "price in rupees" and "price in thousands of rupees". The second is the first divided by 1000. It adds nothing new. Two arrows that lie on the same line are like those two columns: together they only reach points on that one line.</p>
+  </div>
+  <p>Scale some arrows and add them up, and you get a <span class="t">linear combination</span>. All the points you can reach this way form the <span class="t">span</span>. Two arrows that do not lie on one line reach the whole flat plane. Two arrows on the same line only reach that line.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Build any point from two arrows, or find out you can't</h3>
+    <p>The tilted grid shows every whole-number mix of <span class="c-blue"><strong>u</strong></span> and <span class="c-violet"><strong>v</strong></span>. Use the sliders to mix them. Drag <strong>u</strong>, <strong>v</strong> or the green target.</p>
+    <p><i>β</i><sub>1</sub> and <i>β</i><sub>2</sub> ("beta one", "beta two") are the amounts of u and v. The <strong>determinant</strong> (det) is one number worked out from u and v; it is 0 exactly when u and v lie on one line. <strong>Rank</strong> counts how many genuinely different directions the arrows give: 2 or 1 here.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="Two draggable arrows u and v, the tilted grid of their combinations, a green target point and the orange point built from the sliders."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-blue"><span class="swatch"></span><span class="c-muted">u</span></li>
+    <li class="c-violet"><span class="swatch"></span><span class="c-muted">v</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">β₁u + β₂v</span></li>
+    <li class="c-green"><span class="swatch dot"></span><span class="c-muted">target</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control grow">
+      <label for="v2-b1">Amount of u, <span class="m"><i>β</i><sub>1</sub></span></label>
+      <input type="range" id="v2-b1" min="-3" max="3" step="0.01" value="1">
+      <output id="v2-b1-out" for="v2-b1"></output>
+    </div>
+    <div class="control grow">
+      <label for="v2-b2">Amount of v, <span class="m"><i>β</i><sub>2</sub></span></label>
+      <input type="range" id="v2-b2" min="-3" max="3" step="0.01" value="1">
+      <output id="v2-b2-out" for="v2-b2"></output>
+    </div>
+    <div class="btn-row">
+      <button class="btn primary" type="button" id="v2-solve">Solve for the target</button>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">det [u v]</span><span class="v" id="v2-det">0</span></div>
+    <div class="readout"><span class="k">rank</span><span class="v" id="v2-rank">0</span></div>
+    <div class="readout accent"><span class="k">β₁u + β₂v</span><span class="v" id="v2-pt">0</span></div>
+    <div class="readout"><span class="k">target</span><span class="v" id="v2-t">0</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Plain axes.</strong> <span class="m">u = (1, 0)</span>, <span class="m">v = (0, 1)</span>. Solve: the amounts are the target's own coordinates.</span><button class="btn small" type="button" data-try2="std">Set it up</button></li>
+    <li><span><strong>A tilted basis.</strong> <span class="m">u = (1, ½)</span>, <span class="m">v = (½, 1)</span>. The determinant is ¾, not 0, so they are independent. The target (0, 1) needs <span class="m"><i>β</i> = (−⅔, 4⁄3)</span>.</span><button class="btn small" type="button" data-try2="tilt">Set it up</button></li>
+    <li><span><strong>Squashed flat.</strong> <span class="m">v = 2u</span>. The grid collapses onto one line, the determinant is 0 and the rank drops to 1. Off-line targets are now unreachable.</span><button class="btn small" type="button" data-try2="dep">Set it up</button></li>
+    <li><span><strong>On the line, but not unique.</strong> Keep <span class="m">v = 2u</span> and put the target on their line. Now many mixes hit it: 2 of u, or 1 of v, or anything with <span class="m"><i>β</i><sub>1</sub> + 2<i>β</i><sub>2</sub> = 2</span>.</span><button class="btn small" type="button" data-try2="many">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Solve</strong> finds the amounts with the 2 × 2 inverse: <span class="m"><i>β</i> = A<sup>−1</sup> × target</span>, where A has u and v as its columns. It works only when det A ≠ 0.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-span2">
+  <h3 id="s-span2">What the second picture shows</h3>
+  <ol class="steps">
+    <li><strong>Independent arrows.</strong> No arrow in the set can be built from the others. Two independent arrows in the plane reach every point, in exactly one way.</li>
+    <li><strong>Dependent arrows.</strong> One arrow is a mix of the others. You lose a direction. Three arrows in a flat plane are always dependent.</li>
+    <li><strong>Basis.</strong> A set of independent arrows that reaches everything is a basis. The amounts you need are the point's coordinates in that basis.</li>
+    <li><strong>Rank.</strong> Put the arrows side by side as the columns of a table of numbers (a matrix). The rank counts how many columns bring a genuinely new direction.</li>
+    <li><strong>The ML link.</strong> In a dataset, each feature is a column. If one feature is a copy or mix of others, the rank drops. Then a regression cannot decide how to share credit between them. That problem is called <span class="t">multicollinearity</span>.</li>
+  </ol>
+</section>
+
+<!-- ============ STATIC FIGURE: projection onto a plane ============ -->
+<section class="story" aria-labelledby="s-plane">
+  <h2 id="s-plane"><span class="num">04</span>Shadows on a floor: projecting onto a subspace</h2>
+  <p>A shadow can also fall on a whole flat floor, not only on a line. The floor is a <span class="t">subspace</span>: a line or plane through the origin. The rule stays the same. The shadow is the closest point on the floor, and the leftover stands straight up, at 90° to everything on the floor.</p>
+  <figure class="fig">
+    <svg viewBox="0 0 640 300" role="img" aria-label="A vector x above a tilted floor. Its shadow on the floor and the vertical leftover form a right angle.">
+      <path d="M90 230 L380 270 L560 190 L270 150 Z" class="fs-blue s-blue thin"/>
+      <text x="520" y="232" class="lbl-muted">the floor (span of q₁, q₂)</text>
+      <line x1="200" y1="210" x2="330" y2="80" class="curve s-ink2" marker-end="url(#vp-arrow-ink)"/>
+      <line x1="200" y1="210" x2="330" y2="205" class="curve s-accent" marker-end="url(#vp-arrow-acc)"/>
+      <line x1="330" y1="205" x2="330" y2="88" class="curve thin dashed s-muted"/>
+      <path d="M330 193 L342 193 L342 205" class="f-none s-ink2" stroke-width="1"/>
+      <circle cx="200" cy="210" r="3" class="f-ink2"/>
+      <text x="254" y="130" class="lbl-math">x</text>
+      <text x="262" y="226" class="lbl-math">proj(x)</text>
+      <text x="338" y="150" class="lbl-math">x − proj(x)</text>
+      <text x="420" y="70" class="ann">leftover is at 90° to the floor</text>
+      <line x1="416" y1="74" x2="340" y2="140" class="leader"/>
+      <defs>
+        <marker id="vp-arrow-ink" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="11" markerHeight="11" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0,1 L9,5 L0,9 z" class="f-ink2"/></marker>
+        <marker id="vp-arrow-acc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="11" markerHeight="11" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0,1 L9,5 L0,9 z" class="f-accent"/></marker>
+      </defs>
+    </svg>
+    <figcaption>Project <span class="m">x = (1, 2, 3)</span> onto the floor spanned by <span class="m">q<sub>1</sub> = (1, 0, 0)</span> and <span class="m">q<sub>2</sub> = (0, 1, 1)</span>. These two are at right angles, so you may add the two single shadows. Each piece uses the one-arrow rule: x · q<sub>1</sub> / q<sub>1</sub> · q<sub>1</sub> = 1/1 = 1, and x · q<sub>2</sub> / q<sub>2</sub> · q<sub>2</sub> = (2 + 3)/2 = 5/2. So the shadow is 1·(1, 0, 0) + (5/2)(0, 1, 1) = (1, 2.5, 2.5). The leftover is (0, −0.5, 0.5), and its dot product with q<sub>1</sub> and with q<sub>2</sub> is 0.</figcaption>
+  </figure>
+  <p>This is the idea behind least-squares regression. The model's predictions must lie on a "floor" made from the data columns. The best predictions are the shadow of the true answers on that floor. Topic 5 uses this shadow idea to fit a line. You do not need the matrix form yet.</p>
+</section>
+
+<!-- ============ KEY TERMS ============ -->
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">05</span>Key terms</h2>
+  <p class="c-muted">Used on this page:</p>
+  <dl class="terms">
+    <div><dt>Vector</dt><dd>An ordered list of numbers, drawn as a point or as an arrow from the origin.</dd></div>
+    <div><dt>Component</dt><dd>One entry of a vector. In a = (−1.1, 2.3, 4, 7) the third component is a<sub>3</sub> = 4.</dd></div>
+    <div><dt>ℝ<sup><i>n</i></sup>, dimension</dt><dd>The set of all vectors with <i>n</i> real numbers. "a ∈ ℝ<sup>4</sup>" means a has 4 components.</dd></div>
+    <div><dt>Column vector, transpose</dt><dd>Vectors are written standing up by default. The transpose a<sup>T</sup> writes the same numbers lying down, as a row.</dd></div>
+    <div><dt>Vector addition</dt><dd>Add matching entries: (1, 2) + (3, −1) = (4, 1). Draw b starting at the tip of a.</dd></div>
+    <div><dt>Scalar multiplication</dt><dd>Multiply every entry by one number α. It stretches, shrinks or flips the arrow on the same line.</dd></div>
+    <div><dt>Inner (dot) product</dt><dd>a<sup>T</sup>b = a<sub>1</sub>b<sub>1</sub> + … + a<sub><i>n</i></sub>b<sub><i>n</i></sub>. One number. Order does not matter.</dd></div>
+    <div><dt>Norm (ℓ<sub>2</sub>, Euclidean length)</dt><dd>‖a‖ = √(a<sup>T</sup>a). The length of the arrow.</dd></div>
+    <div><dt>Distance</dt><dd>dist(a, b) = ‖a − b‖, the length of the gap.</dd></div>
+    <div><dt>Unit vector, normalising</dt><dd>A vector of length 1. Divide any non-zero a by ‖a‖ to get one.</dd></div>
+    <div><dt>Cauchy–Schwarz inequality</dt><dd>|a<sup>T</sup>b| ≤ ‖a‖ ‖b‖, with equality only when the arrows lie on one line.</dd></div>
+    <div><dt>Cosine similarity</dt><dd>cos θ = a<sup>T</sup>b / (‖a‖ ‖b‖): 1 same direction, 0 perpendicular, −1 opposite.</dd></div>
+    <div><dt>Orthogonal</dt><dd>Perpendicular: a<sup>T</sup>b = 0.</dd></div>
+    <div><dt>Linear combination</dt><dd>β<sub>1</sub>a<sub>1</sub> + … + β<sub><i>k</i></sub>a<sub><i>k</i></sub>: scale each vector, then add.</dd></div>
+    <div><dt>Linearly dependent / independent</dt><dd>Dependent: some mix with not-all-zero amounts gives the zero vector, so one vector is a mix of the others. Independent: only all-zero amounts do that.</dd></div>
+    <div><dt>Span</dt><dd>Every point you can reach by mixing the vectors.</dd></div>
+    <div><dt>Subspace</dt><dd>A set that contains 0 and stays closed under adding and scaling, such as a line or plane through the origin.</dd></div>
+    <div><dt>Basis</dt><dd>Independent vectors whose span is the whole space. Every point has exactly one set of amounts (coordinates).</dd></div>
+    <div><dt>Matrix (m × n)</dt><dd>A table with m rows and n columns. Square: m = n. Tall: m &gt; n. Wide: m &lt; n.</dd></div>
+    <div><dt>Matrix multiplication</dt><dd>Entry (i, j) of AB is row i of A dotted with column j of B. Inner sizes must match. AB ≠ BA in general.</dd></div>
+    <div><dt>Inverse</dt><dd>A<sup>−1</sup> with AA<sup>−1</sup> = I, the matrix version of "divide". Only square matrices with det ≠ 0 have one.</dd></div>
+    <div><dt>Determinant (2 × 2)</dt><dd>ad − bc. Zero means the columns are dependent and the matrix squashes the plane onto a line.</dd></div>
+    <div><dt>Rank</dt><dd>Number of independent columns, which always equals the number of independent rows.</dd></div>
+    <div><dt>Multicollinearity</dt><dd>Some feature columns are (nearly) mixes of others, so the rank drops.</dd></div>
+    <div><dt>Projection</dt><dd>The closest point on a line or subspace: the shadow.</dd></div>
+    <div><dt>Orthogonal residual</dt><dd>The leftover b − proj(b). It is perpendicular to what you projected onto.</dd></div>
+  </dl>
+  <details class="more">
+  <summary>You will meet later: 12 more terms</summary>
+  <dl class="terms">
+    <div><dt>ℓ<sub>1</sub> norm</dt><dd>Sum of absolute values: ‖(3, −4)‖<sub>1</sub> = 7, while ‖(3, −4)‖<sub>2</sub> = 5. Used later by LASSO.</dd></div>
+    <div><dt>Triangle inequality</dt><dd>‖a + b‖ ≤ ‖a‖ + ‖b‖: going straight is never longer than a detour.</dd></div>
+    <div><dt>Orthogonal / orthonormal basis</dt><dd>All basis vectors are at right angles; orthonormal also means each has length 1, like e<sub>1</sub>, …, e<sub><i>n</i></sub>.</dd></div>
+    <div><dt>Dimension of a span</dt><dd>The largest number of independent vectors you can pick from it.</dd></div>
+    <div><dt>Data matrix X</dt><dd>n × d: one row per sample, one column per feature.</dd></div>
+    <div><dt>Symmetric matrix</dt><dd>A = A<sup>T</sup>. X<sup>T</sup>X is always symmetric.</dd></div>
+    <div><dt>Identity I</dt><dd>1s on the diagonal, 0s elsewhere. AI = IA = A.</dd></div>
+    <div><dt>Row space, column space</dt><dd>The span of the rows, and the span of the columns. Column space Col(A) is every possible Aβ.</dd></div>
+    <div><dt>Full rank, full column rank, rank-deficient</dt><dd>Full rank: rank = min(m, n). Full column rank: all columns independent (rank = n). Full row rank: all rows independent (rank = m). Otherwise rank-deficient. Row rank always equals column rank.</dd></div>
+    <div><dt>Hat matrix H</dt><dd>H = X(X<sup>T</sup>X)<sup>−1</sup>X<sup>T</sup>. Multiplying by H projects onto the column space of X.</dd></div>
+    <div><dt>Idempotent</dt><dd>H<sup>2</sup> = H: projecting a shadow again changes nothing.</dd></div>
+    <div><dt>Normal equations</dt><dd>X<sup>T</sup>(Y − Xβ) = 0: the residual is perpendicular to every column of X.</dd></div>
+  </dl>
+  </details>
+</section>
+
+<!-- ============ MATHS ============ -->
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">06</span>The maths, gently</h2>
+
+  <h3>Dot product, length and distance</h3>
+  <div class="math">a<sup>T</sup>b = Σ<sub><i>i</i>=1</sub><sup><i>n</i></sup> a<sub><i>i</i></sub>b<sub><i>i</i></sub>,&nbsp;&nbsp; ‖a‖ = √(a<sup>T</sup>a),&nbsp;&nbsp; dist(a, b) = ‖a − b‖</div>
+  <dl class="where">
+    <div><dt>a, b</dt><dd>two vectors with the same number of entries, <i>n</i></dd></div>
+    <div><dt>a<sub><i>i</i></sub></dt><dd>entry number <i>i</i> of a</dd></div>
+    <div><dt>Σ<sub><i>i</i>=1</sub><sup><i>n</i></sup></dt><dd>"add up for <i>i</i> = 1 to <i>n</i>"</dd></div>
+    <div><dt>a<sup>T</sup></dt><dd>a written as a row, so a<sup>T</sup>b is "row times column"</dd></div>
+    <div><dt>‖a‖</dt><dd>the length (norm) of a</dd></div>
+  </dl>
+  <p>A linear model's prediction is a dot product too: <span class="m"><i>ŷ</i> = w<sup>T</sup>x = w<sub>1</sub>x<sub>1</sub> + … + w<sub><i>d</i></sub>x<sub><i>d</i></sub></span>, each feature times its weight, added up.</p>
+
+  <h3>The angle</h3>
+  <div class="math">cos <i>θ</i> = a<sup>T</sup>b / (‖a‖ ‖b‖)</div>
+  <dl class="where">
+    <div><dt><i>θ</i></dt><dd>the angle between the two arrows, from 0° to 180°</dd></div>
+    <div><dt>cos <i>θ</i></dt><dd>its cosine: 1 at 0°, 0 at 90°, −1 at 180°</dd></div>
+  </dl>
+  <p>This ratio always sits between −1 and 1 because of the <strong>Cauchy–Schwarz inequality</strong>, <span class="m">|a<sup>T</sup>b| ≤ ‖a‖ ‖b‖</span>. Check it on the example: |4| ≤ √5 · √5 = 5.</p>
+
+  <h3>Projection onto one arrow</h3>
+  <div class="math">proj<sub>b</sub>(a) = (a<sup>T</sup>b / b<sup>T</sup>b) · b</div>
+  <dl class="where">
+    <div><dt>a<sup>T</sup>b / b<sup>T</sup>b</dt><dd>a single number: how many copies of b make the shadow</dd></div>
+    <div><dt>· b</dt><dd>turns that number back into an arrow along b</dd></div>
+  </dl>
+  <p>Where it comes from: the shadow is some multiple <i>c</i>b. The leftover a − <i>c</i>b must be perpendicular to b, so <span class="m">b<sup>T</sup>(a − <i>c</i>b) = 0</span>, which gives <span class="m"><i>c</i> = a<sup>T</sup>b / b<sup>T</sup>b</span>. If b is a unit vector u, this shrinks to <span class="m">(u<sup>T</sup>a) u</span>: the number u<sup>T</sup>a is a's coordinate along u. For x = (2, 3) and u = (1/√2, 1/√2) that coordinate is 5/√2, and the shadow is (2.5, 2.5).</p>
+
+  <h3>Matrices: a mix of columns</h3>
+  <p>A matrix times a vector mixes the matrix's columns, using the vector's entries as the amounts. On one line we write a matrix row by row: [[a, b], [c, d]] means first row a b, second row c d.</p>
+  <div class="math">X = [[1, 1], [1, 2], [1, 3]],&nbsp; β = (0.5, 2)&nbsp; ⇒&nbsp; Xβ = 0.5·(1, 1, 1) + 2·(1, 2, 3) = (2.5, 4.5, 6.5)</div>
+  <dl class="where">
+    <div><dt>X</dt><dd>a 3 × 2 matrix, written row by row; its columns are (1, 1, 1) and (1, 2, 3)</dd></div>
+    <div><dt>β</dt><dd>the amounts of each column</dd></div>
+    <div><dt>Xβ</dt><dd>the predictions of the line <i>ŷ</i> = 0.5 + 2<i>x</i> at <i>x</i> = 1, 2, 3</dd></div>
+  </dl>
+  <p>The same X gives <span class="m">X<sup>T</sup>X = [[3, 6], [6, 14]]</span>: each entry is one column dotted with another (3 = 1 + 1 + 1, 6 = 1 + 2 + 3, 14 = 1 + 4 + 9).</p>
+
+  <h3>The 2 × 2 inverse</h3>
+  <div class="math">A = [[<i>a</i>, <i>b</i>], [<i>c</i>, <i>d</i>]]&nbsp; ⇒&nbsp; det A = <i>ad</i> − <i>bc</i>,&nbsp;&nbsp; A<sup>−1</sup> = (1 / det A) · [[<i>d</i>, −<i>b</i>], [−<i>c</i>, <i>a</i>]]</div>
+  <dl class="where">
+    <div><dt><i>a</i>, <i>b</i>, <i>c</i>, <i>d</i></dt><dd>the four entries, row by row</dd></div>
+    <div><dt>det A</dt><dd>the determinant; the inverse exists only if it is not 0</dd></div>
+  </dl>
+  <p>Recipe: swap the diagonal, flip the signs off the diagonal, divide by the determinant. For <span class="m">[[3, 6], [6, 14]]</span>: det = 42 − 36 = 6, so the inverse is <span class="m">[[7/3, −1], [−1, 1/2]]</span>. Check the top-left of AA<sup>−1</sup>: 3·7/3 + 6·(−1) = 1.</p>
+
+  <details class="more">
+  <summary>Optional preview of topic 5: projecting onto the columns of X (the hat matrix)</summary>
+  <div class="math"><i>Ŷ</i> = HY,&nbsp;&nbsp; H = X(X<sup>T</sup>X)<sup>−1</sup>X<sup>T</sup></div>
+  <dl class="where">
+    <div><dt>Y</dt><dd>the vector to project (later: the true answers)</dd></div>
+    <div><dt>X</dt><dd>a matrix with independent columns; the floor is its column space</dd></div>
+    <div><dt>(X<sup>T</sup>X)<sup>−1</sup></dt><dd>the inverse of X<sup>T</sup>X</dd></div>
+    <div><dt>H</dt><dd>the hat matrix: it "puts the hat on Y"</dd></div>
+  </dl>
+  <p>The leftover Y − <i>Ŷ</i> must be perpendicular to every column: <span class="m">X<sup>T</sup>(Y − Xβ) = 0</span>. These are the <strong>normal equations</strong>. Example: Y = (1, 2, 2) with the X above. Then X<sup>T</sup>Y = (5, 11), β = (2/3, 0.5), and <i>Ŷ</i> = (7/6, 5/3, 13/6) ≈ (1.167, 1.667, 2.167). The leftover (−1/6, 1/3, −1/6) has dot product 0 with both columns.</p>
+  </details>
+
+  <div class="callout warn">
+    <span class="callout-label">Watch out</span>
+    <p>You may add single shadows to project onto a floor only when the floor's arrows are at right angles to each other. Otherwise the sum is wrong: use the hat matrix instead. Also, a dot product is a number, never a vector.</p>
+  </div>
+</section>
+
+<!-- ============ REMEMBER ============ -->
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">07</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li><span class="m">a<sup>T</sup>b = Σ a<sub><i>i</i></sub>b<sub><i>i</i></sub></span> is one number. Its sign tells you whether the angle is under, at, or over 90°.</li>
+      <li>Length <span class="m">‖a‖ = √(a<sup>T</sup>a)</span>; distance <span class="m">‖a − b‖</span>; <span class="m">cos <i>θ</i> = a<sup>T</sup>b / (‖a‖ ‖b‖)</span>.</li>
+      <li>Shadow: <span class="m">proj<sub>b</sub>(a) = (a<sup>T</sup>b / b<sup>T</sup>b) b</span>. The leftover is perpendicular to b.</li>
+      <li>Independent = no vector is a mix of the others. For a square matrix: independent columns ⇔ det ≠ 0 ⇔ invertible.</li>
+      <li>Rank = number of independent columns. X has full column rank ⇔ X<sup>T</sup>X is invertible.</li>
+      <li>A shadow on a floor (subspace) is its closest point; the leftover is perpendicular to the whole floor. Topic 5 turns this into the hat matrix H.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">08</span>Go deeper</h2>
+  <p>The two key calculations of this page, worked by hand one line at a time, then every formula in one place and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" role="group" id="ws1" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: dot product, angle and shadow of two arrows</h4>
+      <p>Two arrows <span class="m">a = (2, 1)</span> and <span class="m">b = (1, 2)</span>. Find how much they agree, the angle between them, and the shadow of a on the line through b.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="Arrows a and b from the origin. Later steps add the angle between them, the shadow of a on b, the right-angled leftover and the gap between the two tips."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">a = (2, 1), &nbsp;b = (1, 2).</div>
+          <p class="step-why">Two arrows from the origin. a points mostly right, b points mostly up.</p></li>
+        <li><div class="step-work">a<sup>T</sup>b = 2 × 1 + 1 × 2 = 4.</div>
+          <p class="step-why">We multiplied first with first and second with second, then added. The answer is one number. It is positive, so the arrows lean the same way.</p></li>
+        <li><div class="step-work">‖a‖ = √(2<sup>2</sup> + 1<sup>2</sup>) = √5 ≈ 2.236; &nbsp;‖b‖ = √(1<sup>2</sup> + 2<sup>2</sup>) = √5 ≈ 2.236.</div>
+          <p class="step-why">The length of each arrow is the square root of its dot product with itself. That is Pythagoras. Both arrows happen to be equally long.</p></li>
+        <li><div class="step-work">cos <i>θ</i> = 4 / (√5 × √5) = 4 / 5 = 0.8, so <i>θ</i> ≈ 36.9°.</div>
+          <p class="step-why">Dividing by both lengths removes "how long" and keeps "which way". 0.8 is close to 1, so the arrows point in fairly similar directions.</p></li>
+        <li><div class="step-work">Amount <i>c</i> = a<sup>T</sup>b / b<sup>T</sup>b = 4 / 5 = 0.8; &nbsp;shadow = 0.8 × (1, 2) = (0.8, 1.6).</div>
+          <p class="step-why">The shadow of a is some number of copies of b. We found that number, 0.8, and then turned it back into an arrow along b.</p></li>
+        <li><div class="step-work">Leftover = a − shadow = (2 − 0.8, 1 − 1.6) = (1.2, −0.6). &nbsp;Check: (1.2, −0.6) · (1, 2) = 1.2 − 1.2 = 0.</div>
+          <p class="step-why">The piece of a that the shadow misses has dot product 0 with b, so it stands at exactly 90° to b. That right angle is what makes the shadow the closest point.</p></li>
+        <li><div class="step-work">a − b = (1, −1), so dist(a, b) = √(1 + 1) = √2 ≈ 1.414.</div>
+          <p class="step-why">The distance is the length of the gap between the two tips. Distance, length, angle and shadow all came from dot products.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" role="group" id="ws2" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: shadow on the columns of a matrix (the best-fit line)</h4>
+      <p>Three points (1, 1), (2, 2), (3, 2). Columns of X: a column of 1s and the inputs (1, 2, 3). Answers <span class="m">Y = (1, 2, 2)</span>. Find the amounts β so that Xβ is the shadow of Y on the floor made by the columns.</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws2-svg" role="img" aria-label="Three data points. Later steps add the best-fit line, the fitted points on it, and red leftover bars from the line to each point."></svg>
+        <figcaption id="ws2-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">X = rows (1, 1), (1, 2), (1, 3); &nbsp;Y = (1, 2, 2).</div>
+          <p class="step-why">Each row is one point: a 1 (for the intercept) and its input. Any Xβ is a mix of the two columns, so it is a possible set of predictions from a straight line.</p></li>
+        <li><div class="step-work">X<sup>T</sup>X = [[3, 6], [6, 14]], &nbsp;because 3 = 1 + 1 + 1, &nbsp;6 = 1 + 2 + 3, &nbsp;14 = 1 + 4 + 9.</div>
+          <p class="step-why">Each entry is one column dotted with another. This small 2 × 2 table describes the floor.</p></li>
+        <li><div class="step-work">X<sup>T</sup>Y = (1 + 2 + 2, &nbsp;1 × 1 + 2 × 2 + 3 × 2) = (5, 11).</div>
+          <p class="step-why">We dotted each column with Y. This measures how much Y leans along each column.</p></li>
+        <li><div class="step-work">det(X<sup>T</sup>X) = 3 × 14 − 6 × 6 = 42 − 36 = 6.</div>
+          <p class="step-why">The determinant is not 0, so the two columns are independent (not on one line) and the inverse exists.</p></li>
+        <li><div class="step-work">(X<sup>T</sup>X)<sup>−1</sup> = (1/6) × [[14, −6], [−6, 3]] = [[7/3, −1], [−1, 1/2]].</div>
+          <p class="step-why">The 2 × 2 recipe: swap the diagonal, flip the signs off it, divide by the determinant.</p></li>
+        <li><div class="step-work">β = (X<sup>T</sup>X)<sup>−1</sup>X<sup>T</sup>Y. &nbsp;Row 1 of the inverse dotted with (5, 11): 7/3 × 5 + (−1) × 11 = 35/3 − 33/3 = 2/3.<br>Row 2: (−1) × 5 + ½ × 11 = −5 + 5.5 = 0.5. &nbsp;So β = (2/3, 0.5).</div>
+          <p class="step-why">Matrix times vector is "each row dotted with the vector". These are the amounts of each column. They describe the line <i>ŷ</i> = 2/3 + 0.5<i>x</i>.</p></li>
+        <li><div class="step-work"><i>Ŷ</i> = Xβ = (2/3 + 0.5, 2/3 + 1, 2/3 + 1.5) = (7/6, 5/3, 13/6) ≈ (1.167, 1.667, 2.167).</div>
+          <p class="step-why">The shadow of Y on the floor: the line's prediction at each input. The next two steps show why no other line gets closer.</p></li>
+        <li><div class="step-work">Leftover e = Y − <i>Ŷ</i> = (−1/6, 1/3, −1/6). &nbsp;Column 1: −1/6 + 2/6 − 1/6 = 0. &nbsp;Column 2: −1/6 + 4/6 − 3/6 = 0.</div>
+          <p class="step-why">The leftover is at 90° to both columns: X<sup>T</sup>e = 0. These are the normal equations, the same right-angle check as in Example 1.</p></li>
+        <li><div class="step-work">Why closest? Any other prediction Xβ′ differs from <i>Ŷ</i> by an arrow d = Xβ′ − <i>Ŷ</i> lying in the floor. So Y − Xβ′ = e − d, and since e ⟂ d, Pythagoras gives ‖Y − Xβ′‖<sup>2</sup> = ‖e‖<sup>2</sup> + ‖d‖<sup>2</sup> ≥ ‖e‖<sup>2</sup> = 1/36 + 4/36 + 1/36 = 1/6.</div>
+          <p class="step-why">The leftover meets the floor at a right angle, so any other point on the floor is further away, like the foot of a ladder further from the wall. That is why the shadow is the least-squares fit.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Dot product</h4>
+      <div class="math">a<sup>T</sup>b = Σ<sub><i>i</i>=1</sub><sup><i>n</i></sup> a<sub><i>i</i></sub>b<sub><i>i</i></sub></div>
+      <dl class="where">
+        <div><dt>a, b</dt><dd>two vectors with <i>n</i> entries each</dd></div>
+        <div><dt>a<sub><i>i</i></sub></dt><dd>entry number <i>i</i> of a</dd></div>
+      </dl>
+      <p class="use-when">you need one number that says how much two arrows agree.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Linear prediction</h4>
+      <div class="math"><i>ŷ</i> = w<sup>T</sup>x = w<sub>1</sub>x<sub>1</sub> + … + w<sub><i>d</i></sub>x<sub><i>d</i></sub></div>
+      <dl class="where">
+        <div><dt>x</dt><dd>the features of one example</dd></div>
+        <div><dt>w</dt><dd>one weight per feature</dd></div>
+        <div><dt><i>d</i></dt><dd>number of features</dd></div>
+      </dl>
+      <p class="use-when">a linear model turns features into a prediction.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Length and distance</h4>
+      <div class="math">‖a‖ = √(a<sup>T</sup>a), &nbsp;dist(a, b) = ‖a − b‖</div>
+      <dl class="where">
+        <div><dt>‖a‖</dt><dd>the Euclidean (ℓ<sub>2</sub>) length of a</dd></div>
+        <div><dt>a − b</dt><dd>the gap from b's tip to a's tip</dd></div>
+      </dl>
+      <p class="use-when">you ask "how big?" or "how far apart?".</p>
+    </li>
+    <li class="formula-card">
+      <h4>ℓ<sub>1</sub> norm</h4>
+      <div class="math">‖a‖<sub>1</sub> = |a<sub>1</sub>| + … + |a<sub><i>n</i></sub>|<span class="eq-note">(3, −4): ℓ<sub>1</sub> = 7, ℓ<sub>2</sub> = 5</span></div>
+      <dl class="where">
+        <div><dt>|a<sub><i>i</i></sub>|</dt><dd>size of entry <i>i</i>, sign dropped</dd></div>
+      </dl>
+      <p class="use-when">you measure size by "total of the entries", as LASSO does.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Triangle inequality</h4>
+      <div class="math">‖a + b‖ ≤ ‖a‖ + ‖b‖</div>
+      <dl class="where">
+        <div><dt>a + b</dt><dd>the straight route; ‖a‖ + ‖b‖ is the detour</dd></div>
+      </dl>
+      <p class="use-when">you need a quick upper bound on the length of a sum. Example: (3, 0) + (0, 4) = (3, 4), length 5 ≤ 3 + 4 = 7.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Angle (cosine similarity)</h4>
+      <div class="math">cos <i>θ</i> = a<sup>T</sup>b / (‖a‖ ‖b‖)</div>
+      <dl class="where">
+        <div><dt><i>θ</i></dt><dd>angle between the arrows, 0° to 180°</dd></div>
+        <div><dt>cos <i>θ</i></dt><dd>1 same way, 0 at right angles, −1 opposite</dd></div>
+      </dl>
+      <p class="use-when">you care about direction only, not length (similar documents, word vectors).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Cauchy–Schwarz</h4>
+      <div class="math">|a<sup>T</sup>b| ≤ ‖a‖ ‖b‖</div>
+      <dl class="where">
+        <div><dt>equality</dt><dd>only when a and b lie on one line</dd></div>
+      </dl>
+      <p class="use-when">you need to know why cos <i>θ</i> always stays between −1 and 1. Example 1: |4| ≤ √5 × √5 = 5.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Shadow on one arrow</h4>
+      <div class="math">proj<sub>b</sub>(a) = (a<sup>T</sup>b / b<sup>T</sup>b) · b<span class="eq-note">unit u: proj<sub>u</sub>(a) = (u<sup>T</sup>a) u</span></div>
+      <dl class="where">
+        <div><dt>a<sup>T</sup>b / b<sup>T</sup>b</dt><dd>how many copies of b make the shadow</dd></div>
+        <div><dt>u</dt><dd>an arrow of length 1; u<sup>T</sup>a is a's coordinate along it</dd></div>
+      </dl>
+      <p class="use-when">you want the part of a that points along b (Example 1).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Shadow on a floor with right-angled arrows</h4>
+      <div class="math">proj(x) = Σ<sub><i>j</i></sub> (q<sub><i>j</i></sub><sup>T</sup>x / q<sub><i>j</i></sub><sup>T</sup>q<sub><i>j</i></sub>) q<sub><i>j</i></sub></div>
+      <dl class="where">
+        <div><dt>q<sub><i>j</i></sub></dt><dd>arrows that span the floor, each pair at 90°</dd></div>
+      </dl>
+      <p class="use-when">the floor's arrows are mutually orthogonal, so single shadows may be added.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Linear combination (matrix times vector)</h4>
+      <div class="math">Xβ = β<sub>1</sub>c<sub>1</sub> + β<sub>2</sub>c<sub>2</sub> + …</div>
+      <dl class="where">
+        <div><dt>c<sub><i>j</i></sub></dt><dd>column <i>j</i> of X</dd></div>
+        <div><dt>β<sub><i>j</i></sub></dt><dd>the amount of that column</dd></div>
+      </dl>
+      <p class="use-when">you read Xβ as "mix the columns", for example a line's predictions.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Matrix product</h4>
+      <div class="math">(AB)<sub><i>ij</i></sub> = Σ<sub><i>t</i></sub> A<sub><i>it</i></sub>B<sub><i>tj</i></sub></div>
+      <dl class="where">
+        <div><dt>A<sub><i>it</i></sub></dt><dd>row <i>i</i>, column <i>t</i> of A</dd></div>
+        <div><dt>sizes</dt><dd>(<i>m</i> × <i>k</i>)(<i>k</i> × <i>n</i>) gives <i>m</i> × <i>n</i></dd></div>
+      </dl>
+      <p class="use-when">you multiply two tables: each entry is a row dotted with a column.</p>
+    </li>
+    <li class="formula-card">
+      <h4>2 × 2 determinant and inverse</h4>
+      <div class="math left">det A = <i>ad</i> − <i>bc</i><br>A<sup>−1</sup> = (1 / det A) · [[<i>d</i>, −<i>b</i>], [−<i>c</i>, <i>a</i>]]</div>
+      <dl class="where">
+        <div><dt><i>a</i>, <i>b</i>, <i>c</i>, <i>d</i></dt><dd>entries of A, row by row</dd></div>
+        <div><dt>det A = 0</dt><dd>columns dependent: no inverse</dd></div>
+      </dl>
+      <p class="use-when">you solve a 2-unknown system or test two arrows for independence.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Amounts of a target</h4>
+      <div class="math">β = A<sup>−1</sup> × target</div>
+      <dl class="where">
+        <div><dt>A</dt><dd>matrix with u and v as its columns</dd></div>
+        <div><dt>β</dt><dd>how much of u and v build the target</dd></div>
+      </dl>
+      <p class="use-when">you need the coordinates of a point in a new basis (det A ≠ 0).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Shadow on the columns of X (hat matrix)</h4>
+      <div class="math left">X<sup>T</sup>(Y − Xβ) = 0 &nbsp;(normal equations)<br>β = (X<sup>T</sup>X)<sup>−1</sup>X<sup>T</sup>Y, &nbsp;<i>Ŷ</i> = HY<br>H = X(X<sup>T</sup>X)<sup>−1</sup>X<sup>T</sup></div>
+      <dl class="where">
+        <div><dt>X</dt><dd>matrix with independent columns (the floor)</dd></div>
+        <div><dt>Y</dt><dd>the vector to project</dd></div>
+        <div><dt>H</dt><dd>hat matrix; H<sup>2</sup> = H: taking the shadow of a shadow changes nothing</dd></div>
+      </dl>
+      <p class="use-when">the floor's arrows are not at right angles, as in least squares (Example 2).</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"The dot product of two vectors is a vector"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>(2, 1) · (1, 2) = (2, 2), multiplying entry by entry and stopping there.</p></div>
+        <div class="mistake-right"><p>Multiply the pairs and then <em>add</em>: 2 + 2 = 4. A dot product is always one number.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"The shadow of a on b is the same as the shadow of b on a"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Projection is symmetric, like the dot product.</p></div>
+        <div class="mistake-right"><p>The shadow lies along the arrow you project <em>onto</em>. For a = (2, 1), b = (1, 2): proj<sub>b</sub>(a) = (0.8, 1.6) but proj<sub>a</sub>(b) = (1.6, 0.8).</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk2-svg" role="img" aria-label="Two small panels with the same two arrows. Left: the shadow of a falls along b. Right: the shadow of b falls along a. The two shadows point different ways."></svg>
+        <figcaption>Left: shadow of a on b. Right: shadow of b on a. Same arrows, different shadows.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"To project onto a floor, add the shadows on each of its arrows"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Project x = (1, 1) onto q<sub>1</sub> = (1, 0) and q<sub>2</sub> = (1, 1), then add: (1, 0) + (1, 1) = (2, 1).</p></div>
+        <div class="mistake-right"><p>That only works when the arrows are at 90° to each other. These two span the whole plane, so the true shadow is x itself, (1, 1). Use the hat matrix, or make the arrows orthogonal first.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk3-svg" role="img" aria-label="Arrow x equals (1, 1). Its two single shadows (1, 0) and (1, 1) add up to the point (2, 1), which is far from x. The true shadow is x itself."></svg>
+        <figcaption>The sum of single shadows (red) misses x, the true shadow (green).</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"A dot product of 0 means one of the vectors is zero"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>a<sup>T</sup>b = 0 only happens when a or b is the zero vector.</p></div>
+        <div class="mistake-right"><p>It also happens for any two arrows at a right angle: (1, 2) · (2, −1) = 2 − 2 = 0. Zero means perpendicular.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Any matrix can be inverted"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Divide by X by taking X<sup>−1</sup>, whatever its shape.</p></div>
+        <div class="mistake-right"><p>Only square matrices with det ≠ 0 have an inverse. [[1, 2], [2, 4]] has det 4 − 4 = 0: its columns lie on one line. A tall X has no inverse, but X<sup>T</sup>X does when the columns are independent.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="eigen-covariance.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Eigenvectors, PSD &amp; covariance</span><span class="lead-why">Matrices that stretch arrows, and the special directions they only scale.</span></a></li>
+    <li><a class="lead-card" href="linear-regression.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Linear regression, least squares &amp; R²</span><span class="lead-why">Example 2 again, at full size: the best fit is the shadow of the answers.</span></a></li>
+    <li><a class="lead-card" href="pca.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Principal component analysis</span><span class="lead-why">Squash data onto a few directions by taking shadows on unit vectors.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="next" href="eigen-covariance.html"><small>Next →</small><span class="title">Eigenvectors, PSD &amp; covariance</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ---------- shared: an equal-scale 2-D grid ---------- */
+  function grid2(svg, XR) {
+    var W = 640, H = 440, M = { t: 12, r: 12, b: 24, l: 28 };
+    var iw = W - M.l - M.r, ih = H - M.t - M.b, YR = XR * ih / iw;
+    var P = V.plot(svg, { w: W, h: H, m: M, x: [-XR, XR], y: [-YR, YR] });
+    V.axes(P.layer('axes', true), P.xs, P.ys, { xTicks: 11, yTicks: 8, origin: true });
+    P.k = P.xs(1) - P.xs(0);
+    P.YR = YR; P.XR = XR;
+    return P;
+  }
+  function snap(v) { return Math.round(v * 2) / 2; }
+  function vstr(p, d) { return '(' + V.num(+p[0].toFixed(d === undefined ? 2 : d), 4) + ', ' + V.num(+p[1].toFixed(d === undefined ? 2 : d), 4) + ')'; }
+  function handle(layer, cls) {
+    var g = V.svg('g', {}, layer);
+    V.svg('circle', { r: 16, 'class': 'ring' }, g);
+    V.svg('circle', { r: 6, 'class': cls }, g);
+    return g;
+  }
+
+  /* ================= VIZ 1: dot product and projection ================= */
+  var svg1 = V.$('#v1-svg');
+  var P1 = grid2(svg1, 4.5);
+  var xs = P1.xs, ys = P1.ys;
+  var lineB = V.svg('line', { 'class': 'curve thin dotted s-muted' }, P1.layer('lineb'));
+  var sumG = P1.layer('sum'), distG = P1.layer('dist');
+  var arcEl = V.svg('path', { 'class': 'curve thin s-ink2 f-none' }, P1.layer('arc'));
+  var arcLbl = V.svg('text', { 'class': 'lbl-math' }, P1.layer('arc'));
+  var resEl = V.svg('line', { 'class': 'curve thin dashed s-muted' }, P1.layer('res'));
+  var rightEl = V.svg('path', { 'class': 'f-none s-ink2', 'stroke-width': 1 }, P1.layer('res'));
+  var aEl = V.svg('line', { 'class': 'curve s-blue', 'marker-end': V.arrowMarker(svg1, 'blue', 7) }, P1.layer('vecs'));
+  var bEl = V.svg('line', { 'class': 'curve s-violet', 'marker-end': V.arrowMarker(svg1, 'violet', 7) }, P1.layer('vecs'));
+  var projEl = V.svg('line', { 'class': 'curve s-accent', 'stroke-width': 5, 'stroke-opacity': 0.9, 'marker-end': V.arrowMarker(svg1, 'accent', 7) }, P1.layer('proj'));
+  var lblA = V.svg('text', { 'class': 'lbl-math f-blue', text: 'a' }, P1.layer('labels', true));
+  var lblB = V.svg('text', { 'class': 'lbl-math f-violet', text: 'b' }, P1.layer('labels', true));
+  var top1 = P1.layer('handles', true);
+  var hA = handle(top1, 'f-blue'), hB = handle(top1, 'f-violet');
+  var s1 = { a: [2, 1], b: [1, 2], sum: false, dist: false };
+
+  function arcPath(cx, cy, r, t0, t1, sweep) {
+    var x0 = cx + r * Math.cos(t0), y0 = cy - r * Math.sin(t0);
+    var x1 = cx + r * Math.cos(t1), y1 = cy - r * Math.sin(t1);
+    return 'M' + x0.toFixed(2) + ',' + y0.toFixed(2) + ' A' + r + ',' + r + ' 0 0 ' + sweep + ' ' + x1.toFixed(2) + ',' + y1.toFixed(2);
+  }
+
+  function draw1() {
+    var a = s1.a, b = s1.b, vec = V.vec;
+    var ox = xs(0), oy = ys(0);
+    V.attr(aEl, { x1: ox, y1: oy, x2: xs(a[0]), y2: ys(a[1]) });
+    V.attr(bEl, { x1: ox, y1: oy, x2: xs(b[0]), y2: ys(b[1]) });
+    hA.setAttribute('transform', 'translate(' + xs(a[0]) + ',' + ys(a[1]) + ')');
+    hB.setAttribute('transform', 'translate(' + xs(b[0]) + ',' + ys(b[1]) + ')');
+    var na = vec.norm(a), nb = vec.norm(b);
+    function placeLbl(el, v, n) { var u = n ? [v[0] / n, v[1] / n] : [1, 0]; V.attr(el, { x: xs(v[0]) + u[0] * 18 - 4, y: ys(v[1]) - u[1] * 18 + 5 }); }
+    placeLbl(lblA, a, na); placeLbl(lblB, b, nb);
+
+    var dot = vec.dot(a, b);
+    // line through b
+    if (nb > 0) {
+      var L = 20 / nb;
+      V.attr(lineB, { x1: xs(-b[0] * L), y1: ys(-b[1] * L), x2: xs(b[0] * L), y2: ys(b[1] * L) });
+      lineB.style.display = '';
+    } else lineB.style.display = 'none';
+
+    // projection of a onto b
+    var p = nb > 0 ? vec.proj(a, b) : [0, 0];
+    var pn = vec.norm(p);
+    projEl.style.display = pn > 1e-9 ? '' : 'none';
+    V.attr(projEl, { x1: ox, y1: oy, x2: xs(p[0]), y2: ys(p[1]) });
+    V.attr(resEl, { x1: xs(p[0]), y1: ys(p[1]), x2: xs(a[0]), y2: ys(a[1]) });
+    var r = vec.sub(a, p), rn = vec.norm(r);
+    resEl.style.display = rn > 1e-9 && nb > 0 ? '' : 'none';
+    if (rn > 1e-9 && nb > 0) {
+      var ub = vec.unit(b), ur = vec.unit(r), s = 10 / P1.k;
+      var c1 = vec.add(p, vec.scale(ur, s)), c2 = vec.add(c1, vec.scale(ub, -Math.sign(dot || 1) * s)), c3 = vec.add(p, vec.scale(ub, -Math.sign(dot || 1) * s));
+      rightEl.setAttribute('d', V.path([[xs(c1[0]), ys(c1[1])], [xs(c2[0]), ys(c2[1])], [xs(c3[0]), ys(c3[1])]]));
+      rightEl.style.display = '';
+    } else rightEl.style.display = 'none';
+
+    // angle arc
+    if (na > 0 && nb > 0) {
+      var ta = Math.atan2(a[1], a[0]), tb = Math.atan2(b[1], b[0]);
+      var cross = a[0] * b[1] - a[1] * b[0];
+      var th = vec.angle(a, b);
+      var sweep = cross >= 0 ? 0 : 1;
+      if (th > 1e-6 && th < Math.PI - 1e-6) {
+        arcEl.setAttribute('d', arcPath(ox, oy, 30, ta, tb, sweep));
+        arcEl.style.display = '';
+        var mid = ta + (cross >= 0 ? 1 : -1) * th / 2;
+        V.attr(arcLbl, { x: ox + 46 * Math.cos(mid) - 4, y: oy - 46 * Math.sin(mid) + 5, text: 'θ' });
+      } else { arcEl.style.display = 'none'; V.text(arcLbl, ''); }
+    } else { arcEl.style.display = 'none'; V.text(arcLbl, ''); }
+
+    // a + b parallelogram
+    V.clear(sumG);
+    if (s1.sum) {
+      var sm = vec.add(a, b);
+      V.svg('line', { x1: xs(a[0]), y1: ys(a[1]), x2: xs(sm[0]), y2: ys(sm[1]), 'class': 'curve thin dashed s-violet' }, sumG);
+      V.svg('line', { x1: xs(b[0]), y1: ys(b[1]), x2: xs(sm[0]), y2: ys(sm[1]), 'class': 'curve thin dashed s-blue' }, sumG);
+      V.svg('line', { x1: ox, y1: oy, x2: xs(sm[0]), y2: ys(sm[1]), 'class': 'curve thin s-ink2', 'marker-end': V.arrowMarker(svg1, 'ink2', 6) }, sumG);
+      V.svg('text', { x: xs(sm[0]) + 6, y: ys(sm[1]) - 6, 'class': 'lbl-sm', text: 'a + b = ' + vstr(sm) }, sumG);
+    }
+    V.clear(distG);
+    if (s1.dist) {
+      V.svg('line', { x1: xs(a[0]), y1: ys(a[1]), x2: xs(b[0]), y2: ys(b[1]), 'class': 'curve thin s-red' }, distG);
+      var mdp = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      V.svg('text', { x: xs(mdp[0]) + 8, y: ys(mdp[1]) + 4, 'class': 'lbl-sm', text: '‖a − b‖ = ' + V.fmt(vec.dist(a, b), 3) }, distG);
+    }
+
+    V.text('#v1-a', vstr(a));
+    V.text('#v1-b', vstr(b));
+    V.text('#v1-dot', V.num(+dot.toFixed(4), 4));
+    V.text('#v1-na', V.fmt(na, 3));
+    V.text('#v1-nb', V.fmt(nb, 3));
+    var c = vec.cos(a, b);
+    V.text('#v1-cos', isFinite(c) ? V.fmt(c, 3) : '—');
+    V.text('#v1-ang', isFinite(c) ? V.fmt(V.deg(vec.angle(a, b)), 1) + '°' : '—');
+    V.text('#v1-proj', nb > 0 ? vstr(p, 3) : '—');
+    V.text('#v1-d', V.fmt(vec.dist(a, b), 3));
+
+    var el = V.$('#v1-verdict'), msg, cls = '';
+    if (na === 0 || nb === 0) msg = 'One arrow has length 0, so there is no angle. Drag it away from the origin.';
+    else if (Math.abs(Math.abs(dot) - na * nb) < 1e-9) {
+      msg = (dot > 0 ? 'Same direction' : 'Opposite directions') + ': |a · b| = ‖a‖ ‖b‖ = ' + V.num(+(na * nb).toFixed(4), 4) + '. This is the Cauchy–Schwarz limit, reached only when the arrows share a line. The shadow is a itself.';
+      cls = 'good';
+    }
+    else if (Math.abs(dot) < 1e-9) { msg = 'a · b = 0: the arrows are perpendicular (orthogonal). a casts no shadow on b.'; cls = 'good'; }
+    else if (dot > 0) msg = 'a · b > 0: the angle is under 90°. The shadow points along b, ' + V.fmt(dot / nb, 3) + ' units long.';
+    else msg = 'a · b < 0: the angle is over 90°. The shadow points against b, ' + V.fmt(-dot / nb, 3) + ' units long.';
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+
+  function dragVec(h, key, label) {
+    V.drag(h, {
+      svg: svg1, label: label, keyStep: P1.k / 2,
+      getPos: function () { return { x: xs(s1[key][0]), y: ys(s1[key][1]) }; },
+      onMove: function (p) {
+        s1[key] = [V.clamp(snap(xs.invert(p.x)), -4, 4), V.clamp(snap(ys.invert(p.y)), -Math.floor(P1.YR * 2) / 2, Math.floor(P1.YR * 2) / 2)];
+        draw1();
+      }
+    });
+  }
+  dragVec(hA, 'a', 'Tip of vector a. Drag, or use arrow keys to move by half a step.');
+  dragVec(hB, 'b', 'Tip of vector b. Drag, or use arrow keys to move by half a step.');
+  V.bindCheck('#v1-sum', function (on) { s1.sum = on; draw1(); });
+  V.bindCheck('#v1-dist', function (on) { s1.dist = on; draw1(); });
+  V.$('#v1-reset').addEventListener('click', function () { s1.a = [2, 1]; s1.b = [1, 2]; draw1(); });
+  var TRY1 = { ex: [[2, 1], [1, 2]], perp: [[2, 1], [-1, 2]], opp: [[2, 1], [-1.5, -1]], long: [[2, 1], [2, 4]], same: [[2, 1], [4, 2]] };
+  V.$$('[data-try]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var t = TRY1[btn.getAttribute('data-try')];
+      s1.a = t[0].slice(); s1.b = t[1].slice();
+      draw1();
+      V.$('#viz1').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  draw1();
+
+  /* ================= VIZ 2: span, independence, solving ================= */
+  var svg2 = V.$('#v2-svg');
+  var P2 = grid2(svg2, 4.5);
+  var xs2 = P2.xs, ys2 = P2.ys;
+  var latG = P2.layer('lattice'), pathG = P2.layer('build');
+  var uEl = V.svg('line', { 'class': 'curve s-blue', 'marker-end': V.arrowMarker(svg2, 'blue', 7) }, P2.layer('vecs'));
+  var vEl = V.svg('line', { 'class': 'curve s-violet', 'marker-end': V.arrowMarker(svg2, 'violet', 7) }, P2.layer('vecs'));
+  var ptEl = V.svg('circle', { r: 7, 'class': 'f-accent' }, P2.layer('pt'));
+  var top2 = P2.layer('handles', true);
+  var lblU = V.svg('text', { 'class': 'lbl-math f-blue', text: 'u' }, top2);
+  var lblV = V.svg('text', { 'class': 'lbl-math f-violet', text: 'v' }, top2);
+  var hT = V.svg('g', {}, top2);
+  V.svg('circle', { r: 16, 'class': 'ring' }, hT);
+  V.svg('circle', { r: 9, 'class': 'f-none s-green', 'stroke-width': 2.5 }, hT);
+  V.svg('circle', { r: 2.5, 'class': 'f-green' }, hT);
+  var hU = handle(top2, 'f-blue'), hV = handle(top2, 'f-violet');
+  var s2 = { u: [1, 0.5], v: [0.5, 1], t: [0, 1], b1: 1, b2: 1 };
+
+  function det2() { return s2.u[0] * s2.v[1] - s2.u[1] * s2.v[0]; }
+
+  function draw2() {
+    var u = s2.u, v = s2.v, d = det2(), vec = V.vec;
+    V.clear(latG);
+    var big = 30;
+    if (Math.abs(d) > 1e-9) {
+      for (var k = -14; k <= 14; k++) {
+        var a0 = vec.add(vec.scale(u, k), vec.scale(v, -big)), a1 = vec.add(vec.scale(u, k), vec.scale(v, big));
+        var b0 = vec.add(vec.scale(v, k), vec.scale(u, -big)), b1 = vec.add(vec.scale(v, k), vec.scale(u, big));
+        V.svg('line', { x1: xs2(a0[0]), y1: ys2(a0[1]), x2: xs2(a1[0]), y2: ys2(a1[1]), 'class': 'grid' }, latG);
+        V.svg('line', { x1: xs2(b0[0]), y1: ys2(b0[1]), x2: xs2(b1[0]), y2: ys2(b1[1]), 'class': 'grid' }, latG);
+      }
+    } else {
+      var dir = vec.norm(u) > 0 ? u : v;
+      if (vec.norm(dir) > 0) {
+        var e0 = vec.scale(dir, -big), e1 = vec.scale(dir, big);
+        V.svg('line', { x1: xs2(e0[0]), y1: ys2(e0[1]), x2: xs2(e1[0]), y2: ys2(e1[1]), 'class': 'curve s-muted', 'stroke-width': 6, 'stroke-opacity': 0.35 }, latG);
+        V.svg('text', { x: P2.x0 + 8, y: P2.y1 + 16, 'class': 'ann', text: 'the whole span is this one line' }, latG);
+      }
+    }
+    V.attr(uEl, { x1: xs2(0), y1: ys2(0), x2: xs2(u[0]), y2: ys2(u[1]) });
+    V.attr(vEl, { x1: xs2(0), y1: ys2(0), x2: xs2(v[0]), y2: ys2(v[1]) });
+    hU.setAttribute('transform', 'translate(' + xs2(u[0]) + ',' + ys2(u[1]) + ')');
+    hV.setAttribute('transform', 'translate(' + xs2(v[0]) + ',' + ys2(v[1]) + ')');
+    hT.setAttribute('transform', 'translate(' + xs2(s2.t[0]) + ',' + ys2(s2.t[1]) + ')');
+    function pl(el, w) { var n = vec.norm(w) || 1; V.attr(el, { x: xs2(w[0]) + w[0] / n * 18 - 4, y: ys2(w[1]) - w[1] / n * 18 + 5 }); }
+    pl(lblU, u); pl(lblV, v);
+
+    var bu = vec.scale(u, s2.b1), pt = vec.add(bu, vec.scale(v, s2.b2));
+    V.clear(pathG);
+    V.svg('line', { x1: xs2(0), y1: ys2(0), x2: xs2(bu[0]), y2: ys2(bu[1]), 'class': 'curve thin dashed s-blue' }, pathG);
+    V.svg('line', { x1: xs2(bu[0]), y1: ys2(bu[1]), x2: xs2(pt[0]), y2: ys2(pt[1]), 'class': 'curve thin dashed s-violet' }, pathG);
+    V.attr(ptEl, { cx: xs2(pt[0]), cy: ys2(pt[1]) });
+
+    var rank = Math.abs(d) > 1e-9 ? 2 : (vec.norm(u) > 0 || vec.norm(v) > 0 ? 1 : 0);
+    V.text('#v2-det', V.num(+d.toFixed(4), 4));
+    V.text('#v2-rank', String(rank));
+    V.text('#v2-pt', vstr(pt));
+    V.text('#v2-t', vstr(s2.t));
+
+    var el = V.$('#v2-verdict'), msg, cls = '';
+    var hit = vec.dist(pt, s2.t) < 0.02;
+    if (rank === 2) {
+      var sol = V.mat.solve([[u[0], v[0]], [u[1], v[1]]], s2.t);
+      msg = 'Independent (det ≠ 0): u and v form a basis. The target needs β₁ = ' + V.fmt(sol[0], 3) + ', β₂ = ' + V.fmt(sol[1], 3) + ', and no other amounts work.';
+      if (hit) { msg = 'You hit the target. ' + msg; cls = 'good'; }
+    } else {
+      var dir2 = vec.norm(u) > 0 ? u : v;
+      var onLine = vec.norm(dir2) > 0 && Math.abs(dir2[0] * s2.t[1] - dir2[1] * s2.t[0]) < 1e-9;
+      if (onLine) msg = 'Dependent (det = 0). The target lies on the line, so it is reachable, but in infinitely many ways. Amounts are not unique.';
+      else msg = 'Dependent (det = 0): the two arrows share one line, so the rank is ' + rank + '. The target is off that line, so no amounts can reach it.';
+      if (hit) { msg = 'You hit the target. ' + msg; cls = 'good'; } else if (!onLine) cls = 'bad';
+    }
+    el.className = 'verdict' + (cls ? ' ' + cls : '');
+    V.text(el, msg);
+  }
+
+  function lim2(v) { return V.clamp(snap(v), -4, 4); }
+  function dragPt(h, key, label) {
+    V.drag(h, {
+      svg: svg2, label: label, keyStep: P2.k / 2,
+      getPos: function () { return { x: xs2(s2[key][0]), y: ys2(s2[key][1]) }; },
+      onMove: function (p) { s2[key] = [lim2(xs2.invert(p.x)), V.clamp(snap(ys2.invert(p.y)), -3, 3)]; draw2(); }
+    });
+  }
+  dragPt(hU, 'u', 'Tip of vector u. Drag, or use arrow keys.');
+  dragPt(hV, 'v', 'Tip of vector v. Drag, or use arrow keys.');
+  dragPt(hT, 't', 'Green target point. Drag, or use arrow keys.');
+  var sl1 = V.bindSlider('#v2-b1', { out: '#v2-b1-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s2.b1 = v; draw2(); } });
+  var sl2 = V.bindSlider('#v2-b2', { out: '#v2-b2-out', fmt: function (v) { return V.fmt(v, 2); }, onInput: function (v) { s2.b2 = v; draw2(); } });
+  V.$('#v2-solve').addEventListener('click', function () {
+    var u = s2.u, v = s2.v, d = det2();
+    if (Math.abs(d) < 1e-9) {
+      var el = V.$('#v2-verdict');
+      el.className = 'verdict bad';
+      V.text(el, 'Cannot solve: det = 0, so the matrix [u v] has no inverse. Either no answer exists or infinitely many do.');
+      return;
+    }
+    var sol = V.mat.solve([[u[0], v[0]], [u[1], v[1]]], s2.t);
+    if (Math.abs(sol[0]) > 3 || Math.abs(sol[1]) > 3) {
+      var el2 = V.$('#v2-verdict');
+      el2.className = 'verdict';
+      V.text(el2, 'The answer is β₁ = ' + V.fmt(sol[0], 3) + ', β₂ = ' + V.fmt(sol[1], 3) + ', beyond the sliders (−3 to 3). Move the target closer.');
+      return;
+    }
+    s2.b1 = sol[0]; s2.b2 = sol[1];
+    sl1.set(+sol[0].toFixed(2), true); sl2.set(+sol[1].toFixed(2), true);
+    draw2();
+  });
+  var TRY2 = {
+    std: { u: [1, 0], v: [0, 1], t: [2, 1.5], b: [1, 1] },
+    tilt: { u: [1, 0.5], v: [0.5, 1], t: [0, 1], b: [1, 1] },
+    dep: { u: [1, 0.5], v: [2, 1], t: [1, 2], b: [1, 1] },
+    many: { u: [1, 0.5], v: [2, 1], t: [2, 1], b: [0, 1] }
+  };
+  V.$$('[data-try2]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var t = TRY2[btn.getAttribute('data-try2')];
+      s2.u = t.u.slice(); s2.v = t.v.slice(); s2.t = t.t.slice();
+      s2.b1 = t.b[0]; s2.b2 = t.b[1];
+      sl1.set(t.b[0], true); sl2.set(t.b[1], true);
+      draw2();
+      V.$('#viz2').scrollIntoView({ behavior: V.reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    });
+  });
+  s2.b1 = sl1.get(); s2.b2 = sl2.get();
+  draw2();
+})();
+/* ================= GO DEEPER: worked-example steppers and mistake pictures ================= */
+(function () {
+  'use strict';
+  function dot(u, v) { return u[0] * v[0] + u[1] * v[1]; }
+  function proj(a, b) { var c = dot(a, b) / dot(b, b); return [c * b[0], c * b[1]]; }
+
+  /* ---- Example 1: a = (2, 1), b = (1, 2) ---- */
+  var A = [2, 1], B = [1, 2];
+  var SH = proj(A, B), R = [A[0] - SH[0], A[1] - SH[1]];
+  var svgA = V.$('#ws1-svg');
+  var W = 320, H = 230, M = { t: 18, r: 12, b: 34, l: 36 };
+  var yR = [-0.9, 2.4], ppu = (H - M.t - M.b) / (yR[1] - yR[0]);
+  var PA = V.plot(svgA, { w: W, h: H, m: M, x: [-0.9, -0.9 + (W - M.l - M.r) / ppu], y: yR });
+  V.axes(PA.layer('axes', true), PA.xs, PA.ys, { xTicks: 4, yTicks: 4, origin: true });
+  var angG = PA.layer('ang'), leftG = PA.layer('left'), distG = PA.layer('dist'), shG = PA.layer('shadow'), vecG = PA.layer('vecs'), lblG = PA.layer('lbl');
+  var X0 = PA.xs(0), Y0 = PA.ys(0);
+  function arrow(g, p, cls, col) { return V.svg('line', { x1: X0, y1: Y0, x2: PA.xs(p[0]), y2: PA.ys(p[1]), 'class': cls, 'marker-end': V.arrowMarker(svgA, col, 7) }, g); }
+  arrow(vecG, A, 'curve s-blue', 'blue');
+  arrow(vecG, B, 'curve s-violet', 'violet');
+  V.svg('text', { x: PA.xs(A[0]) + 6, y: PA.ys(A[1]) + 4, 'class': 'lbl-math f-blue', text: 'a' }, lblG);
+  V.svg('text', { x: PA.xs(B[0]) + 6, y: PA.ys(B[1]) + 4, 'class': 'lbl-math f-violet', text: 'b' }, lblG);
+  // angle arc (radius 0.55 units)
+  var ra = 0.55 * ppu, ta = Math.atan2(A[1], A[0]), tb = Math.atan2(B[1], B[0]);
+  V.svg('path', { 'class': 'curve thin s-ink2', fill: 'none', d: 'M' + (X0 + ra * Math.cos(ta)) + ' ' + (Y0 - ra * Math.sin(ta)) + ' A' + ra + ' ' + ra + ' 0 0 0 ' + (X0 + ra * Math.cos(tb)) + ' ' + (Y0 - ra * Math.sin(tb)) }, angG);
+  V.svg('text', { x: X0 + (ra + 10) * Math.cos((ta + tb) / 2), y: Y0 - (ra + 10) * Math.sin((ta + tb) / 2) + 4, 'class': 'lbl-math', text: 'θ' }, angG);
+  arrow(shG, SH, 'curve s-accent', 'accent');
+  // leftover from shadow tip to a, with a right-angle mark
+  V.svg('line', { x1: PA.xs(SH[0]), y1: PA.ys(SH[1]), x2: PA.xs(A[0]), y2: PA.ys(A[1]), 'class': 'curve thin dashed s-muted' }, leftG);
+  var nb = Math.sqrt(dot(B, B)), nr = Math.sqrt(dot(R, R)), s = 0.16;
+  var ub = [B[0] / nb, B[1] / nb], ur = [R[0] / nr, R[1] / nr];
+  var q1 = [SH[0] + s * ur[0], SH[1] + s * ur[1]], q2 = [q1[0] - s * ub[0], q1[1] - s * ub[1]], q3 = [SH[0] - s * ub[0], SH[1] - s * ub[1]];
+  V.svg('path', { 'class': 's-ink2', fill: 'none', 'stroke-width': 1, d: V.path([q1, q2, q3].map(function (q) { return [PA.xs(q[0]), PA.ys(q[1])]; })) }, leftG);
+  V.svg('line', { x1: PA.xs(A[0]), y1: PA.ys(A[1]), x2: PA.xs(B[0]), y2: PA.ys(B[1]), 'class': 'curve thin dotted s-red' }, distG);
+  // what to show after each step
+  var SHOW = [
+    {}, {}, {}, { ang: 1 }, { ang: 1, sh: 1 }, { ang: 1, sh: 1, left: 1 }, { sh: 1, left: 1, dist: 1 }
+  ];
+  var d = dot(A, B), na = Math.sqrt(dot(A, A)), cs = d / (na * nb);
+  var CAP = [
+    'a = (2, 1), b = (1, 2)',
+    'aᵀb = ' + V.num(d, 3),
+    '‖a‖ = ' + V.fmt(na, 3) + ', ‖b‖ = ' + V.fmt(nb, 3),
+    'cos θ = ' + V.fmt(cs, 2) + ', θ = ' + V.fmt(V.deg(Math.acos(cs)), 1) + '°',
+    'shadow = (' + V.num(SH[0], 3) + ', ' + V.num(SH[1], 3) + ')',
+    'leftover = (' + V.num(R[0], 3) + ', ' + V.num(R[1], 3) + '), leftover · b = ' + V.num(Math.abs(dot(R, B)) < 1e-12 ? 0 : dot(R, B), 3),
+    'distance ‖a − b‖ = ' + V.fmt(Math.sqrt((A[0] - B[0]) * (A[0] - B[0]) + (A[1] - B[1]) * (A[1] - B[1])), 3)
+  ];
+  function vis(g, on) { V.attr(g, { visibility: on ? null : 'hidden' }); }
+  function drawA(i) {
+    var st = SHOW[i];
+    vis(angG, st.ang); vis(shG, st.sh); vis(leftG, st.left); vis(distG, st.dist);
+    V.text('#ws1-cap', CAP[i]);
+  }
+  V.stepper('#ws1', { onStep: drawA });
+
+  /* ---- Example 2: projection onto the columns of X ---- */
+  var DX = [1, 2, 3], DY = [1, 2, 2];
+  var XtX = [[3, 0], [0, 0]];
+  XtX[0][1] = XtX[1][0] = V.sum(DX); XtX[1][1] = V.sum(DX.map(function (x) { return x * x; }));
+  var XtY = [V.sum(DY), V.sum(DY.map(function (y, k) { return y * DX[k]; }))];
+  var inv = V.mat.inv2(XtX), beta = V.mat.mulVec(inv, XtY);
+  var fit = DX.map(function (x) { return beta[0] + beta[1] * x; });
+  var svgB = V.$('#ws2-svg');
+  var PB = V.plot(svgB, { w: 320, h: 230, m: { t: 18, r: 12, b: 34, l: 36 }, x: [0, 4], y: [0, 3] });
+  V.axes(PB.layer('axes', true), PB.xs, PB.ys, { xTicks: 4, yTicks: 3, xLabel: 'x', yLabel: 'y' });
+  var resB = PB.layer('res');
+  var lineB = V.svg('line', { 'class': 'curve s-accent', x1: PB.xs(0), y1: PB.ys(beta[0]), x2: PB.xs(4), y2: PB.ys(beta[0] + 4 * beta[1]) }, PB.layer('line'));
+  var hatB = PB.layer('hat');
+  var dotsB = PB.layer('dots');
+  DX.forEach(function (x, k) {
+    V.svg('circle', { cx: PB.xs(x), cy: PB.ys(DY[k]), r: 5, 'class': 'f-blue' }, dotsB);
+    V.svg('circle', { cx: PB.xs(x), cy: PB.ys(fit[k]), r: 3.5, 'class': 'f-surface s-accent' }, hatB);
+    V.svg('line', { x1: PB.xs(x), x2: PB.xs(x), y1: PB.ys(fit[k]), y2: PB.ys(DY[k]), 'class': 'curve thin s-red' }, resB);
+  });
+  function frac(v) { return V.fmt(v, 3); }
+  function drawB(i) {
+    vis(lineB, i >= 5); vis(hatB, i >= 6); vis(resB, i >= 7);
+    var cap = 'Points (1, 1), (2, 2), (3, 2)';
+    if (i === 1) cap = 'XᵀX = [[' + XtX[0][0] + ', ' + XtX[0][1] + '], [' + XtX[1][0] + ', ' + XtX[1][1] + ']]';
+    if (i === 2) cap = 'XᵀY = (' + XtY[0] + ', ' + XtY[1] + ')';
+    if (i === 3) cap = 'det = ' + V.num(V.mat.det2(XtX), 3) + ': the inverse exists';
+    if (i === 4) cap = '(XᵀX)⁻¹ = [[7/3, −1], [−1, 1/2]]';
+    if (i === 5) cap = 'Line: ŷ = ' + frac(beta[0]) + ' + ' + frac(beta[1]) + 'x';
+    if (i === 6) cap = 'Ŷ = (' + fit.map(frac).join(', ') + ')';
+    if (i === 8) cap = 'leftover length² = ' + frac(V.sum(DY.map(function (y, k) { return (y - fit[k]) * (y - fit[k]); }))) + ', the smallest possible';
+    if (i === 7) {
+      var e = DY.map(function (y, k) { return y - fit[k]; });
+      var c1 = V.sum(e), c2 = V.sum(e.map(function (v, k) { return v * DX[k]; }));
+      cap = 'Xᵀe = (' + V.fmt(c1, 2) + ', ' + V.fmt(c2, 2) + ')';
+    }
+    V.text('#ws2-cap', cap);
+  }
+  V.stepper('#ws2', { onStep: drawB });
+
+  /* ---- Mistake picture 2: proj_b(a) vs proj_a(b) ---- */
+  var svgM2 = V.$('#mk2-svg');
+  V.attr(svgM2, { viewBox: '0 0 420 160' });
+  [{ ox: 40, from: A, onto: B, lab: 'shadow of a on b' }, { ox: 250, from: B, onto: A, lab: 'shadow of b on a' }].forEach(function (c) {
+    var xs = V.scale([0, 2.2], [c.ox, c.ox + 132]), ys = V.scale([0, 2.2], [148, 16]);
+    var g = V.svg('g', {}, svgM2);
+    var p = proj(c.from, c.onto);
+    function ln(q, cls, col) { V.svg('line', { x1: xs(0), y1: ys(0), x2: xs(q[0]), y2: ys(q[1]), 'class': cls, 'marker-end': V.arrowMarker(svgM2, col, 6) }, g); }
+    ln(A, 'curve thin s-blue', 'blue');
+    ln(B, 'curve thin s-violet', 'violet');
+    V.svg('line', { x1: xs(p[0]), y1: ys(p[1]), x2: xs(c.from[0]), y2: ys(c.from[1]), 'class': 'curve thin dashed s-muted' }, g);
+    ln(p, 'curve s-accent', 'accent');
+    V.svg('text', { x: xs(A[0]) + 5, y: ys(A[1]) + 4, 'class': 'lbl-sm f-blue', text: 'a' }, g);
+    V.svg('text', { x: xs(B[0]) + 5, y: ys(B[1]) + 4, 'class': 'lbl-sm f-violet', text: 'b' }, g);
+    V.svg('text', { x: xs(1.1), y: 12, 'text-anchor': 'middle', 'class': 'lbl-sm', text: c.lab + ' = (' + V.num(p[0], 2) + ', ' + V.num(p[1], 2) + ')' }, g);
+  });
+
+  /* ---- Mistake picture 3: adding shadows on non-orthogonal arrows ---- */
+  var svgM3 = V.$('#mk3-svg');
+  V.attr(svgM3, { viewBox: '0 0 420 160' });
+  var x3 = [1, 1], Q1 = [1, 0], Q2 = [1, 1];
+  var p1 = proj(x3, Q1), p2 = proj(x3, Q2), sum = [p1[0] + p2[0], p1[1] + p2[1]];
+  var xs3 = V.scale([-0.2, 2.6], [20, 300]), ys3 = V.scale([-0.2, 1.3], [150, 0]);
+  function o3(q, cls, col) { V.svg('line', { x1: xs3(0), y1: ys3(0), x2: xs3(q[0]), y2: ys3(q[1]), 'class': cls, 'marker-end': V.arrowMarker(svgM3, col, 6) }, svgM3); }
+  o3(Q1, 'curve thin s-violet', 'violet');
+  o3(p2, 'curve thin dashed s-violet', 'violet');
+  V.svg('line', { x1: xs3(p1[0]), y1: ys3(p1[1]), x2: xs3(sum[0]), y2: ys3(sum[1]), 'class': 'curve thin dashed s-red' }, svgM3);
+  V.svg('circle', { cx: xs3(sum[0]), cy: ys3(sum[1]), r: 5, 'class': 'f-red' }, svgM3);
+  V.svg('circle', { cx: xs3(x3[0]), cy: ys3(x3[1]), r: 8, 'class': 'f-none s-green', 'stroke-width': 2 }, svgM3);
+  V.svg('circle', { cx: xs3(x3[0]), cy: ys3(x3[1]), r: 3, 'class': 'f-blue' }, svgM3);
+  V.svg('text', { x: xs3(Q1[0]) - 4, y: ys3(0) + 16, 'text-anchor': 'middle', 'class': 'lbl-sm f-violet', text: 'q₁ = (1, 0)' }, svgM3);
+  V.svg('text', { x: xs3(x3[0]) - 12, y: ys3(x3[1]) - 4, 'text-anchor': 'end', 'class': 'lbl-sm f-green', text: 'x = true shadow (1, 1)' }, svgM3);
+  V.svg('text', { x: xs3(sum[0]) + 10, y: ys3(sum[1]) - 8, 'class': 'lbl-sm f-red', text: 'sum (' + V.num(sum[0], 2) + ', ' + V.num(sum[1], 2) + ')' }, svgM3);
+  V.svg('text', { x: 312, y: 120, 'class': 'lbl-muted', text: 'q₂ = (1, 1)' }, svgM3);
+  V.svg('text', { x: 312, y: 138, 'class': 'lbl-muted', text: 'not at 90° to q₁' }, svgM3);
+})();
+</script>
+</body>
+</html>

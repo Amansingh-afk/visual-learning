@@ -1,0 +1,802 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pretraining &amp; finetuning · Visual DL notes</title>
+<meta name="description" content="How BERT, GPT and T5 are pretrained (masked LM, next-token prediction, span corruption), and how they are finetuned: SFT, RLHF, catastrophic forgetting, PEFT, LoRA and QLoRA, plus perplexity.">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/viz.js"></script>
+<style>
+.chips-row { display: flex; flex-wrap: wrap; gap: 5px; margin: 4px 0 10px; }
+.chip2 { font-family: var(--mono); font-size: 0.82rem; padding: 4px 7px; border-radius: 4px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); }
+.chip2.mask { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.chip2.rand { background: var(--violet-soft); border-color: var(--violet); }
+.chip2.same { background: var(--gold-soft); border-color: var(--gold); }
+.chip2.tgt { background: var(--green-soft); border-color: var(--green); }
+.chip2.none { border-style: dashed; color: var(--muted); }
+.chip2.prompt { background: var(--sunk); color: var(--muted); }
+.chip2.sent { background: var(--blue-soft); border-color: var(--blue); }
+#v1-mask { max-width: 300px; }
+.rowlab { font-size: 0.8rem; font-weight: 600; color: var(--muted); margin-top: 6px; }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <a class="brand" href="../index.html" aria-label="Visual notes home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 15 Q9 6 12 12 T19 9" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="19" cy="9" r="2" class="f-accent"/></svg>
+    Visual notes
+  </a>
+  <nav class="topbar-right" aria-label="Subjects">
+    <a href="../ml/index.html" class="hide-sm">Machine learning</a>
+    <a href="index.html" aria-current="page">Deep learning</a>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
+      <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </nav>
+</header>
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="../index.html">Home</a></li>
+    <li><a href="index.html">Deep learning &amp; generative AI</a></li>
+    <li aria-current="page">Pretraining &amp; finetuning</li>
+  </ol>
+</nav>
+
+<main id="main">
+<header class="hero">
+  <p class="kicker">Deep learning · Topic 14 of 17 · Large language models in practice</p>
+  <h1>Pretraining (BERT/GPT/T5), finetuning &amp; LoRA</h1>
+  <p class="big-idea">First a model reads a mountain of text and learns by <em>guessing hidden words</em>. Then a much smaller round of training teaches it <em>one particular job</em>, ideally by changing only a tiny slice of its weights.</p>
+  <div class="hero-meta"><span>About 30 minutes</span><span>Needs: the Transformer, cross-entropy loss</span></div>
+</header>
+
+<section class="story" aria-labelledby="s-plain">
+  <h2 id="s-plain"><span class="num">01</span>In plain words</h2>
+  <div class="callout analogy">
+    <span class="callout-label">Picture this</span>
+    <p>Pretraining is a general education: years of reading everything. Finetuning is on-the-job training for one role. Full finetuning rewrites the whole brain: expensive, and the person may forget other skills. Parameter-efficient finetuning is handing them a small notebook of extra rules: their original knowledge stays frozen, and only the notebook is learned.</p>
+  </div>
+  <ul>
+    <li>A <span class="t">language model</span> gives a probability to a piece of text, or, equivalently, predicts the next word from the earlier ones.</li>
+    <li><span class="t">Pretraining</span> is <span class="t">self-supervised</span>: hide some words and predict them. No human labels are needed, because the text is its own answer key.</li>
+    <li><span class="t">Finetuning</span> continues training on a small, task- or domain-specific dataset.</li>
+    <li><span class="t">PEFT</span> (parameter-efficient finetuning) freezes almost every weight and trains a tiny add-on. <span class="t">LoRA</span> is the most popular kind.</li>
+  </ul>
+</section>
+
+<figure class="viz" id="viz1" aria-labelledby="viz1-title">
+  <div class="viz-head">
+    <h3 id="viz1-title">Compare the three pretraining games</h3>
+    <p>Choose a model family. The top row is what the model sees; the green row is what it must predict. Only green positions produce loss. The small grid shows which positions may look at which.</p>
+  </div>
+  <div id="v1-rows" aria-live="polite"></div>
+  <div class="viz-grid">
+    <div class="viz-stage"><svg id="v1-mask" role="img" aria-label="Small attention-pattern grid for the chosen model family."></svg></div>
+    <div id="v1-legend" class="legend" style="flex-direction:column;align-items:flex-start"></div>
+  </div>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v1-m-label">Game</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v1-m-label">
+        <input type="radio" name="v1-m" id="v1-m-mlm" value="mlm" checked><label for="v1-m-mlm">BERT: masked LM</label>
+        <input type="radio" name="v1-m" id="v1-m-clm" value="clm"><label for="v1-m-clm">GPT: next token</label>
+        <input type="radio" name="v1-m" id="v1-m-span" value="span"><label for="v1-m-span">T5: span corruption</label>
+        <input type="radio" name="v1-m" id="v1-m-sft" value="sft"><label for="v1-m-sft">GPT finetuning</label>
+      </div>
+    </div>
+    <div class="btn-row"><button class="btn" type="button" id="v1-again">Pick new positions</button></div>
+    <div class="control grow">
+      <label for="v1-N">Input length <span class="m"><i>N</i></span></label>
+      <input type="range" id="v1-N" min="20" max="512" step="1" value="200">
+      <output id="v1-N-out" for="v1-N"></output>
+    </div>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k" id="v1-k1">—</span><span class="v" id="v1-r1">—</span></div>
+    <div class="readout"><span class="k" id="v1-k2">—</span><span class="v" id="v1-r2">—</span></div>
+    <div class="readout accent"><span class="k" id="v1-k3">—</span><span class="v" id="v1-r3">—</span></div>
+  </div>
+  <p class="verdict" id="v1-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>BERT's 15%.</strong> Input length 200: 30 positions chosen. 24 become [MASK], 3 a random word, 3 stay the same. Only those 30 give loss; the other 170 give none.</span><button class="btn small" type="button" data-try="bert">Set it up</button></li>
+    <li><span><strong>GPT learns from every position.</strong> Same 200 tokens with next-token prediction: 199 loss terms, because every token except the first is a target.</span><button class="btn small" type="button" data-try="gpt">Set it up</button></li>
+    <li><span><strong>T5's short target.</strong> "The quick fox jumped over the fence" → input "The &lt;X&gt; jumped over the &lt;Y&gt;", target "&lt;X&gt; quick fox &lt;Y&gt; fence &lt;Z&gt;".</span><button class="btn small" type="button" data-try="t5">Set it up</button></li>
+    <li><span><strong>Teach it to answer.</strong> A 12-token prompt + 5-token response = 17 tokens, 16 predictions, but only the 5 response targets count.</span><button class="btn small" type="button" data-try="sft">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> the token rows show a 21-word sentence (BERT, GPT) or short example sentences (T5, finetuning). The length slider only changes the counts in the readouts. BERT picks 15% of positions, then 80% / 10% / 10% of those; counts are rounded.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-what">
+  <h2 id="s-what"><span class="num">02</span>What is happening</h2>
+  <ol class="steps">
+    <li><strong>BERT (encoder-only) fills in blanks.</strong> It reads the whole sentence in both directions, like a cloze test. 15% of tokens are chosen; of those 80% become [MASK], 10% a random token, 10% stay unchanged. Why not always [MASK]? Finetuning data has no [MASK] tokens, and the model must build a good vector for every token since it never knows which ones are tested. The catch: only 15% of tokens teach it anything.</li>
+    <li><strong>BERT's input format.</strong> [CLS] sentence A [SEP] sentence B [SEP]. Each input vector = token embedding + segment embedding (A or B) + learned position embedding (up to 512). The final [CLS] vector summarises the input and is used for classification. BERT also trained on <span class="t">next sentence prediction</span> (does B really follow A?), which later work (RoBERTa) dropped as unhelpful.</li>
+    <li><strong>GPT (decoder-only) predicts the next token,</strong> left to right, at every position. Scale gave surprises: GPT-2 could do tasks <span class="t">zero-shot</span> from a prompt alone, and GPT-3 learned tasks from a few examples in the prompt (<span class="t">few-shot in-context learning</span>).</li>
+    <li><strong>T5 (encoder–decoder) makes every task text-to-text.</strong> A short task prefix says what to do: "translate English to German: That is good." → "Das ist gut." Even a similarity score is written out as text ("3.8"). It pretrains with <span class="t">span corruption</span>: random runs of words are replaced by <span class="t">sentinel</span> tokens, and the decoder writes out what each sentinel hid.</li>
+    <li><strong>Pretraining is not enough.</strong> A base model gives plausible continuations, not helpful answers. Asked a question, it may continue with another question. It needs post-training.</li>
+  </ol>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th></th><th>BERT</th><th>T5</th><th>GPT</th></tr></thead>
+      <tbody>
+        <tr><td>Architecture</td><td>encoder-only</td><td>encoder–decoder</td><td>decoder-only</td></tr>
+        <tr><td>Attention</td><td>two-way</td><td>two-way encoder, causal decoder + cross</td><td>causal</td></tr>
+        <tr><td>Objective</td><td>masked LM (15%) + NSP</td><td>span corruption</td><td>next-token prediction</td></tr>
+        <tr><td>Tokenizer</td><td>WordPiece ~30k</td><td>SentencePiece ~32k</td><td>byte-level BPE 50,257</td></tr>
+        <tr><td>Generates text?</td><td>not easily</td><td>yes</td><td>yes, most flexible</td></tr>
+        <tr><td>Best for</td><td>classification, named entities, extractive QA, embeddings</td><td>any input → output task</td><td>generation, prompting</td></tr>
+      </tbody>
+      <caption>Sizes: BERT-base 12 layers, width 768, 12 heads, ~110M; BERT-large 24 layers, 1024, 16 heads, ~340M. GPT-1 117M, GPT-2 up to 1.5B, GPT-3 175B. T5 from 60M to 11B. Variants: RoBERTa (no NSP, more data), ALBERT (shared weights), DistilBERT (6 layers, 66M).</caption>
+    </table>
+  </div>
+</section>
+
+<section class="story" aria-labelledby="s-post">
+  <h2 id="s-post"><span class="num">03</span>From base model to helpful assistant</h2>
+  <ol class="steps">
+    <li><strong>Supervised finetuning (SFT).</strong> Train on (instruction, good response) pairs written or approved by people. The loss is cross-entropy on the response tokens only: the prompt tokens are masked out, so the model learns to answer, not to repeat the prompt.</li>
+    <li><strong>Reinforcement learning from human feedback (RLHF).</strong> People rank pairs of answers. A second model learns to predict which answer people would prefer: the <span class="t">reward model</span>. The LLM is then nudged toward answers that the reward model likes, using a reinforcement-learning method called <span class="t">PPO</span>. A leash, the <span class="t">KL penalty</span>, stops it drifting too far from its earlier (SFT) self. (KL measures how different two probability distributions are; it returns on the generative-models page.) The reward model only scores; it never writes training text.</li>
+    <li><strong>DPO</strong> (direct preference optimisation) skips the reward model and the RL loop, training directly on (preferred, rejected) pairs with a classification-style loss.</li>
+    <li><strong>Instruction tuning</strong> (FLAN): finetune on many tasks written as plain instructions. The model then follows instructions for task types it never saw. Models named "-Instruct" or "-it" are instruction-tuned.</li>
+  </ol>
+  <p>Training uses <span class="t">teacher forcing</span>: the model is fed the <em>true</em> previous tokens, so every position is predicted in one parallel pass. At inference it must feed back its own guesses, which it never practised: this is <span class="t">exposure bias</span>. <span class="t">Scheduled sampling</span> slowly swaps gold inputs for the model's own predictions during training.</p>
+  <p>Finetuning BERT: for sentence classification, put a small dense layer + softmax on the [CLS] vector. For tagging every word (named entity recognition), put one shared dense layer on <em>every</em> token's output. Either way the head has <i>d</i> × <i>C</i> + <i>C</i> parameters. Fully finetuning every layer on a small dataset risks <span class="t">catastrophic forgetting</span>: the model gets worse at what it knew before. That is the main reason for PEFT.</p>
+  <h3>Three ways to finetune</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Option</th><th>What trains</th><th>Keeps general knowledge?</th><th>Flexibility</th></tr></thead>
+      <tbody>
+        <tr><td>1. Head only</td><td>a small new head; the language model is frozen</td><td>yes, fully</td><td>low: the features cannot adapt</td></tr>
+        <tr><td>2. Last <i>k</i> layers + head</td><td>the top <i>k</i> layers and the head</td><td>mostly</td><td>medium</td></tr>
+        <tr><td>3. All layers + head</td><td>everything</td><td>at risk (catastrophic forgetting)</td><td>high, but needs more data and memory</td></tr>
+      </tbody>
+      <caption>Moving down the table trains more weights: more power to adapt, more risk of forgetting, more memory. PEFT methods (next) try to get option 3's quality at option 1's cost.</caption>
+    </table>
+  </div>
+  <p>Finetuning can also aim at two different targets. <span class="t">Task-specific finetuning</span> teaches a job, such as sentiment or translation. <span class="t">Domain-specific finetuning</span> teaches the language of a field, such as legal, medical or finance text.</p>
+</section>
+
+<section class="story" aria-labelledby="s-lora">
+  <h2 id="s-lora"><span class="num">04</span>LoRA: learn the change, not the matrix</h2>
+  <p>When a model adapts to a new task, the <em>change</em> to each weight matrix turns out to be simple: it has a low <span class="t">rank</span>, meaning it can be described with far fewer numbers than the matrix itself. LoRA freezes the original matrix <i>W</i> and learns the change as a product of two thin matrices, <i>B</i> times <i>A</i>.</p>
+</section>
+
+<figure class="viz" id="viz2" aria-labelledby="viz2-title">
+  <div class="viz-head">
+    <h3 id="viz2-title">Shrink the rank and count what you train</h3>
+    <p>The frozen <i>W</i> is <i>d</i> × <i>k</i>. LoRA trains only <i>B</i> (<i>d</i> × <i>r</i>) and <i>A</i> (<i>r</i> × <i>k</i>). With <i>d</i> = 6 you can see the actual numbers; with real sizes the shapes are drawn to scale.</p>
+  </div>
+  <div class="viz-stage">
+    <svg id="v2-svg" role="img" aria-label="The frozen weight matrix W, plus the product of a tall thin matrix B and a short wide matrix A, which has the same shape as W."></svg>
+  </div>
+  <ul class="legend" aria-hidden="true">
+    <li class="c-muted"><span class="swatch dot"></span><span class="c-muted">frozen W</span></li>
+    <li class="c-accent"><span class="swatch dot"></span><span class="c-muted">trained B and A</span></li>
+    <li class="c-red"><span class="swatch dot"></span><span class="c-muted">negative</span></li>
+    <li class="c-blue"><span class="swatch dot"></span><span class="c-muted">positive</span></li>
+  </ul>
+  <div class="controls">
+    <div class="control">
+      <span class="label" id="v2-d-label">Size d = k</span>
+      <div class="seg" role="radiogroup" aria-labelledby="v2-d-label">
+        <input type="radio" name="v2-d" id="v2-d6" value="6" checked><label for="v2-d6">6</label>
+        <input type="radio" name="v2-d" id="v2-d768" value="768"><label for="v2-d768">768</label>
+        <input type="radio" name="v2-d" id="v2-d4096" value="4096"><label for="v2-d4096">4096</label>
+      </div>
+    </div>
+    <div class="control grow">
+      <label for="v2-r">Rank <span class="m"><i>r</i></span></label>
+      <input type="range" id="v2-r" min="0" max="6" step="1" value="0">
+      <output id="v2-r-out" for="v2-r"></output>
+    </div>
+    <label class="switch"><input type="checkbox" id="v2-init"> Start of training (B = 0)</label>
+  </div>
+  <div class="readouts" aria-live="polite">
+    <div class="readout"><span class="k">Full matrix d × k</span><span class="v" id="v2-r1">—</span></div>
+    <div class="readout accent"><span class="k">LoRA trains r(d + k)</span><span class="v" id="v2-r2">—</span></div>
+    <div class="readout"><span class="k">Share trained</span><span class="v" id="v2-r3">—</span></div>
+    <div class="readout"><span class="k">Times fewer</span><span class="v" id="v2-r4">—</span></div>
+  </div>
+  <p class="verdict" id="v2-verdict" aria-live="polite"></p>
+  <p class="try-title">Try this</p>
+  <ul class="try">
+    <li><span><strong>Rank 1.</strong> d = 6, r = 1: 6 + 6 = 12 numbers instead of 36. Look at B·A: every row is a multiple of the same row. That is what "rank 1" means.</span><button class="btn small" type="button" data-try2="r1">Set it up</button></li>
+    <li><span><strong>No saving.</strong> d = 6, r = 3: 3 × 12 = 36, as many as W itself. LoRA only pays off when r is much smaller than d.</span><button class="btn small" type="button" data-try2="r3">Set it up</button></li>
+    <li><span><strong>A real layer.</strong> d = k = 4096, r = 16: 131,072 trained numbers vs 16,777,216, only 0.78% (128× fewer).</span><button class="btn small" type="button" data-try2="real">Set it up</button></li>
+    <li><span><strong>Start at zero.</strong> Turn on "start of training": B = 0, so B·A = 0 and the model begins exactly as the pretrained one.</span><button class="btn small" type="button" data-try2="init">Set it up</button></li>
+  </ul>
+  <figcaption><strong>Setup:</strong> for d = 6 the entries of W, B and A are seeded random numbers, and B·A is computed exactly. Rank choices: 1, 2, 3, 4, 8, 16, 64 (capped at 6 when d = 6). The scale factor α/r is left out of the picture.</figcaption>
+</figure>
+
+<section class="story" aria-labelledby="s-peft">
+  <h2 id="s-peft"><span class="num">05</span>The PEFT family</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Family</th><th>Idea</th><th>Examples</th></tr></thead>
+      <tbody>
+        <tr><td>Addition-based</td><td>insert small new trainable modules</td><td><strong>Adapters</strong>, Compacter, (IA)<sup>3</sup></td></tr>
+        <tr><td>Soft prompts</td><td>learn "virtual token" vectors</td><td><strong>Prompt tuning</strong>, <strong>prefix tuning</strong>, P-tuning</td></tr>
+        <tr><td>Selection-based</td><td>train a chosen subset of existing weights</td><td><strong>BitFit</strong> (biases only), LayerNorm tuning</td></tr>
+        <tr><td>Reparametrisation</td><td>write the weight change in low-rank form</td><td><strong>LoRA</strong>, QLoRA</td></tr>
+      </tbody>
+      <caption>Adapters: a bottleneck MLP inside each layer, h′ = h + W<sub>up</sub> σ(W<sub>down</sub> h), about 2dr + d + r parameters; they add inference time and cannot be merged away. Prompt tuning: m × d parameters (10 × 768 = 7,680) prepended to the input. Prefix tuning: learned key/value vectors at every layer. BitFit: about 0.1% of the weights.</caption>
+    </table>
+  </div>
+  <p><strong>Why LoRA wins on speed:</strong> <i>B</i>·<i>A</i> has the same shape as <i>W</i>, so after training you merge <i>W</i>′ = <i>W</i> + (<i>α</i>/<i>r</i>)<i>B</i><i>A</i> once and run the model exactly as before: no extra latency. To switch tasks, swap the tiny (<i>B</i>, <i>A</i>) pair. It saves gradients, optimiser memory and storage, but not forward-pass compute. On GPT-2 Medium, LoRA trained 0.35M of 354.92M parameters (about 0.1%) and matched or beat full finetuning on most scores.</p>
+  <p><strong>QLoRA</strong> stores the frozen model in a compact 4-bit form (about 4 times smaller than 16-bit) and trains only the small LoRA add-on. So a huge model fits on one GPU: a 65B model can be finetuned on one 48 GB GPU.</p>
+  <details class="more">
+  <summary>Extra: the three tricks inside QLoRA</summary>
+  <p>The 4-bit form is <span class="t">NF4</span>, a 4-bit format made for bell-shaped weights. QLoRA also quantises the quantisation constants themselves (<span class="t">double quantization</span>), and moves optimiser state to CPU memory during memory spikes (<span class="t">paged optimizers</span>). The LoRA parts train in 16-bit.</p>
+  </details>
+</section>
+
+<section class="story" aria-labelledby="s-terms">
+  <h2 id="s-terms"><span class="num">06</span>Key terms</h2>
+  <dl class="terms">
+    <div><dt>Language model (LM)</dt><dd>Gives a probability to text by predicting each word from the ones before.</dd></div>
+    <div><dt>Chain rule</dt><dd>P(w<sub>1</sub>…w<sub>T</sub>) = product of next-word probabilities.</dd></div>
+    <div><dt>n-gram model</dt><dd>Assumes only the last n−1 words matter (a Markov assumption).</dd></div>
+    <div><dt>RNN LM / Transformer LM</dt><dd>Carry a hidden state word by word, or let each word attend to all earlier words in parallel.</dd></div>
+    <div><dt>Pretraining</dt><dd>Self-supervised training on huge unlabelled text, giving a base model.</dd></div>
+    <div><dt>Self-supervised</dt><dd>The labels come from the text itself (hidden words), not from people.</dd></div>
+    <div><dt>Masked LM (MLM)</dt><dd>BERT's game: predict 15% chosen tokens (80% [MASK], 10% random, 10% unchanged).</dd></div>
+    <div><dt>Next sentence prediction (NSP)</dt><dd>Does sentence B really follow A? Later found to be of little use.</dd></div>
+    <div><dt>[CLS], [SEP]</dt><dd>Special tokens: [CLS] summarises the input for classification; [SEP] separates and ends segments.</dd></div>
+    <div><dt>Segment embedding</dt><dd>Marks whether a token belongs to sentence A or B.</dd></div>
+    <div><dt>Text-to-text</dt><dd>T5's rule: every task is text in, text out, chosen by a task prefix.</dd></div>
+    <div><dt>Span corruption</dt><dd>T5's game: hide runs of words behind sentinels, output the hidden words.</dd></div>
+    <div><dt>Sentinel</dt><dd>A unique placeholder token like &lt;X&gt; that marks a hidden span.</dd></div>
+    <div><dt>Next-token prediction</dt><dd>GPT's game: predict each token from all earlier ones.</dd></div>
+    <div><dt>Zero-shot / few-shot</dt><dd>Doing a task from an instruction alone / from a few examples in the prompt, with no weight change.</dd></div>
+    <div><dt>Post-training</dt><dd>SFT then RLHF (or DPO), turning a base model into a helpful one.</dd></div>
+    <div><dt>SFT</dt><dd>Supervised finetuning on (instruction, good response) pairs.</dd></div>
+    <div><dt>RLHF</dt><dd>Reinforcement learning from human feedback, using a reward model trained on human comparisons.</dd></div>
+    <div><dt>Reward model</dt><dd>Scores responses the way people would.</dd></div>
+    <div><dt>Reward model</dt><dd>A model trained on human rankings to predict which answer people prefer.</dd></div>
+    <div><dt>PPO, KL penalty</dt><dd>An RL algorithm; a "leash" penalty that keeps the tuned model close to the SFT model.</dd></div>
+    <div><dt>DPO</dt><dd>Direct preference optimisation: learn from (preferred, rejected) pairs without a reward model.</dd></div>
+    <div><dt>Cross-entropy</dt><dd>−log of the probability given to the correct token. Use the natural log.</dd></div>
+    <div><dt>Teacher forcing</dt><dd>Feed true previous tokens in training so all positions train in parallel.</dd></div>
+    <div><dt>Exposure bias</dt><dd>The model never practised recovering from its own mistakes.</dd></div>
+    <div><dt>Scheduled sampling</dt><dd>Gradually replace gold inputs with the model's own predictions during training.</dd></div>
+    <div><dt>Task- vs domain-specific finetuning</dt><dd>Teach a job (sentiment, translation) vs a field's language (legal, medical).</dd></div>
+    <div><dt>Sequence classification vs tagging</dt><dd>One label from the [CLS] vector vs one label per token (named entity recognition, NER).</dd></div>
+    <div><dt>Catastrophic forgetting</dt><dd>Full finetuning on a small set makes the model lose general abilities.</dd></div>
+    <div><dt>Head only / last k layers / all layers</dt><dd>The three finetuning options: freeze the LM and train a head; also train the top k layers; train everything.</dd></div>
+    <div><dt>Instruction tuning (FLAN)</dt><dd>Finetune on many tasks phrased as instructions, so it follows new instructions.</dd></div>
+    <div><dt>PEFT</dt><dd>Freeze most weights, train a small add-on.</dd></div>
+    <div><dt>Adapter</dt><dd>A small bottleneck network inserted into each layer.</dd></div>
+    <div><dt>Prompt / prefix tuning</dt><dd>Learn soft "virtual token" vectors at the input / at every layer.</dd></div>
+    <div><dt>BitFit</dt><dd>Train only the bias terms.</dd></div>
+    <div><dt>Rank</dt><dd>The number of independent rows (or columns) of a matrix. B·A with inner size r has rank at most r.</dd></div>
+    <div><dt>LoRA</dt><dd>W′ = W + (α/r)·B·A with W frozen; trains r(d + k) numbers per matrix.</dd></div>
+    <div><dt>α (lora_alpha)</dt><dd>A scale for the update; the effective scale is α/r (r = 8, α = 32 gives 4).</dd></div>
+    <div><dt>QLoRA</dt><dd>LoRA on top of a 4-bit (NF4) frozen base, with double quantization and paged optimizers.</dd></div>
+    <div><dt>Perplexity</dt><dd>exp(average −log p of the true tokens). Lower is better; about "how many choices it hesitates between".</dd></div>
+    <div><dt>Intrinsic vs extrinsic evaluation</dt><dd>Measure the model itself (perplexity) vs its score on real downstream tasks.</dd></div>
+  </dl>
+</section>
+
+<section class="story" aria-labelledby="s-maths">
+  <h2 id="s-maths"><span class="num">07</span>The maths, gently</h2>
+  <h3>Chain rule of a language model</h3>
+  <div class="math"><i>P</i>(<i>w</i><sub>1</sub> … <i>w</i><sub><i>T</i></sub>) = <i>P</i>(<i>w</i><sub>1</sub>) · <i>P</i>(<i>w</i><sub>2</sub> | <i>w</i><sub>1</sub>) · … · <i>P</i>(<i>w</i><sub><i>T</i></sub> | <i>w</i><sub>1</sub> … <i>w</i><sub><i>T</i>−1</sub>)</div>
+  <dl class="where">
+    <div><dt><i>w</i><sub><i>t</i></sub></dt><dd>the word at position <i>t</i></dd></div>
+    <div><dt><i>P</i>(<i>a</i> | <i>b</i>)</dt><dd>probability of <i>a</i> given <i>b</i> came before</dd></div>
+  </dl>
+  <p>P(the) = 0.2, P(cat | the) = 0.05, P(sat | the cat) = 0.3, so P(the cat sat) = 0.2 × 0.05 × 0.3 = 0.003. GPT's training maximises the sum of log P(<i>u</i><sub><i>i</i></sub> | the <i>k</i> tokens before), where <i>k</i> is the context window.</p>
+
+  <h3>Cross-entropy for the next token</h3>
+  <div class="math">L<sub>CE</sub> = − Σ<sub><i>j</i></sub> <i>y</i><sub><i>j</i></sub> log <i>ŷ</i><sub><i>j</i></sub> = − log <i>ŷ</i><sub><i>k</i></sub></div>
+  <dl class="where">
+    <div><dt><i>y</i></dt><dd>one-hot vector of the correct next token</dd></div>
+    <div><dt><i>ŷ</i></dt><dd>the model's predicted probabilities over the vocabulary</dd></div>
+    <div><dt><i>k</i></dt><dd>the index of the correct token, so only one term survives</dd></div>
+  </dl>
+  <p>After "the cat sat on the", "mat" gets 0.3: loss = −ln 0.3 = 1.204. How the other 0.7 is spread does not change the loss. (−log<sub>10</sub> 0.3 = 0.523 and 1 − 0.3 = 0.7 are both wrong.)</p>
+
+  <h3>BERT's task head</h3>
+  <div class="math">head parameters = <i>d</i> × <i>C</i> + <i>C</i></div>
+  <dl class="where">
+    <div><dt><i>d</i></dt><dd>hidden size (768 for BERT-base)</dd></div>
+    <div><dt><i>C</i></dt><dd>number of classes</dd></div>
+  </dl>
+  <p>NER with 9 tags: 768 × 9 + 9 = 6,921, shared by every position. Sentiment with 3 classes: 2,307.</p>
+
+  <h3>LoRA</h3>
+  <div class="math"><i>h</i> = <i>W</i><i>x</i> + (<i>α</i>/<i>r</i>) · <i>B</i><i>A</i><i>x</i>,&nbsp;&nbsp; trained numbers = <i>r</i>(<i>d</i> + <i>k</i>)</div>
+  <dl class="where">
+    <div><dt><i>W</i></dt><dd>the frozen pretrained matrix, <i>d</i> × <i>k</i></dd></div>
+    <div><dt><i>B</i>, <i>A</i></dt><dd>the only trained parts, <i>d</i> × <i>r</i> and <i>r</i> × <i>k</i></dd></div>
+    <div><dt><i>r</i></dt><dd>the rank, a small setting (typically 8 to 64)</dd></div>
+    <div><dt><i>α</i></dt><dd>a scaling factor</dd></div>
+    <div><dt><i>x</i>, <i>h</i></dt><dd>the layer's input and output</dd></div>
+  </dl>
+  <p><i>B</i> starts at 0 and <i>A</i> random, so <i>B</i><i>A</i> = 0 at first. Not both zero: the gradient of <i>B</i> depends on <i>A</i>, and the gradient of <i>A</i> depends on <i>B</i>, so two zeros would never move. BERT-base with <i>r</i> = 8 on the query and value matrices of 12 layers: 8 × (768 + 768) × 2 × 12 = 294,912 trained numbers, about 0.27% of 110M.</p>
+
+  <h3>Memory</h3>
+  <p>A 7B model in 16-bit needs 2 bytes per weight: 14 GB. In 4-bit: 0.5 bytes, 3.5 GB. Full finetuning with Adam needs about 16 bytes per weight, because training keeps extra copies: the 16-bit weights (2), their gradients (2), a precise 32-bit backup of each weight (4), and Adam's two running averages (4 + 4 = 8). That is 2 + 2 + 4 + 8 = 16 bytes, about 112 GB for 7B weights. Training with 16-bit copies plus a 32-bit backup is called mixed precision.</p>
+
+  <h3>Perplexity</h3>
+  <div class="math">Perplexity = exp( (1/<i>n</i>) Σ<sub><i>i</i></sub> −log <i>p</i>(<i>x</i><sub><i>i</i></sub> | <i>x</i><sub>&lt;<i>i</i></sub>) )</div>
+  <dl class="where">
+    <div><dt><i>n</i></dt><dd>number of tokens</dd></div>
+    <div><dt><i>p</i>(<i>x</i><sub><i>i</i></sub> | <i>x</i><sub>&lt;<i>i</i></sub>)</dt><dd>probability the model gave the real <i>i</i>-th token</dd></div>
+  </dl>
+  <p>Probabilities ½, ¼, ⅛, ½ give surprisals 1, 2, 3, 1 times ln 2, average 1.75 ln 2, so perplexity = 2<sup>1.75</sup> = 3.36. A uniform guess over 50,000 tokens scores 50,000; a perfect model scores 1.</p>
+  <div class="callout warn"><span class="callout-label">Watch out</span><p>Perplexities only compare models with the same tokenizer and test set. LoRA's claim is that the <em>update</em> is low-rank, not the weights. And fewer trained parameters do not always mean less GPU memory: the frozen model's activations must still be stored for backprop.</p></div>
+</section>
+
+<section class="story" aria-labelledby="s-remember">
+  <h2 id="s-remember"><span class="num">08</span>Remember</h2>
+  <div class="callout remember">
+    <span class="callout-label">Remember</span>
+    <ol>
+      <li>BERT = encoder, masked LM on 15% (80/10/10), [CLS] for classification, cannot easily generate.</li>
+      <li>GPT = decoder, next-token prediction on every position. T5 = encoder–decoder, text-to-text, span corruption.</li>
+      <li>Post-training: SFT (loss only on response tokens), then RLHF with a reward model, or DPO.</li>
+      <li>Full finetuning risks catastrophic forgetting; PEFT freezes the backbone.</li>
+      <li>LoRA: W + (α/r)·BA, B = 0 at start, r(d + k) numbers per matrix, merged afterwards so no extra latency. QLoRA adds a 4-bit base.</li>
+      <li>Perplexity = exp(average −log p); lower is better.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ GO DEEPER ============ -->
+<!-- ============ GO DEEPER ============ -->
+<!-- ============ GO DEEPER ============ -->
+<section class="story go-deeper" aria-labelledby="s-deeper">
+  <h2 id="s-deeper"><span class="num">09</span>Go deeper</h2>
+  <p>LoRA's savings, language-model scoring and training memory worked through by hand, every formula in one place, and the traps people fall into.</p>
+
+  <h3 id="s-worked">Worked example, step by step</h3>
+  <p>Press <strong>Next step</strong> to reveal one line of working at a time. Each line says what just happened in plain words.</p>
+
+  <div class="stepper" id="ws1" role="group" aria-labelledby="ws1-title">
+    <div class="stepper-head">
+      <h4 id="ws1-title">Example 1: how much does LoRA train?</h4>
+      <p>A frozen matrix <span class="m"><i>W</i></span> of size <span class="m"><i>d</i> × <i>k</i></span>. LoRA trains <span class="m"><i>B</i></span> (<span class="m"><i>d</i> × <i>r</i></span>) and <span class="m"><i>A</i></span> (<span class="m"><i>r</i> × <i>k</i></span>).</p>
+    </div>
+    <div class="stepper-body">
+      <figure class="stepper-fig">
+        <svg id="ws1-svg" role="img" aria-label="The frozen matrix W drawn as a large square next to the two thin trained matrices B and A, with the share of trained numbers."></svg>
+        <figcaption id="ws1-cap" aria-hidden="true"></figcaption>
+      </figure>
+      <ol class="stepper-steps">
+        <li><div class="step-work">Small case: <i>d</i> = <i>k</i> = 6. Full matrix: 6 × 6 = 36 numbers.</div>
+          <p class="step-why">Full finetuning would change all 36.</p></li>
+        <li><div class="step-work">Rank <i>r</i> = 1: <i>B</i> is 6 × 1, <i>A</i> is 1 × 6. Trained: 6 + 6 = 12.</div>
+          <p class="step-why"><i>B</i><i>A</i> is still a full 6 × 6 change, but built from only 12 numbers. Every row of it is a multiple of the same row.</p></li>
+        <li><div class="step-work">Rank <i>r</i> = 3: 3 × (6 + 6) = 36. No saving at all.</div>
+          <p class="step-why">The count is <i>r</i>(<i>d</i> + <i>k</i>). LoRA only pays off when <i>r</i> is much smaller than <i>d</i> and <i>k</i>.</p></li>
+        <li><div class="step-work">Real layer: <i>d</i> = <i>k</i> = 4096, <i>r</i> = 16: 16 × (4096 + 4096) = 131,072 vs 4096<sup>2</sup> = 16,777,216.</div>
+          <p class="step-why">That is 0.78% of the matrix, 128 times fewer numbers to train and store.</p></li>
+        <li><div class="step-work">Whole BERT-base, <i>r</i> = 8 on query and value in 12 layers: 8 × (768 + 768) × 2 × 12 = 294,912.</div>
+          <p class="step-why">About 0.27% of BERT's 109,482,240 parameters. Everything else stays frozen.</p></li>
+        <li><div class="step-work">Start: <i>B</i> = 0, <i>A</i> random, so <i>B</i><i>A</i> = 0 and <i>W</i>′ = <i>W</i>.</div>
+          <p class="step-why">Training begins exactly at the pretrained model. Both zero would fail: each one's gradient depends on the other.</p></li>
+        <li><div class="step-work">After training: <i>W</i>′ = <i>W</i> + (<i>α</i>/<i>r</i>)<i>B</i><i>A</i>; with <i>r</i> = 8, <i>α</i> = 32 the scale is 4.</div>
+          <p class="step-why">Merge once and the model runs exactly as fast as before. Keep the tiny (<i>B</i>, <i>A</i>) pair per task and swap it in.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws2-title">
+    <div class="stepper-head">
+      <h4 id="ws2-title">Example 2: scoring a language model</h4>
+      <p>Chain rule, cross-entropy, perplexity and the SFT loss mask, one after the other.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">P(the) = 0.2, P(cat | the) = 0.05, P(sat | the cat) = 0.3, so P(the cat sat) = 0.2 × 0.05 × 0.3 = 0.003.</div>
+          <p class="step-why">A sentence's probability is a chain of "next word" probabilities multiplied together.</p></li>
+        <li><div class="step-work">After "the cat sat on the", "mat" gets 0.3. Loss = −ln 0.3 = 1.204.</div>
+          <p class="step-why">Cross-entropy with a one-hot target keeps only the term of the correct token. Natural log, not log<sub>10</sub>.</p></li>
+        <li><div class="step-work">Four tokens get ½, ¼, ⅛, ½. Surprisals −ln <i>p</i> = 1, 2, 3, 1 times ln 2. Average 1.75 ln 2.</div>
+          <p class="step-why">Surprisal = −ln <i>p</i>: big when the real token was unlikely, 0 when it was certain. Each one says how unexpected that real token was to the model. (−ln ½ = ln 2, −ln ¼ = 2 ln 2, −ln ⅛ = 3 ln 2.)</p></li>
+        <li><div class="step-work">Perplexity = exp(1.75 ln 2) = (e<sup>ln 2</sup>)<sup>1.75</sup> = 2<sup>1.75</sup> ≈ 3.36.</div>
+          <p class="step-why">On average the model hesitated as if choosing between about 3.4 equally likely tokens. Lower is better; 1 is perfect.</p></li>
+        <li><div class="step-work">SFT example: 12 prompt tokens + 5 response tokens = 17 tokens, so 16 next-token predictions; only 5 count in the loss.</div>
+          <p class="step-why">Every token except the first is a target, but the prompt targets are masked out. The model learns to answer, not to repeat the question.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="stepper" data-auto role="group" aria-labelledby="ws3-title">
+    <div class="stepper-head">
+      <h4 id="ws3-title">Example 3: memory for a 7-billion-parameter model</h4>
+      <p>7 × 10<sup>9</sup> weights.</p>
+    </div>
+    <div class="stepper-body">
+      <ol class="stepper-steps">
+        <li><div class="step-work">16-bit weights: 2 bytes each, 7 × 10<sup>9</sup> × 2 = 14 GB.</div>
+          <p class="step-why">Just storing the model for use already needs a large GPU.</p></li>
+        <li><div class="step-work">4-bit weights: 0.5 bytes each, 3.5 GB.</div>
+          <p class="step-why">QLoRA keeps the frozen base like this and trains 16-bit LoRA adapters on top.</p></li>
+        <li><div class="step-work">Full finetuning with Adam: 2 (weights) + 2 (gradients) + 4 (32-bit backup) + 8 (Adam's two averages) = 16 bytes per weight.</div>
+          <p class="step-why">Training keeps several extra copies of every weight, not just the weight itself. Mixed precision keeps a 32-bit master copy because tiny updates vanish when added to a 16-bit number.</p></li>
+        <li><div class="step-work">7 × 10<sup>9</sup> × 16 bytes = 112 GB.</div>
+          <p class="step-why">Eight times the inference memory. LoRA avoids the gradient and Adam copies for the frozen weights, which is where the saving comes from.</p></li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="s-formulas">Formula map</h3>
+  <p>Every formula on this page, with each symbol named and when to reach for it.</p>
+  <ul class="formula-map">
+    <li class="formula-card">
+      <h4>Chain rule of a language model</h4>
+      <div class="math"><i>P</i>(<i>w</i><sub>1</sub> … <i>w</i><sub><i>T</i></sub>) = Π<sub><i>t</i></sub> <i>P</i>(<i>w</i><sub><i>t</i></sub> | <i>w</i><sub>1</sub> … <i>w</i><sub><i>t</i>−1</sub>)</div>
+      <dl class="where">
+        <div><dt><i>w</i><sub><i>t</i></sub></dt><dd>word at position <i>t</i></dd></div>
+        <div><dt>Π</dt><dd>multiply all the factors</dd></div>
+      </dl>
+      <p class="use-when">you turn "predict the next word" into a probability for a whole sentence.</p>
+    </li>
+    <li class="formula-card">
+      <h4>GPT's training objective</h4>
+      <div class="math">L<sub>1</sub> = Σ<sub><i>i</i></sub> log <i>P</i>(<i>u</i><sub><i>i</i></sub> | <i>u</i><sub><i>i</i>−<i>k</i></sub> … <i>u</i><sub><i>i</i>−1</sub>; Θ)</div>
+      <dl class="where">
+        <div><dt><i>u</i><sub><i>i</i></sub></dt><dd>the tokens</dd></div>
+        <div><dt><i>k</i></dt><dd>context window</dd></div>
+        <div><dt>Θ</dt><dd>model parameters</dd></div>
+      </dl>
+      <p class="use-when">you write what a decoder-only model maximises during pretraining.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Next-token cross-entropy</h4>
+      <div class="math">L<sub>CE</sub> = −Σ<sub><i>j</i></sub> <i>y</i><sub><i>j</i></sub> log <i>ŷ</i><sub><i>j</i></sub> = −log <i>ŷ</i><sub><i>k</i></sub></div>
+      <dl class="where">
+        <div><dt><i>y</i></dt><dd>one-hot correct token</dd></div>
+        <div><dt><i>ŷ</i></dt><dd>predicted probabilities</dd></div>
+        <div><dt><i>k</i></dt><dd>index of the correct token</dd></div>
+      </dl>
+      <p class="use-when">you compute the loss at one position (0.3 for "mat" gives 1.204).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Task head size</h4>
+      <div class="math">parameters = <i>d</i> × <i>C</i> + <i>C</i></div>
+      <dl class="where">
+        <div><dt><i>d</i></dt><dd>hidden size (768)</dd></div>
+        <div><dt><i>C</i></dt><dd>number of classes or tags</dd></div>
+      </dl>
+      <p class="use-when">you add a classifier on BERT: 9 NER tags give 6,921; 3 sentiment classes give 2,307.</p>
+    </li>
+    <li class="formula-card">
+      <h4>LoRA</h4>
+      <div class="math left"><i>h</i> = <i>W</i><i>x</i> + (<i>α</i>/<i>r</i>) <i>B</i><i>A</i><i>x</i><br>trained = <i>r</i>(<i>d</i> + <i>k</i>) per matrix</div>
+      <dl class="where">
+        <div><dt><i>W</i></dt><dd>frozen <i>d</i> × <i>k</i> matrix</dd></div>
+        <div><dt><i>B</i>, <i>A</i></dt><dd><i>d</i> × <i>r</i> and <i>r</i> × <i>k</i>, the only trained parts</dd></div>
+        <div><dt><i>r</i>, <i>α</i></dt><dd>rank and scale; effective scale <i>α</i>/<i>r</i></dd></div>
+        <div><dt>rank</dt><dd>the number of independent rows of a matrix. A rank-1 matrix is a column times a row, for example [1, 2]<sup>T</sup> × [3, 4] = [[3, 4], [6, 8]]: the second row is 2 × the first. <i>B</i><i>A</i> has rank at most <i>r</i></dd></div>
+      </dl>
+      <p class="use-when">you finetune a big model cheaply and want to merge the change back with no extra latency.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Adapter size</h4>
+      <div class="math"><i>h</i>′ = <i>h</i> + <i>W</i><sub>up</sub> <i>σ</i>(<i>W</i><sub>down</sub> <i>h</i>), &nbsp;≈ 2<i>d</i><i>r</i> + <i>d</i> + <i>r</i></div>
+      <dl class="where">
+        <div><dt><i>W</i><sub>down</sub>, <i>W</i><sub>up</sub></dt><dd>shrink <i>d</i> → <i>r</i>, grow <i>r</i> → <i>d</i></dd></div>
+        <div><dt><i>σ</i></dt><dd>a non-linearity</dd></div>
+      </dl>
+      <p class="use-when">you compare PEFT methods; adapters add latency and cannot be merged away.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Prompt tuning size</h4>
+      <div class="math">parameters = <i>m</i> × <i>d</i></div>
+      <dl class="where">
+        <div><dt><i>m</i></dt><dd>number of learned "virtual tokens"</dd></div>
+      </dl>
+      <p class="use-when">you train only a few input vectors: 10 × 768 = 7,680.</p>
+    </li>
+    <li class="formula-card">
+      <h4>Training memory with Adam</h4>
+      <div class="math">bytes per weight ≈ 2 + 2 + 4 + 8 = 16</div>
+      <dl class="where">
+        <div><dt>2 + 2</dt><dd>16-bit weights and gradients</dd></div>
+        <div><dt>4</dt><dd>32-bit backup copy (mixed precision)</dd></div>
+        <div><dt>8</dt><dd>Adam's two running averages</dd></div>
+      </dl>
+      <p class="use-when">you check whether full finetuning fits on your GPUs (7B → 112 GB).</p>
+    </li>
+    <li class="formula-card">
+      <h4>Perplexity</h4>
+      <div class="math">PPL = exp((1/<i>n</i>) Σ<sub><i>i</i></sub> −log <i>p</i>(<i>x</i><sub><i>i</i></sub> | <i>x</i><sub>&lt;<i>i</i></sub>))</div>
+      <dl class="where">
+        <div><dt><i>n</i></dt><dd>number of tokens</dd></div>
+        <div><dt><i>p</i>(<i>x</i><sub><i>i</i></sub> | <i>x</i><sub>&lt;<i>i</i></sub>)</dt><dd>probability given to the real token</dd></div>
+      </dl>
+      <p class="use-when">you compare language models on the same test text and tokenizer.</p>
+    </li>
+  </ul>
+
+  <h3 id="s-mistakes">Common mistakes</h3>
+  <ul class="mistakes">
+    <li class="mistake">
+      <h4>"LoRA says the weights are low-rank"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>LoRA works because the pretrained weight matrices are simple.</p></div>
+        <div class="mistake-right"><p>The claim is about the <strong>change</strong>: the update needed to adapt is low-rank. Pretrained <i>W</i> is usually full rank, so writing <i>W</i> itself as <i>B</i><i>A</i> would need <i>r</i> ≈ <i>d</i> and save nothing. LoRA assumes only the update is low-rank.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Start LoRA with both matrices at zero"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Set <i>B</i> = 0 and <i>A</i> = 0 so the model starts unchanged.</p></div>
+        <div class="mistake-right"><p>The gradient of <i>B</i> involves <i>A</i>, and the gradient of <i>A</i> involves <i>B</i>. Two zeros never move. Use <i>B</i> = 0 and <i>A</i> random: still <i>B</i><i>A</i> = 0 at the start.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Bigger rank is always better"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Use a high <i>r</i> to get the most out of LoRA.</p></div>
+        <div class="mistake-right"><p>The cost grows as <i>r</i>(<i>d</i> + <i>k</i>). On a 6 × 6 matrix, <i>r</i> = 3 already costs as much as the full 36. Typical ranks are 8 to 64 for matrices thousands wide.</p></div>
+      </div>
+      <figure class="mistake-pic">
+        <svg id="mk1-svg" role="img" aria-label="Bar chart: LoRA trained numbers for a 6 by 6 matrix at ranks 1, 2 and 3 (12, 24 and 36) against the full 36."></svg>
+        <figcaption>For <i>d</i> = <i>k</i> = 6, rank 3 already equals full finetuning.</figcaption>
+      </figure>
+    </li>
+    <li class="mistake">
+      <h4>"Train on the prompt tokens too"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>In SFT, every token of prompt + response is a target.</p></div>
+        <div class="mistake-right"><p>Mask the prompt. With 12 prompt and 5 response tokens, only 5 of the 16 predictions count, so the model learns to answer.</p></div>
+      </div>
+    </li>
+    <li class="mistake">
+      <h4>"Lower perplexity always means a better model"</h4>
+      <div class="mistake-pair">
+        <div class="mistake-wrong"><p>Model X has perplexity 12 and model Y 20, so X is better.</p></div>
+        <div class="mistake-right"><p>Only with the same tokenizer and test text. Different tokenizers cut text into different numbers of tokens, so the averages are not comparable.</p></div>
+      </div>
+    </li>
+  </ul>
+
+  <h3 id="s-leads">Where this leads</h3>
+  <ul class="leads">
+    <li><a class="lead-card" href="prompting-rag-agents.html"><span class="lead-kicker">Next topic</span><span class="lead-title">Prompting, RAG &amp; agents</span><span class="lead-why">Getting a pretrained model to do tasks with no weight change at all: prompts, retrieval and tools.</span></a></li>
+    <li><a class="lead-card" href="transformer.html"><span class="lead-kicker">Look back</span><span class="lead-title">The Transformer</span><span class="lead-why">The encoder, decoder and encoder–decoder shapes behind BERT, GPT and T5, and where the 110M come from.</span></a></li>
+    <li><a class="lead-card" href="compression-multimodal.html"><span class="lead-kicker">Uses this</span><span class="lead-title">Small models, compression &amp; multimodal</span><span class="lead-why">4-bit quantization, the other half of QLoRA, and distilling big models into small ones.</span></a></li>
+  </ul>
+</section>
+
+<nav class="pager" aria-label="Previous and next topic">
+  <a class="prev" href="tokenization-decoding.html"><small>← Previous</small><span class="title">Tokenization &amp; decoding</span></a>
+  <a class="next" href="prompting-rag-agents.html"><small>Next →</small><span class="title">Prompting, RAG &amp; agents</span></a>
+</nav>
+</main>
+
+<footer class="site-foot">Free, open-source visual notes. Works offline.</footer>
+
+<script>
+(function () {
+  'use strict';
+  function fmtInt(n) { return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+
+  /* ================= VIZ 1: pretraining games ================= */
+  var SENT = 'the quick brown fox jumped over the lazy dog because it wanted to see what was on the other side'.split(' ');
+  var VOCAB = ['tree', 'blue', 'run', 'cup', 'happy', 'stone', 'river', 'paper'];
+  var s1 = { mode: 'mlm', N: 200, seed: 3 };
+  function chip(parent, text, cls) { return V.el('span', { 'class': 'chip2' + (cls ? ' ' + cls : ''), text: text }, parent); }
+  function row(parent, label) { V.el('div', { 'class': 'rowlab', text: label }, parent); return V.el('div', { 'class': 'chips-row' }, parent); }
+  function counts(N) { var c = Math.round(0.15 * N), m = Math.round(0.8 * c), r = Math.round(0.1 * c); return [c, m, r, c - m - r]; }
+
+  var maskSvg = V.$('#v1-mask');
+  function drawMask(kind) {
+    V.attr(maskSvg, { viewBox: '0 0 300 150' });
+    V.clear(maskSvg);
+    function grid(x0, title, f) {
+      var n = 5, c = 18;
+      V.svg('text', { x: x0, y: 14, 'class': 'lbl-sm', text: title }, maskSvg);
+      for (var i = 0; i < n; i++) for (var j = 0; j < n; j++) V.svg('rect', { x: x0 + j * c, y: 24 + i * c, width: c - 2, height: c - 2, rx: 2, 'class': f(i, j) ? 'fs-green s-green' : 'node soft' }, maskSvg);
+    }
+    if (kind === 'full') grid(10, 'two-way', function () { return true; });
+    else if (kind === 'causal') grid(10, 'causal', function (i, j) { return j <= i; });
+    else { grid(10, 'encoder', function () { return true; }); grid(150, 'decoder', function (i, j) { return j <= i; }); }
+  }
+
+  function draw1() {
+    var box = V.$('#v1-rows'); V.clear(box);
+    var rng = V.rng(s1.seed), leg = V.$('#v1-legend'); V.clear(leg);
+    var k = ['', '', ''], r = ['', '', ''], msg = '';
+    if (s1.mode === 'mlm') {
+      var nC = Math.round(0.15 * SENT.length);
+      var pos = V.shuffle(V.range(SENT.length), rng).slice(0, nC).sort(function (a, b) { return a - b; });
+      var kinds = {};
+      pos.forEach(function (p) { var u = rng(); kinds[p] = u < 0.8 ? 'mask' : u < 0.9 ? 'rand' : 'same'; });
+      var inp = row(box, 'model sees'), tgt = row(box, 'must predict');
+      SENT.forEach(function (w, i) {
+        var kd = kinds[i];
+        chip(inp, kd === 'mask' ? '[MASK]' : kd === 'rand' ? VOCAB[V.randint(rng, 0, VOCAB.length - 1)] : w, kd || null);
+        chip(tgt, kd ? w : '·', kd ? 'tgt' : 'none');
+      });
+      [['mask', '[MASK]: 80% of chosen'], ['rand', 'random word: 10%'], ['same', 'left unchanged: 10%']].forEach(function (x) { var li = V.el('span', { 'class': 'chip2 ' + x[0], text: x[1] }, leg); });
+      var c = counts(s1.N);
+      k = ['Chosen (15%)', '[MASK] / random / same', 'Positions giving loss'];
+      r = [String(c[0]), c[1] + ' / ' + c[2] + ' / ' + c[3], c[0] + ' of ' + s1.N];
+      var kc = { mask: [], rand: [], same: [] };
+      pos.forEach(function (p) { kc[kinds[p]].push('"' + SENT[p] + '"'); });
+      msg = 'BERT sees both sides of every blank. Only the chosen positions are scored, so it learns from about 15% of the tokens. In this row: ' + (kc.mask.length ? kc.mask.join(', ') + ' became [MASK]' : 'no [MASK]') + '; ' + (kc.rand.length ? kc.rand.join(', ') + ' became a random word' : 'none became a random word') + '; ' + (kc.same.length ? kc.same.join(', ') + ' stayed unchanged but must still be predicted' : 'none stayed unchanged') + '. The colours match the key above.';
+      drawMask('full');
+    } else if (s1.mode === 'clm') {
+      var inp2 = row(box, 'model sees (each position sees only what is left of it)'), tgt2 = row(box, 'must predict');
+      SENT.forEach(function (w, i) { chip(inp2, w); chip(tgt2, i + 1 < SENT.length ? SENT[i + 1] : '·', i + 1 < SENT.length ? 'tgt' : 'none'); });
+      k = ['Tokens', 'Predictions', 'Positions giving loss'];
+      r = [String(s1.N), String(s1.N - 1), (s1.N - 1) + ' of ' + s1.N];
+      msg = 'Every position predicts the next token, so almost every token is a learning signal. The causal mask stops it from peeking.';
+      drawMask('causal');
+    } else if (s1.mode === 'span') {
+      var orig = row(box, 'original');
+      'The quick fox jumped over the fence'.split(' ').forEach(function (w, i) { chip(orig, w, i === 1 || i === 2 || i === 6 ? 'sent' : null); });
+      var inp3 = row(box, 'encoder input');
+      ['The', '<X>', 'jumped', 'over', 'the', '<Y>'].forEach(function (w) { chip(inp3, w, w[0] === '<' ? 'mask' : null); });
+      var tgt3 = row(box, 'decoder target');
+      ['<X>', 'quick', 'fox', '<Y>', 'fence', '<Z>'].forEach(function (w) { chip(tgt3, w, w[0] === '<' ? 'mask' : 'tgt'); });
+      V.el('span', { 'class': 'chip2 mask', text: 'sentinel tokens' }, leg);
+      V.el('span', { 'class': 'chip2 sent', text: 'hidden span' }, leg);
+      k = ['Original tokens', 'Encoder input', 'Target tokens'];
+      r = ['7', '6', '6'];
+      msg = 'Each hidden span becomes one sentinel. The target lists each sentinel and what it hid, ending with a final sentinel. The target is short, so it is cheap.';
+      drawMask('ed');
+    } else {
+      var P = 'please translate to French : the cat sleeps in bed . →'.split(' ');
+      var R = ['le', 'chat', 'dort', 'au', 'lit'];
+      var all = P.concat(R);
+      var inp4 = row(box, 'sequence: prompt (grey) + response'), tgt4 = row(box, 'targets (only response targets count)');
+      all.forEach(function (w, i) {
+        chip(inp4, w, i < P.length ? 'prompt' : null);
+        var t = i + 1 < all.length ? all[i + 1] : null;
+        chip(tgt4, t || '·', t === null ? 'none' : i + 1 >= P.length ? 'tgt' : 'none');
+      });
+      k = ['Total tokens', 'Next-token predictions', 'Loss terms (response only)'];
+      r = [String(all.length), String(all.length - 1), String(R.length)];
+      msg = 'The prompt is masked out of the loss. The first counted prediction is made from the last prompt token, which must predict the first response word.';
+      drawMask('causal');
+    }
+    ['1', '2', '3'].forEach(function (n, i) { V.text('#v1-k' + n, k[i]); V.text('#v1-r' + n, r[i]); });
+    V.text('#v1-verdict', msg);
+    V.$('#v1-again').disabled = s1.mode !== 'mlm';
+  }
+  var m1 = V.bindRadios('v1-m', function (v) { s1.mode = v; draw1(); });
+  var N1 = V.bindSlider('#v1-N', { out: '#v1-N-out', fmt: function (v) { return String(v); }, onInput: function (v) { s1.N = v; draw1(); } });
+  V.$('#v1-again').addEventListener('click', function () { s1.seed += 1; draw1(); });
+  var TRY1 = { bert: ['mlm', 200], gpt: ['clm', 200], t5: ['span', 200], sft: ['sft', 200] };
+  V.$$('[data-try]').forEach(function (b) {
+    b.addEventListener('click', function () { var p = TRY1[b.getAttribute('data-try')]; m1.set(p[0], true); s1.mode = p[0]; N1.set(p[1]); });
+  });
+  draw1();
+
+  /* ================= VIZ 2: LoRA ================= */
+  var RANKS = [1, 2, 3, 4, 8, 16, 64];
+  var svg2 = V.$('#v2-svg');
+  V.attr(svg2, { viewBox: '0 0 640 300' });
+  var s2 = { d: 6, r: 1, init: false };
+  var rngW = V.rng(5), Wm = [], Bm = [], Am = [], i, j;
+  for (i = 0; i < 6; i++) { Wm.push([]); Bm.push([]); for (j = 0; j < 6; j++) { Wm[i].push(V.gauss(rngW) * 0.8); } }
+  for (i = 0; i < 6; i++) for (j = 0; j < 6; j++) Bm[i].push(V.gauss(rngW) * 0.7);
+  for (i = 0; i < 6; i++) { Am.push([]); for (j = 0; j < 6; j++) Am[i].push(V.gauss(rngW) * 0.7); }
+
+  function heat(g, x0, y0, M, cs, label, frozen) {
+    V.svg('text', { x: x0, y: y0 - 8, 'class': 'lbl-sm', text: label }, g);
+    M.forEach(function (rw, a) {
+      rw.forEach(function (v, b) {
+        var c = Math.min(1, Math.abs(v) / 1.5);
+        var rect = V.svg('rect', { x: x0 + b * cs, y: y0 + a * cs, width: cs - 1, height: cs - 1, 'class': v === 0 ? 'node soft' : v > 0 ? 'f-blue' : 'f-red', 'fill-opacity': v === 0 ? 1 : (frozen ? 0.15 + 0.35 * c : 0.2 + 0.8 * c) }, g);
+      });
+    });
+    V.svg('rect', { x: x0 - 1, y: y0 - 1, width: M[0].length * cs + 1, height: M.length * cs + 1, 'class': 'f-none ' + (frozen ? 's-line' : 's-accent'), 'stroke-width': frozen ? 1 : 1.5 }, g);
+  }
+  function draw2() {
+    var d = s2.d, r = s2.d === 6 ? Math.min(s2.r, 6) : s2.r;
+    V.clear(svg2);
+    var g = V.svg('g', {}, svg2);
+    if (d === 6) {
+      var B = Bm.map(function (rw) { return rw.slice(0, r).map(function (v) { return s2.init ? 0 : v; }); });
+      var A = Am.slice(0, r);
+      var BA = V.mat.mul(B, A);
+      var cs = 26;
+      heat(g, 12, 60, Wm, cs, 'W (frozen) 6 × 6', true);
+      V.svg('text', { x: 186, y: 140, 'class': 'lbl', text: '+' }, g);
+      heat(g, 206, 60, B, cs, 'B  6 × ' + r, false);
+      V.svg('text', { x: 206 + r * cs + 8, y: 140, 'class': 'lbl', text: '×' }, g);
+      var ax = 206 + r * cs + 26;
+      heat(g, ax, 60, A, cs, 'A  ' + r + ' × 6', false);
+      var bx = ax + 6 * cs + 18;
+      V.svg('text', { x: bx - 12, y: 140, 'class': 'lbl', text: '=' }, g);
+      if (bx + 6 * 20 < 640) heat(g, bx, 60, BA, 20, 'B·A (rank ≤ ' + r + ')', false);
+      else { V.svg('text', { x: bx, y: 120, 'class': 'lbl-sm', text: 'B·A: 6 × 6,' }, g); V.svg('text', { x: bx, y: 138, 'class': 'lbl-sm', text: 'rank ≤ ' + r }, g); }
+      V.svg('text', { x: 12, y: 260, 'class': 'ann', text: s2.init ? 'B = 0, so B·A = 0: the model starts exactly as pretrained.' : (r === 1 ? 'Rank 1: every row of B·A is a multiple of A\'s single row.' : 'B·A has the same 6 × 6 shape as W, so it can be merged in afterwards.') }, g);
+    } else {
+      // shapes to scale: W side S px; B width S*r/d; A height S*r/d (min 1.5px)
+      var S = 200, t = Math.max(1.5, S * r / d);
+      V.svg('rect', { x: 20, y: 40, width: S, height: S, 'class': 'node soft' }, g);
+      V.svg('text', { x: 20 + S / 2, y: 40 + S / 2, 'text-anchor': 'middle', 'class': 'lbl', text: 'W (frozen)' }, g);
+      V.svg('text', { x: 20 + S / 2, y: 40 + S / 2 + 18, 'text-anchor': 'middle', 'class': 'lbl-mono', text: d + ' × ' + d }, g);
+      V.svg('text', { x: 240, y: 146, 'class': 'lbl', text: '+' }, g);
+      V.svg('rect', { x: 270, y: 40, width: t, height: S, 'class': 'fs-accent s-accent' }, g);
+      V.svg('text', { x: 270 + t + 6, y: 40 + S + 16, 'class': 'lbl-mono', text: 'B ' + d + ' × ' + r }, g);
+      V.svg('text', { x: 270 + t + 12, y: 146, 'class': 'lbl', text: '×' }, g);
+      var ax2 = 270 + t + 34;
+      V.svg('rect', { x: ax2, y: 40, width: S, height: t, 'class': 'fs-accent s-accent' }, g);
+      V.svg('text', { x: ax2, y: 40 + t + 16, 'class': 'lbl-mono', text: 'A ' + r + ' × ' + d }, g);
+      V.svg('text', { x: ax2, y: 270, 'class': 'ann', text: 'drawn to scale: the trained parts are thin slivers' }, g);
+    }
+    var full = d * d, lo = r * (d + d);
+    V.text('#v2-r1', fmtInt(full));
+    V.text('#v2-r2', fmtInt(lo));
+    V.text('#v2-r3', V.pct(lo / full, lo / full < 0.01 ? 2 : 1));
+    V.text('#v2-r4', lo < full ? V.num(full / lo, 3) + '×' : 'none');
+    var el = V.$('#v2-verdict');
+    el.className = 'verdict' + (lo >= full ? ' bad' : lo / full < 0.05 ? ' good' : '');
+    V.text(el, lo >= full ? 'r(d + k) is not smaller than d × k: no saving at this rank. Keep r much smaller than d.' : 'LoRA trains ' + V.pct(lo / full, lo / full < 0.01 ? 2 : 1) + ' of this matrix. The frozen W is shared by every task; only B and A are stored per task.');
+  }
+  var d2 = V.bindRadios('v2-d', function (v) { s2.d = +v; draw2(); });
+  var r2 = V.bindSlider('#v2-r', { out: '#v2-r-out', fmt: function (v) { return String(RANKS[v]); }, onInput: function (v) { s2.r = RANKS[v]; draw2(); } });
+  var i2 = V.bindCheck('#v2-init', function (b) { s2.init = b; draw2(); });
+  var TRY2 = { r1: [6, 0, false], r3: [6, 2, false], real: [4096, 5, false], init: [6, 1, true] };
+  V.$$('[data-try2]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var p = TRY2[b.getAttribute('data-try2')];
+      d2.set(String(p[0]), true); s2.d = p[0]; i2.set(p[2], true); s2.init = p[2]; r2.set(p[1]);
+    });
+  });
+  draw2();
+})();
+/* ================= GO DEEPER: LoRA stepper figure and mistake picture ================= */
+(function () {
+  'use strict';
+  // per step: matrix size d (= k), rank r, and a label
+  var ST = [
+    { d: 6, r: 0 }, { d: 6, r: 1 }, { d: 6, r: 3 }, { d: 4096, r: 16 }, { d: 768, r: 8 }, { d: 4096, r: 16, zero: true }, { d: 4096, r: 16 }
+  ];
+  var svg = V.$('#ws1-svg');
+  V.attr(svg, { viewBox: '0 0 320 230' });
+  var g = V.svg('g', {}, svg);
+  function draw(i) {
+    V.clear(g);
+    var s = ST[i], side = Math.min(150, 190 - (ST[i].r ? Math.max(3, 150 * ST[i].r / ST[i].d) : 0)), x0 = 20, y0 = 14;
+    V.svg('rect', { x: x0, y: y0, width: side, height: side, 'class': 'node', 'fill-opacity': 1 }, g);
+    V.svg('text', { x: x0 + side / 2, y: y0 + side / 2, 'text-anchor': 'middle', 'class': 'lbl', text: 'W (frozen)' }, g);
+    V.svg('text', { x: x0 + side / 2, y: y0 + side / 2 + 18, 'text-anchor': 'middle', 'class': 'lbl-mono', text: s.d + ' × ' + s.d }, g);
+    if (s.r > 0) {
+      var t = Math.max(3, side * s.r / s.d);
+      // B (d x r) stands to the right of W; A (r x k) lies below W
+      var bx = x0 + side + 14;
+      V.svg('rect', { x: bx, y: y0, width: t, height: side, 'class': s.zero ? 'f-muted' : 'f-accent', 'fill-opacity': 0.8 }, g);
+      V.svg('text', { x: bx + t + 6, y: y0 + 14, 'class': 'lbl-math', text: 'B' }, g);
+      V.svg('text', { x: bx + t + 6, y: y0 + 32, 'class': 'lbl-mono', text: s.d + ' × ' + s.r }, g);
+      V.svg('rect', { x: x0, y: y0 + side + 10, width: side, height: t, 'class': 'f-accent', 'fill-opacity': 0.8 }, g);
+      V.svg('text', { x: x0 + side + 14, y: y0 + side + 10 + Math.min(t, 40) / 2 + 5, 'class': 'lbl-math', text: 'A' }, g);
+    }
+    var full = s.d * s.d, tr = s.r * 2 * s.d;
+    var line = s.r ? 'r = ' + s.r + ': trained ' + tr.toLocaleString('en-US') + ' (' + V.fmt(100 * tr / full, 2) + '% of ' + full.toLocaleString('en-US') + ')' : 'full matrix: ' + full + ' numbers';
+    if (i === 4) line = 'one 768 × 768 matrix: ' + tr.toLocaleString('en-US') + '; × 24 = 294,912';
+    if (i === 5) line = 'B = 0 at the start, so BA = 0';
+    if (i === 6) line = 'merge: W′ = W + (α/r)BA';
+    V.text('#ws1-cap', line);
+  }
+  V.stepper('#ws1', { onStep: draw });
+
+  var m = V.$('#mk1-svg');
+  V.attr(m, { viewBox: '0 0 420 160' });
+  var bars = [['r = 1', 12], ['r = 2', 24], ['r = 3', 36], ['full W', 36]];
+  bars.forEach(function (b, k) {
+    var x = 40 + k * 92, h = b[1] * 3;
+    V.svg('rect', { x: x, y: 130 - h, width: 56, height: h, rx: 3, 'class': k === 3 ? 'f-muted' : 'f-accent', 'fill-opacity': 0.85 }, m);
+    V.svg('text', { x: x + 28, y: 125 - h, 'text-anchor': 'middle', 'class': 'lbl-sm', text: String(b[1]) }, m);
+    V.svg('text', { x: x + 28, y: 148, 'text-anchor': 'middle', 'class': 'lbl-sm', text: b[0] }, m);
+  });
+  V.svg('line', { x1: 30, x2: 400, y1: 130, y2: 130, 'class': 'ax' }, m);
+})();
+</script>
+</body>
+</html>
